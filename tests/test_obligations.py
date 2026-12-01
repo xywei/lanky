@@ -903,6 +903,76 @@ def test_a_part_about_reals_is_read_back_without_starting_mathlib(
     assert fact.provenance["lean_mathlib"] == "v0.0.0-test (abc)"
 
 
+def test_two_real_parts_use_distinct_workers_and_keep_ledger_order(
+    no_session, fake_mathlib, monkeypatch
+) -> None:
+    from threading import Barrier
+    from types import SimpleNamespace
+
+    from lanky.oracles.lean import LeanSession
+
+    oracle, _started = no_session
+    monkeypatch.setenv("LANKY_LEAN_JOBS", "2")
+    opened = []
+    used = []
+    together = Barrier(2, timeout=5)
+
+    def ready(session):
+        if session.server is None:
+            session.server = SimpleNamespace(config=object())
+            opened.append(session)
+        return True
+
+    def answer(session, source, until=None):
+        if session.mathlib:
+            used.append(session)
+            together.wait()
+        return True, "", True
+
+    monkeypatch.setattr(LeanSession, "ready", ready)
+    monkeypatch.setattr(LeanSession, "answer", answer)
+    u = Var("u")
+    same = claim(((u, Real),), [], u == u)
+    parts = (Part("r1", "first real", same, mathlib=True), IN_BOUNDS,
+             Part("r2", "second real", same, mathlib=True))
+    obligation = fact_of(Obligation(parts=parts, decider="isl"))
+    result = oracle.establish(obligation)
+    assert result.status is Status.PROVED
+    assert [record["name"] for record in result.provenance["lean_parts"]] == [
+        "r1", IN_BOUNDS.name, "r2"
+    ]
+    assert len(set(used)) == 2
+    assert all(session.mathlib == oracle.session.mathlib for session in used)
+    count = len(opened)
+    assert oracle.establish(obligation).status is Status.PROVED
+    assert len(opened) == count
+
+
+def test_a_cached_real_part_beside_a_new_core_part_starts_only_core_lean(
+    no_session, fake_mathlib, monkeypatch
+) -> None:
+    from lanky.oracles.lean import LeanSession
+
+    oracle, _started = no_session
+    u = Var("u")
+    real = Part("real", "same", claim(((u, Real),), [], u == u), mathlib=True)
+    statement = part_statement(real, theorem_name("kernel", real))
+    _how, tactic = attempts(real, statement)[0]
+    oracle.proofs.put(fake_mathlib, statement.source(tactic), True, "")
+    calls = []
+
+    def ready(session):
+        calls.append(session.mathlib)
+        return True
+
+    monkeypatch.setattr(LeanSession, "ready", ready)
+    monkeypatch.setattr(LeanSession, "answer", lambda self, source, until: (True, "", True))
+    fact = oracle.establish(fact_of(Obligation(parts=(real, IN_BOUNDS), decider="isl")))
+    assert fact.status is Status.PROVED
+    assert calls and all(project is None for project in calls)
+    assert [record["name"] for record in fact.provenance["lean_parts"]] == ["real", IN_BOUNDS.name]
+
+
 def test_a_side_condition_every_attempt_of_which_failed_declines_from_the_cache(
     no_session, fake_mathlib: str
 ) -> None:
