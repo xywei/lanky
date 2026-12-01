@@ -1971,6 +1971,18 @@ def test_lean_goes_first_and_the_solver_decides_what_it_does_not_prove(
     assert decided.provenance["lean_reason"] == "Lean found no proof"
 
 
+def test_summary_counts_a_directly_stated_plugin_obligation(lean, capsys) -> None:
+    from lanky.cli import report_proved
+
+    direct = lean.establish(fact_of(Obligation(parts=(IN_BOUNDS,), stated_by="kit")))
+    assert direct.status is Status.PROVED
+    report_proved(Ledger([direct]))
+    out = capsys.readouterr().out
+    assert "LEAN checked one directly stated plugin obligation" in out
+    assert "Proofs succeeded for 1 of 1" in out
+    assert "isl decided" not in out
+
+
 def test_the_ledger_names_what_lean_did_not_prove_and_shows_the_lean(
     lean: LeanOracle, capsys
 ) -> None:
