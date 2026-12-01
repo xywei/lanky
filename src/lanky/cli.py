@@ -73,6 +73,7 @@ import argparse
 import codecs
 import functools
 import json
+import linecache
 import os
 import re
 import selectors
@@ -92,6 +93,7 @@ from lanky.check import check_path, oracle_lines, source_roots
 from lanky.ledger import Fact, Ledger, Status
 from lanky.outline import proof_lines, step_lines
 from lanky.plugins import oracle_availability, registry
+from lanky.surface import RemovedForm
 
 __all__ = [
     "CheckVerb",
@@ -301,6 +303,21 @@ class CheckVerb:
                 print(f"==> {file} <==")
             try:
                 ledger = check_path(file, verbose=verbose)
+            except RemovedForm as exc:
+                where = file
+                source = ""
+                if exc.location:
+                    path, line = exc.location
+                    where = f"{os.path.basename(path)}:{line}"
+                    source = linecache.getline(path, line).strip()
+                print(f"REFUSED {where}: a form of lanky 0.5.")
+                if source:
+                    print(f"\n  {source}\n")
+                print(f"  {exc.message}")
+                if exc.fix:
+                    print(f"  Fix: {exc.fix}")
+                code = 1
+                continue
             except Exception:  # noqa: BLE001 - the file is the user's, so show why
                 print(f"lanky check: {file} could not be imported")
                 print(traceback.format_exc().rstrip())
@@ -1082,7 +1099,8 @@ def report_written(ledger: Ledger) -> bool:
             for line in failure.get("lines") or ():
                 print(f"  {line}")
             if failure.get("fix"):
-                print(f"  Fix: {failure['fix']}.")
+                fix = failure["fix"]
+                print(f"  Fix: {fix}{'' if fix.endswith(':') else '.'}")
     return broken
 
 

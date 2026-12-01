@@ -25,7 +25,6 @@ write (:func:`refuse_word`).
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import pymbolic.primitives as prim
@@ -95,9 +94,6 @@ def refuse_word(left: Any, relation: str, term: Any, by: Any, frame: Any) -> Non
     from lanky.surface import RemovedForm, reason_text
 
     word = WORDS[relation]
-    line = getattr(frame, "f_lineno", None)
-    path = getattr(getattr(frame, "f_code", None), "co_filename", None)
-    where = f"{os.path.basename(path)}:{line}: " if path and line else ""
     if by is None:
         reason = ""
     elif by is Ellipsis:
@@ -107,7 +103,8 @@ def refuse_word(left: Any, relation: str, term: Any, by: Any, frame: Any) -> Non
         reason = f", by({', '.join(reason_text(item) for item in reasons)})"
     written = f"assert {_shown(left)} {relation} {_shown(term)}{reason}"
     raise RemovedForm(
-        f"{where}.{word}(...) is how lanky 0.5 wrote a step; a step is an assert of the "
+        f".{word}(...) is how lanky 0.5 wrote a step; a step is an assert of the "
         f"comparison, its reasons after it",
         written,
+        frame=frame,
     )

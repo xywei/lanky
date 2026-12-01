@@ -1469,7 +1469,9 @@ def theorem(fn: Any = None, /, **given: Any) -> Any:
     from lanky.surface import RemovedForm
 
     uses = "(uses=[...])" if "uses" in given else ""
-    raise RemovedForm("@theorem is lanky 0.5's word for a claim", f"@claim{uses}")
+    raise RemovedForm(
+        "@theorem is lanky 0.5's word for a claim", f"@claim{uses}", frame=sys._getframe(1)
+    )
 
 
 def axiom(fn: Any = None, /, *, cite: Any = None, **given: Any) -> Any:
@@ -1485,6 +1487,7 @@ def axiom(fn: Any = None, /, *, cite: Any = None, **given: Any) -> Any:
     raise RemovedForm(
         "@axiom is lanky 0.5's word for a claim taken on a source",
         f"@claim(cite={source}{uses})",
+        frame=sys._getframe(1),
     )
 
 
