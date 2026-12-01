@@ -1951,8 +1951,8 @@ def fiber_scripts(statement: LeanStatement) -> list[str]:
 #: Each conjunct of a conjunction, once ``And.intro`` has split it: the
 #: closers of Mathlib mode, each one closing its goal or failing.
 _CONJUNCT_CLOSERS = (
-    "first | ring1 | (norm_num; done) | linarith | nlinarith | positivity "
-    "| ((push_cast; ring1)) | (simp_all; done)"
+    "first | ring1 | (simp_all <;> ring1) | (norm_num; done) | linarith | nlinarith "
+    "| positivity | ((push_cast; ring1))"
 )
 
 
@@ -3992,7 +3992,13 @@ class LeanOracle:
         available, why = self.availability()
         if not available:
             return fact.with_status(fact.status, lean_declined=why, declined=f"{self.name}: {why}")
-        reals = any(getattr(part, "mathlib", False) for part in obligation.parts)
+        counter = obligation.counterexample
+        if counter is not None:
+            # Only the part named by the counterexample is checked.
+            refuted = next((p for p in obligation.parts if p.name == counter.part), None)
+            reals = refuted is not None and bool(getattr(refuted, "mathlib", False))
+        else:
+            reals = any(getattr(part, "mathlib", False) for part in obligation.parts)
         if reals and not self._mathlib():
             reason = (
                 "the claim is about real numbers, which core Lean does not have; "
@@ -4018,19 +4024,11 @@ class LeanOracle:
         directory = self.session.mathlib if reals else None
         version = self._cache_version()
         real_key = _mathlib_key(directory) if reals else None
-        counter = obligation.counterexample
-        if counter is not None:
-            # a counterexample is checked where its part would be: in the
-            # Mathlib session for a part about reals, in the core pool else
-            refuted = next((p for p in obligation.parts if p.name == counter.part), None)
-            on_reals = refuted is not None and bool(getattr(refuted, "mathlib", False))
-        else:
-            on_reals = reals
         records: list[dict] | None = None
         if counter is not None:
             # every answer from the cache, or none: no session is started
             # (#118); one about reals is kept under the Mathlib project's key
-            key = real_key if on_reals else version
+            key = real_key if reals else version
             if key is not None:
                 found = self._check_counterexample(fact, obligation, owner, None, key, budget)
                 if found is not None:
@@ -4042,7 +4040,7 @@ class LeanOracle:
         if records is None:
             # the core pool only for a part of core Lean's, or a counterexample to one
             if counter is not None:
-                core = not on_reals
+                core = not reals
             else:
                 core = any(not getattr(part, "mathlib", False) for part in obligation.parts)
             sessions = self._part_sessions() if core else []
@@ -4050,7 +4048,7 @@ class LeanOracle:
                 return fact.with_status(
                     fact.status, lean_tried=0, lean_reason=self._pool_error()
                 )
-            if on_reals and not self.session.ready():
+            if reals and not self.session.ready():
                 # Mathlib is imported before the budget starts, not inside it
                 return fact.with_status(
                     fact.status, lean_tried=0, lean_reason=self.session.error

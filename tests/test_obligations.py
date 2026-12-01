@@ -1300,8 +1300,9 @@ def test_a_counterexample_about_reals_lean_confirmed_is_read_back_without_mathli
     assert fact.provenance["lean_version"] == "v0.0.0-test"
 
 
+@pytest.mark.parametrize("configured", [False, True])
 def test_a_counterexample_to_an_integer_part_beside_reals_imports_no_mathlib(
-    no_session, fake_mathlib: str, monkeypatch: pytest.MonkeyPatch
+    no_session, fake_mathlib: str, monkeypatch: pytest.MonkeyPatch, configured: bool
 ) -> None:
     """It is checked in core Lean, where its part is, from the cache or in a core session.
 
@@ -1311,6 +1312,8 @@ def test_a_counterexample_to_an_integer_part_beside_reals_imports_no_mathlib(
     """
     from lanky.oracles.lean import LeanSession
 
+    if not configured:
+        monkeypatch.delenv("LANKY_LEAN_MATHLIB")
     oracle, started = no_session
     wrong = Part("S1", "x + 1 < n", claim((n, x), [x >= 0, x < n], x + 1 < n))
     obligation = Obligation(
@@ -1328,6 +1331,8 @@ def test_a_counterexample_to_an_integer_part_beside_reals_imports_no_mathlib(
         LeanSession, "answer", lambda self, source, until=None: (True, "", True)
     )
     cold = oracle.establish(fact_of(obligation, Status.REFUTED))
+    assert cold.status is Status.REFUTED
+    assert "lean_needs_mathlib" not in cold.provenance
     assert cold.provenance["lean_refuted_by"] == "decide"
     assert readied and not any(readied)
     warm = _second_check(monkeypatch, oracle).establish(fact_of(obligation, Status.REFUTED))

@@ -422,8 +422,8 @@ def _parens(text: str, inner: int, outer: int) -> str:
 
 #: The words Lean reads as keywords, of those a Python name can spell: every
 #: token in the parser's table of Lean v4.29.1 that is written like an ASCII
-#: identifier, read with ``import Lean`` and then with ``import Mathlib`` in
-#: the pinned project (see :mod:`lanky.mathlib`), which adds the second group.
+#: identifier, followed by the additional core tokens of v4.33.0-rc1 and the
+#: tokens added by ``import Mathlib`` in the pinned project (see :mod:`lanky.mathlib`).
 #: Both dialects quote every one of them: quoting a name that needs no quoting
 #: changes nothing Lean reads, and the Mathlib dialect prints the core fragment
 #: exactly as core Lean does. The Lean tests compare the list with the table
@@ -459,6 +459,11 @@ _KEYWORDS = frozenset(
     test_extern then theorem throwError throwErrorAt throwNamedError throwNamedErrorAt
     trailing_parser try unif_hint universe unless unsafe unseal until using variable
     where while with with_annotate_term with_weak_namespace without_expected_type
+
+    builtin_cbv_simproc builtin_cbv_simproc_decl cbv_eval cbv_simproc cbv_simproc_decl
+    declare_command_config_elab_legacy declare_config_elab_legacy declare_core_config_elab
+    declare_term_config_elab def_eval_config_item deprecated_syntax idbg
+    register_sym_dsimp register_sym_simp register_sym_simp_attr unlock_limits
 
     GL PiType add_aesop_rules alias assert_no_sorry assumeInstancesCommuteDummy
     declare_aesop_rule_sets deprecate deprecated_module distTriang erase_aesop_rules
@@ -924,12 +929,12 @@ def _render_exponent(expr: Any, types: _Types) -> str:
     A non-negative literal elaborates as a ``Nat`` as it stands. A natural
     variable is an ``Int`` in the printed statement, and ``n.toNat`` is ``n``
     given the ``0 ≤ n`` among its hypotheses. A family's natural value is a
-    ``Nat`` already and is printed without its cast. Anything else could be
-    negative, where Python's ``**`` answers a float and Lean has no ``^`` at
-    all, so it is declined.
+    ``Nat`` already and is printed without its cast. An affine expression in
+    natural variables with non-negative coefficients and constant is itself
+    natural, so its integer value can also be converted with ``.toNat``.
 
     Raises:
-        UnsupportedTerm: For an exponent that is not one of the three.
+        UnsupportedTerm: When the exponent cannot be shown to be natural.
     """
     expr = _integral(expr)
     if isinstance(expr, int) and not isinstance(expr, bool) and expr >= 0:
@@ -940,20 +945,29 @@ def _render_exponent(expr: Any, types: _Types) -> str:
         _application_type(expr, types)
     ):
         return _application_text(expr, types)
+    form = _affine(expr)
+    if (
+        form is not None
+        and all(coefficient >= 0 for coefficient in form.values())
+        and all(is_natural(types.get(name)) for name in free_variables(expr))
+    ):
+        value = _render(expr, _QUANT, types)
+        if _closed_arithmetic(expr):
+            value = f"{value} : {global_name('Int')}"
+        return f"({value}).toNat"
     shown_natural = _PROOF_EXPONENTS.get()
     if shown_natural is not None and shown_natural(expr):
         # inside a step of a proof, where the case shows the exponent is a
         # natural (see proof_exponents)
         return f"({_render(expr, _QUANT, types)}).toNat"
     raise UnsupportedTerm(
-        f"the exponent {render(expr)} is not a literal, a natural variable or a "
-        "natural value: Lean's ^ on Int takes a Nat, and a negative exponent is "
-        "a float in Python"
+        f"the exponent {render(expr)} is not known to be natural: Lean's ^ on Int "
+        "takes a Nat, and a negative exponent is a float in Python"
     )
 
 
 #: Inside a step of a written proof, what says an exponent is a natural; ``None``
-#: in a statement, which declines such an exponent (see proof_exponents).
+#: when only the type and its affine bounds can establish that (see proof_exponents).
 _PROOF_EXPONENTS: ContextVar[Any] = ContextVar("lanky_lean_proof_exponents", default=None)
 
 
@@ -961,8 +975,8 @@ _PROOF_EXPONENTS: ContextVar[Any] = ContextVar("lanky_lean_proof_exponents", def
 def proof_exponents(shown_natural: Any) -> Iterator[None]:
     """Print an exponent ``shown_natural`` says is a natural as ``(e).toNat``, inside a step.
 
-    A statement declines an exponent that is not a literal, a natural
-    variable or a natural value (:func:`_render_exponent`): ``x ** (n - 1)``
+    A statement declines an exponent its types cannot show is natural
+    (:func:`_render_exponent`): ``x ** (n - 1)``
     could be a negative power, where Python's ``**`` answers a float. Inside
     a step of a proof the case may show ``n - 1 >= 0``, and the step is
     printed under this, with ``shown_natural`` the case's judgement
