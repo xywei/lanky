@@ -808,6 +808,8 @@ def test_a_name_lean_reserves_is_quoted() -> None:
         assert lean_identifier(word) == f"«{word}»"
     for word in ("lemma", "to", "over"):  # reserved once Mathlib is imported
         assert lean_identifier(word) == f"«{word}»"
+    for word in ("cbv_eval", "idbg", "unlock_limits"):  # reserved in core Lean v4.33.0-rc1
+        assert lean_identifier(word) == f"«{word}»"
     for name in ("λ", "é", "x₁"):
         assert lean_identifier(name) == f"«{name}»"
     for name in ("", "a»b", "«a", "a\nb"):
