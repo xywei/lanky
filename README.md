@@ -885,14 +885,6 @@ The open issues you are most likely to meet:
   the comparison there. The faithful reading is `assumed` when no draw
   reaches a value on both sides. An empty quantified domain alone cannot
   settle a reading that stops at every actual point.
-- **On Windows, which CI does not run, a check of several source roots can
-  leave processes behind.** `lanky check` runs one child process per source
-  root. On Windows a child is not stopped when the command is killed, an
-  interrupted child leaves its Lean REPL running
-  ([#48](https://github.com/xywei/lanky/issues/48)), and a background process
-  a checked file starts holds the command up until it ends
-  ([#47](https://github.com/xywei/lanky/issues/47)). Check the files of one
-  source root per command, which runs no child process.
 
 ## Install
 
@@ -1070,10 +1062,11 @@ own. A process imports a module of one name once, so files whose source roots
 differ (the directories a check puts on `sys.path`: the file's own, and the one
 its package is found from) are checked in child processes, one per root, while
 files that share their roots share a process as they always did. A child runs
-with the command's interpreter options (`-O`, `-W`, `-X`). On Linux and macOS
-it is also sent `SIGTERM` when the command ends, however it ends, and kills
-the Lean REPLs it started before it goes; and once it has exited, what it
-wrote is copied and nothing a checked file left running holds the command up.
+with the command's interpreter options (`-O`, `-W`, `-X`). When the command
+ends, the active child stops and cleans up its Lean processes. POSIX signals
+the child and Windows closes a dedicated pipe. The command copies the output
+already written and can move to the next root while a background process
+still holds the previous child's output pipe.
 `check_path`, the function
 underneath, imports into the process that calls it. No environment variable
 changes what the code means.
