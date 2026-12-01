@@ -692,6 +692,23 @@ def test_a_counterexample_must_value_every_variable() -> None:
         negation_source(part, statement, {"n": 2})
 
 
+def test_a_counterexample_table_must_match_its_familys_type() -> None:
+    from lanky.lean import UnsupportedTerm
+    from lanky.prelude import Nat
+
+    entry = Var("entry")
+    part = Part("cell", "a typed cell", claim(((entry, Fn[Int, Int, Nat]),), [], entry[2, 5] > 0))
+    statement = part_statement(part, "cell")
+    for table, message in (
+        ({}, "no table of cells"),
+        ({"entry": {(2,): 1}}, "needs 2 integer indices"),
+        ({"entry": {(2, 1.5): 4}}, "needs 2 integer indices"),
+        ({"entry": {(2, 5): -1}}, "needs a natural value"),
+    ):
+        with pytest.raises(UnsupportedTerm, match=message):
+            negation_source(part, statement, {}, tables=table)
+
+
 def test_a_term_offers_its_obligation_through_one_method() -> None:
     obligation = Obligation(parts=(IN_BOUNDS,))
     assert obligation_of(Stated(obligation)) is obligation
@@ -1839,6 +1856,31 @@ def test_an_equated_cell_lets_omega_use_an_instance(lean: LeanOracle) -> None:
         Hints(instances=(Instance(0, (q - 1,)),)),
     )
     assert lean.establish(fact_of(Obligation(parts=(part,)))).status is Status.PROVED
+
+
+def test_lean_checks_a_counterexample_with_tables_for_a_gather(lean: LeanOracle) -> None:
+    from lanky.prelude import Nat
+
+    cell, data = Var("cell"), Var("data")
+    part = Part(
+        "gather",
+        "the gathered cell is nonnegative",
+        claim(
+            ((n, Nat), (cell, Fn[Int, Int, FinType(n)]), (data, Fn[FinType(n), Int])),
+            [cell[-1, 2] == 1], data[cell[-1, 2]] >= 0,
+        ),
+    )
+    cells = {"cell": {(-1, 2): 1, (2, -1): 0}, "data": {(1,): -5}}
+    counter = Counterexample("gather", {"n": 3}, "cell[-1,2]=1, data[1]=-5", tables=cells)
+    proposed = fact_of(Obligation(parts=(part,), counterexample=counter), Status.REFUTED)
+    result = lean.establish(proposed)
+    assert result.provenance.get("lean_refuted_by") == "decide", result.provenance
+    assert result.provenance["lean_counterexample"].endswith("false at cell[-1,2]=1, data[1]=-5")
+    # The everywhere-zero data array makes this claim true. Lean catches the bad witness.
+    counter = Counterexample("gather", {"n": 3}, tables={"cell": cells["cell"], "data": {}})
+    proposed = fact_of(Obligation(parts=(part,), counterexample=counter), Status.REFUTED)
+    wrong = lean.establish(proposed)
+    assert wrong.provenance.get("lean_disagrees"), wrong.provenance
 
 
 def test_a_counterexample_is_proved_false_there(lean: LeanOracle) -> None:
