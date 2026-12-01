@@ -422,8 +422,8 @@ def _parens(text: str, inner: int, outer: int) -> str:
 
 #: The words Lean reads as keywords, of those a Python name can spell: every
 #: token in the parser's table of Lean v4.29.1 that is written like an ASCII
-#: identifier, read with ``import Lean`` and then with ``import Mathlib`` in
-#: the pinned project (see :mod:`lanky.mathlib`), which adds the second group.
+#: identifier, followed by the additional core tokens of v4.33.0-rc1 and the
+#: tokens added by ``import Mathlib`` in the pinned project (see :mod:`lanky.mathlib`).
 #: Both dialects quote every one of them: quoting a name that needs no quoting
 #: changes nothing Lean reads, and the Mathlib dialect prints the core fragment
 #: exactly as core Lean does. The Lean tests compare the list with the table
@@ -459,6 +459,11 @@ _KEYWORDS = frozenset(
     test_extern then theorem throwError throwErrorAt throwNamedError throwNamedErrorAt
     trailing_parser try unif_hint universe unless unsafe unseal until using variable
     where while with with_annotate_term with_weak_namespace without_expected_type
+
+    builtin_cbv_simproc builtin_cbv_simproc_decl cbv_eval cbv_simproc cbv_simproc_decl
+    declare_command_config_elab_legacy declare_config_elab_legacy declare_core_config_elab
+    declare_term_config_elab def_eval_config_item deprecated_syntax idbg
+    register_sym_dsimp register_sym_simp register_sym_simp_attr unlock_limits
 
     GL PiType add_aesop_rules alias assert_no_sorry assumeInstancesCommuteDummy
     declare_aesop_rule_sets deprecate deprecated_module distTriang erase_aesop_rules
