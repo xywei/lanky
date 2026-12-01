@@ -1951,8 +1951,8 @@ def fiber_scripts(statement: LeanStatement) -> list[str]:
 #: Each conjunct of a conjunction, once ``And.intro`` has split it: the
 #: closers of Mathlib mode, each one closing its goal or failing.
 _CONJUNCT_CLOSERS = (
-    "first | ring1 | (norm_num; done) | linarith | nlinarith | positivity "
-    "| ((push_cast; ring1)) | (simp_all; done)"
+    "first | ring1 | (simp_all <;> ring1) | (norm_num; done) | linarith | nlinarith "
+    "| positivity | ((push_cast; ring1))"
 )
 
 
