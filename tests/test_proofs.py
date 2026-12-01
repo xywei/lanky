@@ -800,7 +800,7 @@ def test_the_forms_of_lanky_0_5_are_refused_with_the_line_to_write(refused) -> N
         with pytest.raises(ProofError) as raised:
             trace_proof(getattr(refused, name))
         assert raised.value.kind == kind, name
-        assert said in raised.value.message, (name, raised.value.message)
+        assert raised.value.message.startswith(said), (name, raised.value.message)
         assert raised.value.fix == fix, (name, raised.value.fix)
 
 
@@ -1638,6 +1638,13 @@ def test_a_broken_proof_fails_the_check(capsys) -> None:
     assert "UNPROVED t at m.py:3: a condition of a cited fact is not met." in out
     assert "  m.py:7    return stored" in out
     assert "  Fix: cite stored in a case where a < 2, or split that case off first." in out
+
+
+def test_a_migration_fix_ending_in_a_colon_keeps_the_written_code(capsys) -> None:
+    failure = {**FAILURE, "fix": "for n in nicomachus.conclusion.domain:"}
+    proof = {"closed": False, "failures": [failure]}
+    assert report_written(Ledger([_fact(Status.TESTED, proof)]))
+    assert "  Fix: for n in nicomachus.conclusion.domain:\n" in capsys.readouterr().out
 
 
 def test_a_broken_proof_of_a_claim_lanky_proves_alone_warns_and_fails(capsys) -> None:

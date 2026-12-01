@@ -43,6 +43,7 @@ since only a proof has the inputs it is the domain at.
 from __future__ import annotations
 
 import sys
+from types import FrameType
 from typing import Any
 
 import pymbolic.primitives as prim
@@ -85,6 +86,12 @@ class RemovedForm(FormError):
     """A form of lanky 0.5's proofs, refused with the line to write in 0.6."""
 
     kind = "removed"
+
+    def __init__(
+        self, message: str, fix: str | None = None, *, frame: FrameType | None = None
+    ) -> None:
+        super().__init__(message, fix)
+        self.location = (frame.f_code.co_filename, frame.f_lineno) if frame else None
 
 
 # {{{ by
