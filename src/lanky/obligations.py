@@ -1274,6 +1274,8 @@ def attempts(part: Part, statement: LeanStatement) -> list[tuple[str, str]]:
         out += _absolute_value_attempts(statement, intro)
     hints = part.hints
     if not hints:
+        if mathlib and not isinstance(goal, Exists):
+            out.append(("linarith", f"{intro}linarith"))
         return out
     rewrites: list[str] = []
     for rewrite in getattr(hints, "rewrites", ()):

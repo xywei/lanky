@@ -313,6 +313,10 @@ def test_a_part_about_reals_takes_instances_with_their_premises_shown() -> None:
 
 def test_a_theorem_a_hypothesis_is_is_applied_with_what_the_plugin_bound() -> None:
     """``apply h0 (p := p) (c := c)``: Lean finds the rest, and each premise is a hypothesis."""
+    from dataclasses import replace
+
+    from lanky.oracles.lean import _fallback_attempts
+
     p, D = Var("p"), Var("D")
     theorem = Forall(
         ((p, Int), (c2, TABLE), (D, TABLE)),
@@ -331,9 +335,14 @@ def test_a_theorem_a_hypothesis_is_is_applied_with_what_the_plugin_bound() -> No
         Hints(applications=(Application(0, (("p", p), ("c", c2))),)),
         mathlib=True,
     )
-    tried = attempts(part, part_statement(part, "applied"))
-    assert ("the theorem applied", "intros\napply h0 (p := p) (c := c)\n"
-            "all_goals first | assumption | omega | linarith") in tried
+    statement = part_statement(part, "applied")
+    expected = (
+        "the theorem applied",
+        "intros\napply h0 (p := p) (c := c)\nall_goals first | assumption | omega | linarith",
+    )
+    assert expected in attempts(part, statement)
+    fallback = replace(part, hints=Hints(), fallback=lambda: part.hints)
+    assert expected in _fallback_attempts(fallback, statement)
 
 
 #: Two one-axis passes over each field ``q`` of ``g``, and the theorem that
