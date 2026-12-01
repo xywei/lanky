@@ -929,12 +929,12 @@ def _render_exponent(expr: Any, types: _Types) -> str:
     A non-negative literal elaborates as a ``Nat`` as it stands. A natural
     variable is an ``Int`` in the printed statement, and ``n.toNat`` is ``n``
     given the ``0 ≤ n`` among its hypotheses. A family's natural value is a
-    ``Nat`` already and is printed without its cast. Anything else could be
-    negative, where Python's ``**`` answers a float and Lean has no ``^`` at
-    all, so it is declined.
+    ``Nat`` already and is printed without its cast. An affine expression in
+    natural variables with non-negative coefficients and constant is itself
+    natural, so its integer value can also be converted with ``.toNat``.
 
     Raises:
-        UnsupportedTerm: For an exponent that is not one of the three.
+        UnsupportedTerm: When the exponent cannot be shown to be natural.
     """
     expr = _integral(expr)
     if isinstance(expr, int) and not isinstance(expr, bool) and expr >= 0:
@@ -945,20 +945,29 @@ def _render_exponent(expr: Any, types: _Types) -> str:
         _application_type(expr, types)
     ):
         return _application_text(expr, types)
+    form = _affine(expr)
+    if (
+        form is not None
+        and all(coefficient >= 0 for coefficient in form.values())
+        and all(is_natural(types.get(name)) for name in free_variables(expr))
+    ):
+        value = _render(expr, _QUANT, types)
+        if _closed_arithmetic(expr):
+            value = f"{value} : {global_name('Int')}"
+        return f"({value}).toNat"
     shown_natural = _PROOF_EXPONENTS.get()
     if shown_natural is not None and shown_natural(expr):
         # inside a step of a proof, where the case shows the exponent is a
         # natural (see proof_exponents)
         return f"({_render(expr, _QUANT, types)}).toNat"
     raise UnsupportedTerm(
-        f"the exponent {render(expr)} is not a literal, a natural variable or a "
-        "natural value: Lean's ^ on Int takes a Nat, and a negative exponent is "
-        "a float in Python"
+        f"the exponent {render(expr)} is not known to be natural: Lean's ^ on Int "
+        "takes a Nat, and a negative exponent is a float in Python"
     )
 
 
 #: Inside a step of a written proof, what says an exponent is a natural; ``None``
-#: in a statement, which declines such an exponent (see proof_exponents).
+#: when only the type and its affine bounds can establish that (see proof_exponents).
 _PROOF_EXPONENTS: ContextVar[Any] = ContextVar("lanky_lean_proof_exponents", default=None)
 
 
@@ -966,8 +975,8 @@ _PROOF_EXPONENTS: ContextVar[Any] = ContextVar("lanky_lean_proof_exponents", def
 def proof_exponents(shown_natural: Any) -> Iterator[None]:
     """Print an exponent ``shown_natural`` says is a natural as ``(e).toNat``, inside a step.
 
-    A statement declines an exponent that is not a literal, a natural
-    variable or a natural value (:func:`_render_exponent`): ``x ** (n - 1)``
+    A statement declines an exponent its types cannot show is natural
+    (:func:`_render_exponent`): ``x ** (n - 1)``
     could be a negative power, where Python's ``**`` answers a float. Inside
     a step of a proof the case may show ``n - 1 >= 0``, and the step is
     printed under this, with ``shown_natural`` the case's judgement

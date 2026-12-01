@@ -31,6 +31,7 @@ from lanky.lean import (
     lean_identifier,
     lean_type,
     print_lean,
+    render_term,
     statement_of,
 )
 from lanky.ledger import Fact, Status
@@ -44,7 +45,7 @@ from lanky.oracles.lean import (
     use_tactic,
 )
 from lanky.plugins import registry
-from lanky.prelude import Bool, Fin, FinType, Fn, Int, Nat, Real
+from lanky.prelude import Bool, Complex, Fin, FinType, Fn, Int, Nat, Real
 from lanky.terms import Abs, Elementary, Exists, Forall, Sum, Var
 
 # {{{ terms to print
@@ -1239,16 +1240,30 @@ def test_an_exponent_is_a_natural() -> None:
 
     A literal elaborates as it is; a natural variable is given as ``n.toNat``,
     which is ``n`` under its own ``0 ≤ n``; a family's natural value is a
-    ``Nat`` already; anything else could be negative, where Python's ``**`` is
-    a float, and is declined.
+    ``Nat`` already; the sum of a natural and two is also natural.
     """
 
     @claim
     def powers(k: Int, m: Nat, f: Fn[Fin[1], Nat]) -> k**m * k**2 == k ** (m + 2) + 2 ** f(0):
-        """Three exponents Lean can take and one it cannot."""
+        """Four ways an exponent can be known to be natural."""
 
-    with pytest.raises(UnsupportedTerm, match="exponent"):
-        print_lean(powers.term)
+    assert "k ^ (m + 2).toNat" in print_lean(powers.term)
+    m = Var("m")
+    assert "(2 * m + n + 1).toNat" in render_term(2 ** (2 * m + n + 1), {"m": Nat, "n": Fin[3]})
+    for exponent, types in (
+        (m - 1, {"m": Nat}),
+        (m + 2, {"m": Int}),
+        (m + 1, {"m": Real}),
+        ((m - m) * n + 1, {"m": Real, "n": Nat}),
+    ):
+        with pytest.raises(UnsupportedTerm, match="exponent"):
+            render_term(2 ** exponent, types, mathlib=True)
+
+    @claim
+    def shifted(z: Complex, c: Fn[Nat, Complex]) -> all(c[n + 1] == z ** (n + 1) for n in Nat):
+        """A shifted coefficient of a complex power series."""
+
+    assert "c (n + 1) = z ^ (n + 1).toNat" in print_lean(shifted.term, mathlib=True)
 
     @claim
     def fine(k: Int, m: Nat, f: Fn[Fin[1], Nat]) -> k**m * k**2 >= 2 ** f(0) - 2 ** f(0):
@@ -3555,7 +3570,7 @@ def test_the_printed_integer_reading_elaborates(lean_oracle: LeanOracle) -> None
         off: Fn[Fin[size + 1], Nat],
         k: Int,
         m: Nat,
-    ) -> (k // (m + 1)) * (m + 1) + k % (m + 1) + 2**m - 2**m == k + off(0) - off(size):
+    ) -> (k // (m + 1)) * (m + 1) + k % (m + 1) + 2**m - 2 ** (m + 1) == k + off(0) - off(size):
         """A statement that uses every construct the integer reading prints."""
 
     source = print_lean(everything.term)
@@ -3563,6 +3578,7 @@ def test_the_printed_integer_reading_elaborates(lean_oracle: LeanOracle) -> None
         "Int.fdiv k (m + 1)",
         "Int.fmod k (m + 1)",
         "(2 : Int) ^ m.toNat",
+        "(2 : Int) ^ (m + 1).toNat",
         "(off 0 : Int)",
     ):
         assert construct in source
