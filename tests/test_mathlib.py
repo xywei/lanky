@@ -1980,6 +1980,34 @@ def test_mathlib_proves_a_scatter_keeps_its_total_and_a_conjunction(
     assert proved.status is Status.PROVED, proved.provenance.get("lean_reason")
 
 
+def test_mathlib_proves_all_entries_of_the_tabulated_element_mass(
+    mathlib_oracle: LeanOracle,
+) -> None:
+    """Loopty's P1 triangle mass matrix has nine entries sharing the quadrature table."""
+
+    @claim
+    def element_mass(
+        J: Real,
+        FE: Fn[Fin[3], Fin[3], Real],
+        W: Fn[Fin[3], Real],
+        tabulated: all(
+            FE[q, m] == (Fraction(2, 3) if m == (0, 2, 1)[q] else Fraction(1, 6))
+            for q in Fin[3]
+            for m in Fin[3]
+        ) & all(W[q] == Fraction(1, 6) for q in Fin[3]),
+    ) -> all(
+        sum(FE[q, j] * FE[q, k] * W[q] * abs(J) for q in Fin[3])
+        == abs(J) * (2 if j == k else 1) / 24
+        for j in Fin[3]
+        for k in Fin[3]
+    ):
+        """Mass of each pair of basis functions, integrated at the rule's three points."""
+
+    proved = mathlib_oracle.establish(element_mass.fact())
+    assert proved.status is Status.PROVED, proved.provenance.get("lean_reason")
+    assert proved.provenance["found_proof"]["how"] == "a conjunct at a time, by algebra"
+
+
 def test_mathlib_proves_a_claim_by_rewriting_with_its_equations(
     mathlib_oracle: LeanOracle,
 ) -> None:
