@@ -144,6 +144,8 @@ class FamilyPlan:
             ``None`` when one certificate closes every order below the step,
             else one per order there that the goal's guard admits.
         inductive: The step, as ``(case, uses)``.
+        split_sum: When the base has a zero and a positive piece, the sum
+            of natural indices that distinguishes them.
     """
 
     goal: Forall
@@ -156,6 +158,7 @@ class FamilyPlan:
     renaming: Mapping[str, Var]
     base: tuple[tuple[int | None, Any, tuple[Any, ...]], ...]
     inductive: tuple[Any, tuple[Any, ...]]
+    split_sum: Any = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -330,6 +333,8 @@ def _family_record(
             )
         else:
             condition = f"{order} == {value}"
+        if plan.split_sum is not None and case.name == "zero":
+            condition += f" and {python_source(_user(plan, plan.split_sum))} == 0"
         cases.append((condition, case, uses))
     cases.append((None, *plan.inductive))
 

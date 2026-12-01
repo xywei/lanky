@@ -47,7 +47,7 @@ the certificate.
 from __future__ import annotations
 
 import numbers
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
@@ -76,6 +76,7 @@ __all__ = [
     "domain_conditions",
     "find_certificate",
     "lemma_of",
+    "positive_guard_splits",
     "substitute",
     "substitute_domain",
 ]
@@ -709,6 +710,48 @@ def _patterns(algebra: _Algebra, lemma: Lemma) -> tuple[dict[str, Any], Any, set
     except _Unsupported:
         return None
     return scope, side, algebra.applications(side)
+
+
+def positive_guard_splits(case: Case, indices: set[str]) -> Iterator[tuple[Any, tuple[str, ...]]]:
+    """Positive sums of natural indices required by hypotheses matching the goal.
+
+    A guard such as ``a+b >= 1`` has an exceptional boundary where each
+    summand is zero. Its complement is one case with the original guard.
+    Read the guard *at the matched point*, since the hypothesis can name its
+    binders differently and can be applied with shifted arguments.
+    """
+    from lanky.matching import candidate_points
+    from lanky.proofs.cases import affine, decide, from_affine, pins
+
+    seen = set()
+    for lemma in case.lemmas:
+        guards = [
+            guard for guard in lemma.guards
+            if isinstance(guard, prim.Comparison) and guard.operator in ("<", "<=", ">", ">=")
+        ]
+        if not guards:
+            continue
+        for point in candidate_points(lemma, (case.goal,), case.variables):
+            at = dict(zip((var.name for var, _ in lemma.binders), point, strict=True))
+            for guard in guards:
+                guard = substitute(guard, at)
+                diff = guard.left - guard.right
+                # Express the integer comparison as total >= 1.
+                if guard.operator in ("<", "<="):
+                    diff = -diff
+                form = affine(diff + (1 if guard.operator in ("<=", ">=") else 0))
+                if not form or not form.keys() <= indices or not all(
+                    value.denominator == 1 and value > 0 for value in form.values()
+                ):
+                    continue
+                key = frozenset(form.items())
+                if key in seen or decide(guard, case.facts, case.variables) is not None:
+                    continue
+                total = from_affine(form)
+                zero = dict(pins(Comparison(total, "==", 0), case.variables))
+                if zero.keys() == form.keys() and all(value == 0 for value in zero.values()):
+                    seen.add(key)
+                    yield total, tuple(sorted(zero))
 
 
 def _unify(sympy: Any, pattern: Any, atom: Any, unknowns: list[Any]) -> dict[Any, Any] | None:

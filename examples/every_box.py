@@ -27,9 +27,9 @@ sumpy's storage order a box's table ``c`` holds the centre, ``a + b == 0``, at
 ``c[i, 0]``, and the other stored derivative ``(a, b)`` at ``c[i, 2 * (a + b) -
 1 + a]``; so the claim's base case, ``a < 2``, rests on two pairs of
 hypotheses, the centre's copy and the centre at order zero, and the copies
-and what is stored above it. lanky's search does not split a case on the
-conditions of the facts it combines (lanky #140), so it does not find this
-proof alone, and the claim read ``assumed``; the body says how.
+and what is stored above it. With Mathlib and the CAS extra, lanky can find
+the same three cases from the guards on the stored derivatives. The written
+body records which facts establish each case.
 
 Read aloud: "For each point (i, a, b) of the conclusion: at order zero, by
 the centre's copy and the centre. If a < 2, by the copies and what is

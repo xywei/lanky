@@ -106,6 +106,7 @@ from lanky.induction import (
     domain_conditions,
     find_certificate,
     lemma_of,
+    positive_guard_splits,
     substitute,
     substitute_domain,
 )
@@ -2264,7 +2265,10 @@ def family_induction_scripts(
     every lower order and at any values of the others. The step size is read
     off the hypotheses (:func:`_steps`). A case below the step is the base,
     closed by one certificate for every order there, or else by one for each
-    order, after ``interval_cases``; the order ``k + step`` is the step, where
+    order, after ``interval_cases``. When a matching hypothesis is guarded
+    by a positive sum of natural indices, the zero and positive pieces of
+    the base can instead have separate certificates. The order ``k + step`` is
+    the step, where
     the induction hypothesis may be used too. Each certificate is checked by
     ``linear_combination``, normalized by :data:`COMBINATION_NORM`, and every
     guard of a hypothesis it applies is discharged by ``omega``.
@@ -2478,10 +2482,49 @@ def _family_induction(
             cases_closed[this.name] = (this, tuple(uses))
         return text
 
-    base = closing(case("base", Var(name), {name: (0, step - 1)}, inductive=False))
+    base_case = case("base", Var(name), {name: (0, step - 1)}, inductive=False)
+    assert base_case is not None
+    base = closing(base_case)
+    split_sum = None
     if base is not None:
         base_lines = [base]
     else:
+        base_lines = []
+        indices = {renaming.get(var.name, var).name for var, _ in goal.binders}
+        for total, variables in positive_guard_splits(base_case, indices):
+            zeros = dict.fromkeys(variables, 0)
+            zero = closing(
+                replace(
+                    base_case,
+                    name="zero",
+                    goal=substitute(base_case.goal, zeros),
+                    bounds={**base_case.bounds, **dict.fromkeys(variables, (0, 0))},
+                    facts=tuple(substitute(fact, zeros) for fact in base_case.facts),
+                )
+            )
+            if zero is None:
+                continue
+            positive = closing(
+                replace(
+                    base_case, name="positive", facts=(*base_case.facts, Comparison(total, ">=", 1))
+                )
+            )
+            if positive is None:
+                continue
+            split_sum = total
+            printed = render_term(total, printing, True, statement.shadowed)
+            boundary = _fresh("hzero", used)
+            base_lines = [f"by_cases {boundary} : ({printed} : {statement.qualified('Int')}) = 0"]
+            zero_lines = []
+            for variable in variables:
+                at = lean_identifier(variable)
+                equal = _fresh("hvalue", used)
+                zero_lines += [f"have {equal} : {at} = 0 := by omega", f"subst {at}"]
+            zero_lines.append(zero)
+            base_lines += [f"· {zero_lines[0]}", *(f"  {line}" for line in zero_lines[1:])]
+            base_lines.append(f"· {positive}")
+            break
+    if not base_lines:
         base_lines = [f"interval_cases {order}"]
         for value in range(step):
             if _guard_excludes(goal.guard, target, value):
@@ -2538,6 +2581,8 @@ def _family_induction(
     # what was found, in the claim's terms, for lanky check --proofs (see lanky.outline)
     if base is not None:
         found_base = ((None, *cases_closed["base"]),)
+    elif split_sum is not None:
+        found_base = ((None, *cases_closed["zero"]), (None, *cases_closed["positive"]))
     else:
         found_base = tuple(
             (value, *cases_closed[str(value)])
@@ -2555,6 +2600,7 @@ def _family_induction(
         renaming=dict(renaming),
         base=found_base,
         inductive=cases_closed["step"],
+        split_sum=split_sum,
     )
     return Script("\n".join(lines), f"by induction on {target.name}", plan)
 
