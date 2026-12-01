@@ -87,6 +87,7 @@ __all__ = [
     "SymbolicBoolError",
     "Undecided",
     "UndefinedValue",
+    "UnorderedComplex",
     "Var",
     "asking_proof_questions",
     "binder_assignments",
@@ -184,6 +185,10 @@ class UndefinedValue(ArithmeticError):
     """
 
 
+class UnorderedComplex(TypeError):
+    """An ordering comparison that has no truth value at a complex operand."""
+
+
 class Polarity(enum.Enum):
     """Where a proposition stands in the statement being evaluated.
 
@@ -220,7 +225,7 @@ class Polarity(enum.Enum):
 #: raises where Lean's integer division is total, and an elementary function
 #: outside its Python domain (:class:`UndefinedValue`), where Mathlib's is
 #: total. None of them is a truth value, and none is an error in the statement.
-_OPEN = (Undecided, ZeroDivisionError, UndefinedValue)
+_OPEN = (Undecided, ZeroDivisionError, UndefinedValue, UnorderedComplex)
 
 
 #: Whether evaluation reads numbers exactly, as the property tester does (see
@@ -3128,7 +3133,14 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
                 answer = intervals.compare(expr.operator, left, right)
                 if answer is not NotImplemented:
                     return self._settle(expr, answer, left, right)
-        return _COMPARISONS[expr.operator](left, right)
+        try:
+            return _COMPARISONS[expr.operator](left, right)
+        except TypeError as exc:
+            if expr.operator not in ("==", "!=") and (
+                isinstance(left, complex) or isinstance(right, complex)
+            ):
+                raise UnorderedComplex(str(exc)) from exc
+            raise
 
     def _settle(self, expr: prim.Comparison, answer: bool | None, left: Any, right: Any) -> bool:
         """What a comparison of enclosures answers, given what the enclosures said.
