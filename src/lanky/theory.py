@@ -890,8 +890,8 @@ class Claim(Assuming):
     def report(self, n: int = 200, seed: int = 0) -> TestReport:
         """Check the reading, then sample the statement and report what the draws found.
 
-        A refuted reading returns its counterexample and reason before the
-        translated statement is sampled.
+        A refuted reading supplies the counterexample and reason. Errors
+        evaluating an ill-typed statement still reach the caller.
 
         Raises:
             lanky.testing.OpenStatement: If the statement mentions a name
@@ -899,13 +899,14 @@ class Claim(Assuming):
                 draw gives a value.
         """
         reading = self.faithful_fact()
+        sampled = check(self.variables, [p for _, p in self.hypotheses], self.goal, n, seed)
         if reading.status is Status.REFUTED:
             return TestReport(
                 ok=False,
                 counterexample=reading.provenance["counterexample"],
                 reason=reading.provenance["reason"],
             )
-        return check(self.variables, [p for _, p in self.hypotheses], self.goal, n, seed)
+        return sampled
 
     def test(self, n: int = 200, seed: int = 0) -> tuple[bool, dict | None]:
         """Property-test the statement: ``(ok, counterexample or None)``.

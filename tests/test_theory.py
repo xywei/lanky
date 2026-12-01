@@ -99,7 +99,7 @@ def test_a_true_theorem_passes_the_property_test() -> None:
     assert report.valid == 30
 
 
-def test_direct_sampling_reports_a_refuted_reading_before_testing_its_term(tmp_path) -> None:
+def test_direct_sampling_reports_a_refuted_reading(tmp_path) -> None:
     from lanky.check import import_path
 
     path = tmp_path / "misread.py"
