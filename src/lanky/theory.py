@@ -888,13 +888,23 @@ class Claim(Assuming):
     # {{{ property testing
 
     def report(self, n: int = 200, seed: int = 0) -> TestReport:
-        """Sample the statement and report what the draws found.
+        """Check the reading, then sample the statement and report what the draws found.
+
+        A refuted reading returns its counterexample and reason before the
+        translated statement is sampled.
 
         Raises:
             lanky.testing.OpenStatement: If the statement mentions a name
                 nothing in it binds, a misspelt parameter or sort, which no
                 draw gives a value.
         """
+        reading = self.faithful_fact()
+        if reading.status is Status.REFUTED:
+            return TestReport(
+                ok=False,
+                counterexample=reading.provenance["counterexample"],
+                reason=reading.provenance["reason"],
+            )
         return check(self.variables, [p for _, p in self.hypotheses], self.goal, n, seed)
 
     def test(self, n: int = 200, seed: int = 0) -> tuple[bool, dict | None]:

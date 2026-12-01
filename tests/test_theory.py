@@ -99,6 +99,24 @@ def test_a_true_theorem_passes_the_property_test() -> None:
     assert report.valid == 30
 
 
+def test_direct_sampling_reports_a_refuted_reading_before_testing_its_term(tmp_path) -> None:
+    from lanky.check import import_path
+
+    path = tmp_path / "misread.py"
+    path.write_text(
+        "from __future__ import annotations\nfrom lanky import claim\n"
+        "from lanky.prelude import Nat\n"
+        "def table(i): return 1 if isinstance(i, int) and i > 0 else 0\n"
+        "@claim\ndef looked_up(n: Nat) -> table(n) == 0: pass\n",
+        encoding="utf-8",
+    )
+    looked_up = import_path(path).looked_up
+    report = looked_up.report(n=4)
+    assert not report.ok and report.counterexample["n"] > 0
+    assert "something else than what was written" in report.reason
+    assert looked_up.test(n=4) == (False, report.counterexample)
+
+
 def test_a_false_theorem_returns_a_counterexample() -> None:
     ok, counterexample = false_theorem().test(n=30)
     assert not ok
