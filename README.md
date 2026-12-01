@@ -87,15 +87,16 @@ someone proves that step. And a plugin's facts rest on lanky's: in loopty's
 flagship, the row that applies the same claim to a kernel rests on the
 claim's proof and on
 the kernel's postcondition, which isl decided from what the kernel stores and
-Lean proved again (two rows of its ledger, with Lean and Mathlib):
+Lean proved again. These two rows come from Loopty 0.6.0 with Lean and Mathlib.
+[Reconstruction kernel in that release](https://github.com/xywei/loopty/blob/v0.6.0/examples/l2p.py#L258)
 
 ```text
 $ lanky check examples/l2p.py
 ...
-proved   proved     lean         l2p.py:263  reconstruct        (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b <= 10. R[i, a, b] == C[i, a, b])
+proved   proved     lean         l2p.py:258  reconstruct        (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b <= 10. R[i, a, b] == C[i, a, b])
                                                                   and (forall i in Fin(nb), a in Nat, b in Nat where a + b + 2 <= 10.
                                                                     R[i, a + 2, b] == -R[i, a, b + 2])
-proved   tested     lean         l2p.py:263  reconstruct        by on_every_triangle, for every D with pde and stored:
+proved   tested     lean         l2p.py:258  reconstruct        by on_every_triangle, for every D with pde and stored:
                                                                   forall i in Fin(nb), a in Nat, b in Nat where a + b <= 10. R[i, a, b] == D[i, a, b]
 ...
 ```
