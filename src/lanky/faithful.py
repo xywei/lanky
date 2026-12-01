@@ -135,8 +135,8 @@ domain is Mathlib's, and a family outside its domain is ``0``. Where both
 then have a value they have to agree (#99): ``f(i) * 0 + 1 // (i - i) ==
 table(i)`` is ``0 == 1`` at ``i = 0`` read so, and its misread term ``0 ==
 0``. The rerun reads the operators the annotation writes so, and a helper's
-are Python's, so a helper's division leaves the rerun without a value there,
-and says nothing more; the term reads all of its own so, and has a value
+are Python's, so a helper's division can leave the rerun without a value.
+Such a draw supplies no comparison. The term reads all of its own so, and has a value
 wherever the rerun has one, the same one if it is faithful. Nothing is put
 down to rounding: the two readings make the same operations in the same
 order, a sum included, and round alike, so a truth value that differs is a
@@ -1068,6 +1068,8 @@ class _Outcome:
     error: Exception | None = None
     #: What a sum with no value came to at its points, where that is the difference.
     sums: str = ""
+    #: A quantified annotation reached its answer without visiting a body.
+    empty_domain: bool = False
 
     def text(self) -> str:
         """The outcome as a reason says it."""
@@ -2093,6 +2095,7 @@ class _Reading(LankyEvaluationMapper):
         self.exact = False
         #: What each sum that had no value came to at each of its points.
         self.unsummed: list[list[tuple[str, Any]]] = []
+        self.visited_body = False
 
     def rec(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
         """Evaluate ``expr``, giving the draw up past its time (:func:`_on_time`)."""
@@ -2215,6 +2218,7 @@ class _Reading(LankyEvaluationMapper):
                 except Exception as exc:  # noqa: BLE001 - a guard with no answer here
                     admitted = admitted if admitted is not True else exc
                 try:
+                    self.visited_body = True
                     body = self._truth(expr.body)
                 except Exception as exc:  # noqa: BLE001 - a body with no answer here
                     pending = pending or exc
@@ -2262,6 +2266,7 @@ class _Reading(LankyEvaluationMapper):
                 if not admitted:
                     continue
                 try:
+                    self.visited_body = True
                     value = self.rec(expr.body)
                 except Exception as exc:  # noqa: BLE001 - a body with no answer here
                     pending = pending or exc
@@ -3238,7 +3243,10 @@ def _both_readings(
         _kept()
     with _reading(draw, deadline, total):
         try:
-            term = _Outcome(_value_at(annotation.term, reading))
+            answer = _value_at(annotation.term, reading)
+            quantified = isinstance(annotation.term, Forall | Exists | SumTerm)
+            empty = quantified and not reading.visited_body
+            term = _Outcome(answer, empty_domain=empty)
         except Exception as exc:  # noqa: BLE001 - what the term raises is its answer
             term = _Outcome(error=exc)
         _kept()
@@ -3283,6 +3291,10 @@ class _Tally:
 
     draws: int = 0
     agreed: dict[str, int] = field(default_factory=dict)
+    #: Agreements that compared an actual value or visited a quantified body.
+    covered: set[str] = field(default_factory=set)
+    #: Annotations whose second reading still lacked a value on one or both sides.
+    unfinished: set[str] = field(default_factory=set)
     #: What a draw's copy of the snapshot could not make again (:meth:`Snapshot.fresh_copy`).
     shared: dict[str, None] = field(default_factory=dict)
     unanswered: dict[str, str] = field(default_factory=dict)
@@ -3307,7 +3319,11 @@ class _Tally:
         """Count one comparison that did not disagree."""
         if verdict == "agreed":
             self.agreed[annotation.name] = self.agreed.get(annotation.name, 0) + 1
+            if not term.empty_domain:
+                self.covered.add(annotation.name)
             return
+        if verdict == "unfinished":
+            self.unfinished.add(annotation.name)
         self.counts[verdict] = self.counts.get(verdict, 0) + 1
         if annotation.name not in self.unanswered:
             if verdict == "uncomparable":
@@ -3468,6 +3484,11 @@ def faithful_fact(theorem: Any) -> Fact:
             f"no draw could be made{why}, so the annotations were run again at no point"
         )
     for annotation in annotations:
+        if annotation.name in tally.unfinished and annotation.name not in tally.covered:
+            return declined(
+                f"{annotation.what} had no draw comparing a value at a point, even read as Lean "
+                f"reads it ({tally.unanswered[annotation.name]})"
+            )
         if not tally.agreed.get(annotation.name):
             return declined(
                 f"{annotation.what} had no answer on both sides at any of {tally.draws} "
@@ -3526,9 +3547,6 @@ def _run(
         # both readings of the draw, and its second reading, share its time
         deadline = time.monotonic() + DRAW_SECONDS
         stopped: dict[str, tuple[_Outcome, _Outcome]] = {}
-        # the comparisons of the annotations that stopped, counted once the
-        # second reading has compared what follows
-        pending: list[tuple[_Annotation, str, _Outcome, _Outcome]] = []
         # every other comparison of the draw, counted only once the draw is
         # one: an annotation that agreed before a later one was given up must
         # not count that agreement, since the draw is not a draw
@@ -3554,7 +3572,6 @@ def _run(
                 continue
             if python.error is not None and term.error is not None:
                 stopped[annotation.name] = (python, term)
-                pending.append((annotation, verdict, python, term))
                 continue
             done.append((annotation, verdict, python, term))
         if given_up:
@@ -3579,17 +3596,20 @@ def _run(
                 tally.draws -= 1
                 tally.give_up(verdict, f"{draw.label}, read as Lean reads it: {python.error}")
                 break
-            if (
-                annotation.name in stopped
-                and verdict == "differed"
-                and python.error is None
-                and term.error is None
-            ):
+            if annotation.name not in stopped:
+                continue
+            if python.error is not None or term.error is not None:
+                # The helper stopped again; neither the first reading nor
+                # agreement on an empty Fin domain compares what follows it.
+                done.append((annotation, "unfinished", python, term))
+            elif verdict == "differed":
                 return _refuted(
                     fact, annotation, draw, python, term, stopped=stopped[annotation.name]
                 )
+            else:
+                done.append((annotation, verdict, python, term))
         else:
-            for comparison in done + pending:
+            for comparison in done:
                 tally.record(*comparison)
     return None
 

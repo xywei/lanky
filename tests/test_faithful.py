@@ -1757,6 +1757,18 @@ def where_defined(n: Nat, f: Fn[Fin[n], Nat]) -> all(
 @claim
 def in_a_helper(n: Nat) -> ratio(1, n - n) + n * 0 == 0:
     \"\"\"The helper's // is Python's in the rerun, so nothing more is compared.\"\"\"
+
+
+@claim
+def through_a_helper(n: Nat, f: Fn[Fin[n], Nat]) -> all(
+    f(i) * 0 + ratio(1, i - i) == table(i) for i in Fin[n]
+):
+    \"\"\"An empty domain agrees, but no nonempty draw reaches the misread table.\"\"\"
+
+
+@claim
+def sometimes_a_value(n: Nat) -> ratio(n, n) == 1:
+    \"\"\"The helper stops at zero. Both readings give the same value at positive draws.\"\"\"
 """
 
 
@@ -1783,8 +1795,12 @@ def test_what_follows_where_both_readings_stop_is_compared(prover, tmp_path) -> 
         "logarithm": Status.REFUTED,
         "divides": Status.TESTED,
         "where_defined": Status.TESTED,
-        "in_a_helper": Status.TESTED,
+        "in_a_helper": Status.ASSUMED,
+        "through_a_helper": Status.ASSUMED,
+        "sometimes_a_value": Status.TESTED,
     }, {owner: reading.provenance for owner, (_claim, reading) in pairs.items()}
+    for owner in ("in_a_helper", "through_a_helper"):
+        assert "no draw comparing a value at a point" in pairs[owner][1].provenance["declined"]
     for owner in ("masked", "remainder", "outside", "curried", "logarithm"):
         claim, reading = pairs[owner]
         assert claim.status is Status.ASSUMED
