@@ -582,6 +582,42 @@ def _over_a_refined_domain(fam: Fn[Fin[1] & False, Nat]) -> fam(0) == fam(0):
     """
 
 
+def test_the_storage_index_is_natural_under_its_guard() -> None:
+    c, d, p = Var("c"), Var("D"), Var("p")
+    offset = 2 * (a + b) - 1 + a
+    entry = c[i, offset] == d[i, a, b]
+    variables = ((n, Nat), (p, Nat), (c, Fn[Nat, Nat, Real]), (d, Fn[Nat, Nat, Nat, Real]))
+    indices = ((i, Fin[n]), (a, Nat), (b, Nat))
+    guarded = Forall(indices, entry, (a < 2) & (a + b >= 1) & (a + b <= p))
+    whole = Forall(variables, guarded)
+    assert "c i (" in print_lean(whole, mathlib=True)
+    assert "c i (" in statement_of(whole, "storage", mathlib=True).goal
+
+    for wrong in (
+        Forall(indices, entry, a + b >= 0),
+        Forall(indices, entry, (a + b >= 1) | (a == 0)),
+        Forall(indices, True, (a + b >= 1) & entry),
+        Forall(indices, Forall(((a, Nat),), entry), a + b >= 1),
+    ):
+        with pytest.raises(UnsupportedTerm, match="outside the domain"):
+            statement_of(Forall(variables, wrong), "unguarded", mathlib=True)
+
+
+def test_a_strict_guard_is_an_upper_bound_for_a_finite_family() -> None:
+    family = ((n, Nat), (f, Fn[Fin[n], Int]), (i, Nat))
+    assert "f i" in print_lean(Forall(family, f[i] == 0, i < n))
+    with pytest.raises(UnsupportedTerm, match="outside the domain"):
+        print_lean(Forall(family, f[i] == 0, i <= n))
+
+
+def test_a_dependent_index_bound_still_refers_to_the_outer_size() -> None:
+    binders = ((f, Fn[Nat, Int]), (n, Nat), (i, Fin[n]))
+    entry = f[n - i] == 0
+    assert "f (" in print_lean(Forall(binders, entry))
+    with pytest.raises(UnsupportedTerm, match="outside the domain"):
+        print_lean(Forall(binders, Forall(((n, Nat),), entry)))
+
+
 def test_a_refined_family_domain_is_declined() -> None:
     """The erasure keeps the ``Fin`` bound as a guard and the refinement not at all.
 
