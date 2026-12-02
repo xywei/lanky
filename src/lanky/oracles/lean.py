@@ -1682,7 +1682,9 @@ def reduction_scripts(statement: LeanStatement) -> list[str]:
     return scripts
 
 
-def sum_scripts(statement: LeanStatement, until: float | None = None) -> list[str]:
+def sum_scripts(
+    statement: LeanStatement, until: float | None = None, *, products_only: bool = False
+) -> list[str]:
     """Exchange finite sums: distribute, put the sums in one order, and compare the summands.
 
     Mathlib mode only, for a goal that is an equation, under any universals,
@@ -1720,7 +1722,7 @@ def sum_scripts(statement: LeanStatement, until: float | None = None) -> list[st
     right = sums.spread(body.right, taken)
     if left is None or right is None or not left.binders:
         return []
-    found = sums.orders(left, right, until)
+    found = sums.orders(left, right, until, products_only=products_only)
     if not found:
         return []
     used = set(names) | {name for name, _ in statement.binders}
@@ -2698,6 +2700,9 @@ def tactic_ladder(
             ladder += conjunction_scripts(statement)
             ladder += family_induction_scripts(statement, finder, until)
             ladder += sum_scripts(statement, until)
+            from lanky.identity_sums import identity_sum_scripts
+
+            ladder += identity_sum_scripts(statement, until)
             ladder += fiber_scripts(statement)
         if not refuting and _takes_parts(statement):
             ladder += part_scripts(statement)
@@ -4593,7 +4598,9 @@ class LeanOracle:
         that back (#134), with Mathlib as without it (#155).
         """
         counter = obligation.counterexample
-        where = counter.text or ", ".join(f"{k}={v}" for k, v in counter.point.items())
+        where = counter.text or ", ".join(
+            f"{k}={v}" for k, v in (*counter.point.items(), *counter.tables.items())
+        )
         part = next((p for p in obligation.parts if p.name == counter.part), None)
         if part is None:
             return fact.with_status(
@@ -4609,8 +4616,11 @@ class LeanOracle:
                 raise UnsupportedTerm(restated.refused)
             statement = part_statement(part, theorem_name(owner, part), restated.texts)
             sources = [
-                ("decide", negation_source(part, statement, counter.point, decide=True)),
-                ("omega", negation_source(part, statement, counter.point, decide=False)),
+                (
+                    how,
+                    negation_source(part, statement, counter.point, decide, tables=counter.tables),
+                )
+                for how, decide in (("decide", True), ("omega", False))
             ]
         except (UnsupportedTerm, AttributeError, TypeError, ValueError) as exc:
             return fact.with_status(

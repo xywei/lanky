@@ -2825,3 +2825,56 @@ def test_mathlib_applies_a_theorem_a_hypothesis_is(mathlib_oracle: LeanOracle) -
 
 
 # }}}
+
+
+def _inverse_mass_contraction(volume: bool):
+    """The two tensor contractions in Loopty's advection example."""
+    Mi, M, S, w, end, g = (Var(name) for name in ("Mi", "M", "S", "w", "end", "g"))
+    a, b, c, t, s, r, k, p, q = (Var(name) for name in "abctsrkpq")
+    cells = Fin[n]
+    matrix = Fn[cells, cells, Real]
+
+    def summed(body, *points):
+        return Sum(tuple((point, cells) for point in points), body)
+
+    entry = summed(Mi[p, c] * M[c, q], c)
+    diagonal = Forall(((p, cells),), summed(Mi[p, c] * M[c, p], c) == 1)
+    off = Forall(((p, cells), (q, cells)), entry == 0, p != q)
+    parameters = [(n, Nat), (Mi, matrix), (M, matrix), (k, cells), (j, cells), (i, cells)]
+    if volume:
+        parameters.extend(((S, matrix), (w, Fn[cells, cells, cells, Real])))
+        weight = summed(M[c, t] * M[b, s] * S[a, r] * w[t, s, r], t, s, r)
+        target = summed(summed(Mi[i, a] * S[a, r], a) * w[k, j, r], r)
+    else:
+        parameters.extend(((end, Fn[cells, Real]), (g, matrix)))
+        weight = end[a] * summed(M[c, t] * M[b, s] * g[t, s], t, s)
+        target = summed(Mi[i, a] * end[a], a) * g[k, j]
+    left = summed(Mi[k, c] * Mi[j, b] * Mi[i, a] * weight, c, b, a)
+    return Forall(tuple(parameters), left == target, diagonal & off)
+
+
+@pytest.mark.parametrize("volume", [True, False], ids=["inverse-mass-inward", "lift-inward"])
+def test_mathlib_contracts_each_identity_row_of_the_tensor_operator(mathlib_oracle, volume):
+    term = _inverse_mass_contraction(volume)
+    fact = Fact(id="inward", kind="claim", statement="inward", term=term)
+    result = mathlib_oracle.establish(fact)
+    assert result.status is Status.PROVED, result.provenance
+    assert "Finset.sum_eq_single" in result.provenance["lean_source"]
+    assert "Finset.sum_comm" in result.provenance["lean_source"]
+
+
+def test_a_single_identity_row_needs_both_entry_hypotheses(mathlib_oracle):
+    from lanky.identity_sums import identity_sum_scripts
+
+    A, f, k, p, q, t = (Var(name) for name in ("A", "f", "k", "p", "q", "t"))
+    cells = Fin[n]
+    binders = ((n, Nat), (A, Fn[cells, cells, Real]), (f, Fn[cells, Real]), (k, cells))
+    left = Sum(((t, cells),), A[k, t] * f[t])
+    diag = Forall(((p, cells),), A[p, p] == 1)
+    off = Forall(((p, cells), (q, cells)), A[p, q] == 0, p != q)
+    term = Forall(binders, left == f[k], diag & off)
+    fact = Fact(id="single_row", kind="claim", statement="single_row", term=term)
+    assert mathlib_oracle.establish(fact).status is Status.PROVED
+    assert not identity_sum_scripts(statement_of(Forall(binders, left == f[k], diag), mathlib=True))
+    altered = Forall(binders, left == 2 * f[k], diag & off)
+    assert not identity_sum_scripts(statement_of(altered, mathlib=True))
