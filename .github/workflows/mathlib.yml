@@ -1,0 +1,171 @@
+name: Mathlib integration
+
+on:
+  workflow_call:
+    inputs:
+      optional:
+        description: Allow integration failures during ordinary CI
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  mathlib:
+    name: test with Lean and Mathlib
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ inputs.optional }}
+    timeout-minutes: 45
+    env:
+      # The toolchain the pinned Mathlib project names, which is the one the
+      # `lean` job uses; the oracle refuses a pin that is not the project's.
+      LANKY_LEAN_VERSION: v4.29.1
+      ELAN_VERSION: v4.2.4
+      LANKY_LEAN_TEST_REQUIRED: "1"
+      # A Mathlib test without a Mathlib project fails here rather than
+      # skipping, so the job cannot go green by testing nothing.
+      LANKY_LEAN_MATHLIB_TEST_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # Same dependencies as the `lean` job, so the same uv cache entry.
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-suffix: lean
+
+      # The same key as the `lean` job's, so the two share one toolchain.
+      - name: Cache the Lean toolchain
+        id: elan-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ env.ELAN_VERSION }}-lean-${{ env.LANKY_LEAN_VERSION }}
+
+      - name: Install elan and the Lean toolchain
+        if: steps.elan-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -sSfL "https://github.com/leanprover/elan/releases/download/${ELAN_VERSION}/elan-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C "${RUNNER_TEMP}"
+          "${RUNNER_TEMP}/elan-init" -y --no-modify-path --default-toolchain none
+          "${HOME}/.elan/bin/elan" toolchain install "leanprover/lean4:${LANKY_LEAN_VERSION}"
+          "${HOME}/.elan/bin/elan" default "leanprover/lean4:${LANKY_LEAN_VERSION}"
+
+      # python -m lanky.mathlib keeps Mathlib's packed downloads in the project
+      # unless MATHLIB_CACHE_DIR names a place (#151); naming one keeps them
+      # where the cache step below restores them from.
+      - name: Put Lean on PATH, and name the REPL cache, the Mathlib project and its downloads
+        run: |
+          set -euo pipefail
+          echo "${HOME}/.elan/bin" >> "${GITHUB_PATH}"
+          echo "LANKY_LEAN_CACHE_DIR=${HOME}/.cache/lanky/lean-repl" >> "${GITHUB_ENV}"
+          echo "LANKY_LEAN_MATHLIB=${RUNNER_TEMP}/mathlib" >> "${GITHUB_ENV}"
+          echo "MATHLIB_CACHE_DIR=${HOME}/.cache/mathlib" >> "${GITHUB_ENV}"
+
+      - name: Sync dependencies, with the lean and cas extras
+        run: uv sync --group dev --extra lean --extra cas --python 3.13
+
+      - name: Read the driver's version
+        id: driver
+        run: |
+          set -euo pipefail
+          version=$(uv run python -c 'from importlib.metadata import version; print(version("lean-interact"))')
+          echo "lean-interact ${version}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache the Lean REPL build
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/lanky/lean-repl
+          key: lean-repl-${{ runner.os }}-lean-${{ env.LANKY_LEAN_VERSION }}-lean-interact-${{ steps.driver.outputs.version }}
+
+      # What `lake exe cache get` downloads: Mathlib's compiled files, packed,
+      # about 400 MB. They are determined by the commits the manifest pins, so
+      # the manifest is the key. Lake still clones Mathlib's sources each run.
+      - name: Cache Mathlib's compiled files
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/mathlib
+          key: mathlib-${{ runner.os }}-${{ hashFiles('src/lanky/mathlib-project/lake-manifest.json') }}
+
+      - name: Set up the pinned Mathlib project
+        run: |
+          set -euo pipefail
+          df -h "${RUNNER_TEMP}" | tail -1
+          uv run python -m lanky.mathlib "${LANKY_LEAN_MATHLIB}"
+          du -sh "${LANKY_LEAN_MATHLIB}/.lake"
+          df -h "${RUNNER_TEMP}" | tail -1
+
+      # sumpy, as in the `lean` job, for the sumpy demonstration, whose claim
+      # for every order only Mathlib mode proves.
+      - name: Install sumpy, for the sumpy demonstration
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ocl-icd-opencl-dev opencl-headers
+          uv pip install --python .venv/bin/python sumpy
+
+      - name: Test Mathlib mode
+        run: |
+          uv run pytest -q tests/test_mathlib.py tests/test_sumpy_recurrence.py \
+            tests/test_sum_factorization.py tests/test_line_taylor.py
+
+      # The row the README shows as `tested property-test` is proved by lean
+      # here, next to the scan: both claims of the table are proved, each worth
+      # the `tested` reading it rests on (#91).
+      - name: Check the worked example with Mathlib
+        run: |
+          set -euo pipefail
+          uv run lanky check examples/gauss.py | tee ledger.txt
+          proved=$(grep -cE '^proved +(tested +)?lean ' ledger.txt)
+          if (( proved != 2 )); then
+            echo "expected both rows proved by lean, found ${proved}" >&2
+            exit 1
+          fi
+
+      # The ledger #3 asks for: the claim tested by mpmath, decided by the CAS
+      # oracle through the order, and proved by Lean for every order, under the
+      # kernel's harmonicity at every order, itself proved by complex analyticity,
+      # and on the triangle of every order p (#86's corollary, which a kernel
+      # of order p cites). The harmonicity itself is proved by its body.
+      - name: Check the sumpy demonstration with Mathlib
+        run: |
+          set -euo pipefail
+          uv run lanky check examples/sumpy_recurrence.py | tee ledger.txt
+          grep -q '^tested  *tested  *mpmath ' ledger.txt
+          grep -q '^decided (heuristic)  *decided (heuristic)  *cas ' ledger.txt
+          grep -qE '^proved +tested +lean +sumpy_recurrence.py:[0-9]+ +harmonic ' ledger.txt
+          proved=$(grep -cE '^proved +proved +lean +sumpy_recurrence.py:[0-9]+ +compressed_taylor ' ledger.txt)
+          if (( proved != 3 )); then
+            echo "expected the analytic PDE and both reconstruction theorems proved, found ${proved}" >&2
+            exit 1
+          fi
+
+      # The two demonstrations of Mathlib mode on scientific codes: grudge's
+      # sum factorization, proved for every size by exchanging sums, and the
+      # line-Taylor coefficients pytential's QBX evaluates, proved for every
+      # order, beside the differential equation the logarithm solves, proved
+      # by algebra on sympy's derivative.
+      - name: Check the sum-factorization and line-Taylor demonstrations with Mathlib
+        run: |
+          set -euo pipefail
+          uv run lanky check examples/sum_factorization.py | tee ledger.txt
+          proved=$(grep -cE '^proved +tested +lean ' ledger.txt)
+          if (( proved != 4 )); then
+            echo "expected four rows proved by lean, found ${proved}" >&2
+            exit 1
+          fi
+          uv run lanky check examples/line_taylor.py | tee ledger.txt
+          grep -qE '^proved.*lean +line_taylor.py:[0-9]+ +line_kernel_series ' ledger.txt
+          grep -qE '^proved.*lean +line_taylor.py:[0-9]+ +line_coefficient_recurrence ' ledger.txt
+          proved=$(grep -cE '^proved +tested +lean +line_taylor.py:[0-9]+ +line_(ode|taylor) ' ledger.txt)
+          if (( proved != 2 )); then
+            echo "expected line_ode and line_taylor proved by lean, found ${proved}" >&2
+            exit 1
+          fi
+          grep -q '^decided (heuristic)  *decided (heuristic)  *cas ' ledger.txt
