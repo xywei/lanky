@@ -2015,12 +2015,12 @@ DECLINES = '''
 from __future__ import annotations
 
 from lanky import claim
-from lanky.prelude import Fin, Fn, Nat
+from lanky.prelude import Fin, Fn, Nat, Sort
 
 
 @claim
-def opaque(f: Fn[Nat, Nat]) -> f(0) == f(0):
-    """A family over Nat, which no sampler draws, so the tester leaves it assumed."""
+def opaque(f: Fn[Sort("Opaque", "exact"), Nat]) -> f(0) == f(0):
+    """A family over an opaque sort, which no sampler draws, so the tester leaves it assumed."""
 '''
 
 
@@ -2188,11 +2188,13 @@ UNDRAWABLE = '''
 from __future__ import annotations
 
 from lanky import claim
-from lanky.prelude import Fin, Fn, Nat
+from lanky.prelude import Fin, Fn, Nat, Sort
 
 
 @claim
-def families(n: Nat, f: Fn[Fin[n], Fn[Nat, Nat]]) -> all(f(i)(0) == 0 for i in Fin[n]):
+def families(n: Nat, f: Fn[Fin[n], Fn[Sort("Opaque", "exact"), Nat]]) -> all(
+    f(i)(0) == 0 for i in Fin[n]
+):
     """False: a family of families is not zero at zero for nothing."""
 '''
 
@@ -2202,7 +2204,7 @@ def test_a_family_whose_values_cannot_be_drawn_is_not_tested_on_its_empty_draws(
 ) -> None:
     """#74: a family the tester cannot fill was passed where it is empty.
 
-    The values of ``f`` are families over ``Nat``, which the tester cannot
+    The values of ``f`` are families over an opaque sort, which the tester cannot
     tabulate, so every draw with ``n > 0`` stopped, and the draws with ``n =
     0`` gave an empty table, where the goal holds: the claim read ``tested``
     on evidence from ``n = 0`` alone. Such a family is refused at every size
@@ -2215,7 +2217,7 @@ def test_a_family_whose_values_cannot_be_drawn_is_not_tested_on_its_empty_draws(
     assert fact.provenance["unsampleable"] == fact.provenance["samples"]
     assert fact.provenance["untested"] == (
         "no draw could be completed: cannot draw the values of "
-        "Fn[Fin(n), Nat, Nat]: cannot tabulate a family over Nat"
+        "Fn[Fin(n), Opaque, Nat]: cannot tabulate a family over Opaque"
     )
 
 
