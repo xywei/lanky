@@ -88,7 +88,7 @@ def test_the_claim_is_one_statement_with_an_equation_per_coefficient(demo) -> No
     from lanky.prelude import Real
     from lanky.terms import Forall, render
 
-    sampled, symbolic, _cited, _every_order, _triangle = demo.compressed_taylor.facts()
+    sampled, symbolic, _pde, _every_order, _triangle = demo.compressed_taylor.facts()
     term = symbolic.term
     assert isinstance(term, Forall)
     assert [(var.name, domain) for var, domain in term.binders] == [("x", Real), ("y", Real)]
@@ -143,13 +143,13 @@ def test_the_claim_for_every_order_is_the_recurrence_sumpys_pde_gives(demo) -> N
     assert claim.leading == (2, 0)
     assert claim.recurrence_text() == "reconstructed(a + 2, b) == -reconstructed(a, b + 2)"
     assert claim.pde_text() == "G_xx + G_yy == 0"
-    *_, cited, every_order, _triangle = claim.facts()
+    *_, pde, every_order, _triangle = claim.facts()
     assert every_order.id.endswith(":every-order")
     assert every_order.statement.startswith("every order: reconstructed(a, b) == diff(")
-    # it rests on the PDE at every order, the one step taken on Kress's word,
-    # which rests on harmonic, proved
-    assert every_order.rests_on == (claim.fact_id("every-derivative"),) == (cited.id,)
-    assert cited.rests_on == (demo.harmonic.fact_id,)
+    # Both reconstructions depend on the checked analytic PDE at every order.
+    assert every_order.rests_on == (claim.fact_id("every-derivative"),) == (pde.id,)
+    assert pde.rests_on == ()
+    assert pde.term is not None and not pde.is_axiom
     term = every_order.term
     table = Fn[Nat, Fn[Nat, Real]]
     assert [(var.name, sort) for var, sort in term.binders] == [("D", table), ("R", table)]
@@ -243,7 +243,7 @@ def test_lanky_check_prints_the_claim_tested_decided_and_assumed_for_every_order
 ) -> None:
     """One owner, five rows: ``tested`` by mpmath, ``decided (heuristic)`` by the CAS oracle.
 
-    Then the PDE at every order, taken on Kress's word, and the claim for
+    Then the analytic PDE at every order, and the claim for
     every order and its corollary on the triangle of every order, each
     ``assumed under harmonic at every order`` where Lean has no Mathlib to
     state it in. Above them the kernel's harmonicity, a theorem the CAS
@@ -255,7 +255,7 @@ def test_lanky_check_prints_the_claim_tested_decided_and_assumed_for_every_order
     assert [row[:3] for row in rows] == [
         ["tested", "tested", "mpmath"],
         ["decided (heuristic)", "decided (heuristic)", "cas"],
-        ["assumed (cited)", "assumed", "-"],
+        ["assumed", "assumed", "-"],
         ["assumed under harmonic at every order", "assumed", "-"],
         ["assumed under harmonic at every order", "assumed", "-"],
     ]
@@ -270,9 +270,7 @@ def test_lanky_check_prints_the_claim_tested_decided_and_assumed_for_every_order
     # drawn points, compute what its term does (#91)
     assert reading_row[:3] == ["tested", "tested", "python"]
     assert "7 facts: 3 assumed, 2 decided, 2 tested" in printed
-    assert re.search(
-        r"^CITED compressed_taylor at sumpy_recurrence\.py:\d+: R\. Kress, ", printed, re.M
-    )
+    assert "CITED compressed_taylor" not in printed
     assert re.search(
         r"^NOT CHECKED harmonic at sumpy_recurrence\.py:\d+: without (Lean|Mathlib), each step "
         r"of its proof was tested at drawn points instead \(line \d+\)\.$",
@@ -287,11 +285,11 @@ def _by_owner() -> tuple:
     Before the claim for every order, the PDE at every order, which it rests
     on; and last the claim on the triangle of every order ``p``.
     """
-    harmonic, sampled, symbolic, cited, every_order, triangle = claims(check_path(DEMO))
+    harmonic, sampled, symbolic, pde, every_order, triangle = claims(check_path(DEMO))
     assert harmonic.owner == "harmonic"
     assert sampled.owner == symbolic.owner == every_order.owner == "compressed_taylor"
-    assert cited.owner == triangle.owner == "compressed_taylor"
-    return harmonic, sampled, symbolic, cited, every_order, triangle
+    assert pde.owner == triangle.owner == "compressed_taylor"
+    return harmonic, sampled, symbolic, pde, every_order, triangle
 
 
 def test_without_the_cas_oracle_the_formulas_are_tested_exactly(capsys) -> None:
@@ -302,38 +300,33 @@ def test_without_the_cas_oracle_the_formulas_are_tested_exactly(capsys) -> None:
     assert symbolic.provenance["valid"] > 0
 
 
-def test_the_pde_at_every_order_is_cited_and_the_claim_for_every_order_rests_on_it(cas) -> None:
-    """The harmonicity a theorem; the step from it to every order an axiom of the claim's own.
-
-    Each of the first two rows checks the reconstruction against the
-    derivatives themselves; the proof for every order takes the PDE at every
-    order as its hypothesis, which is the harmonicity, differentiated. That
-    step is ``assumed`` on Kress's citation, with no term for an oracle, and
-    rests on ``harmonic``. Without Mathlib the rows for every order are
-    ``assumed``: Lean cannot state them in core, and the tester has no table
-    over ``Nat`` to draw.
-    """
+def test_the_analytic_pde_has_a_term_and_the_all_order_rows_depend_on_it(cas) -> None:
+    """The wrangler's declared PDE is applied to the actual kernel's real mixed derivatives."""
     ledger = check_path(DEMO)
-    harmonic, sampled, symbolic, cited, every_order, triangle = claims(ledger)
+    harmonic, sampled, symbolic, pde, every_order, triangle = claims(ledger)
     assert not harmonic.is_axiom
     assert harmonic.kind == "claim"
     assert harmonic.statement.startswith("x : Real, y : Real | x**2 + y**2 > 0 |- ")
     assert harmonic.statement.endswith(" == 0")
-    assert cited.is_axiom
-    assert (cited.status, cited.decided_by, cited.term) == (Status.ASSUMED, None, None)
-    assert cited.provenance["cite"].startswith("R. Kress, Linear Integral Equations")
-    assert cited.provenance["label"] == "harmonic at every order"
-    assert cited.statement.endswith(
+    from lanky.terms import render
+
+    assert not pde.is_axiom and not pde.is_cited
+    assert (pde.status, pde.decided_by) == (Status.ASSUMED, None)
+    printed = render(pde.term)
+    assert "mixed_partial(lambda t: log(abs(t)), z, a + 2, b)" in printed
+    assert "mixed_partial(lambda t: log(abs(t)), z, a, b + 2)" in printed
+    assert pde.provenance["label"] == "harmonic at every order"
+    assert pde.statement.endswith(
         "diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b, with "
         "G = log(sqrt(x**2 + y**2)): harmonic differentiated a times in x and b times in y"
     )
-    assert cited.rests_on == (harmonic.id,)
+    assert pde.rests_on == ()
     assert sampled.rests_on == symbolic.rests_on == ()
-    assert every_order.rests_on == triangle.rests_on == (cited.id,)
+    assert every_order.rests_on == triangle.rests_on == (pde.id,)
     assert every_order.status is triangle.status is Status.ASSUMED
     # the whole ledger, harmonic's reading of its annotations included
-    assert ledger.support(every_order).under == (cited.id,)
-    assert ledger.support(triangle).under == (cited.id,)
+    assert ledger.support(every_order).under == (pde.id,)
+    assert ledger.support(triangle).under == (pde.id,)
     assert "under harmonic at every order" in ledger.render()
 
 
@@ -591,8 +584,8 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
 
     Lean proves the claim for every order by induction on ``a``, with the step
     a linear combination of the recurrence, the PDE and the induction
-    hypothesis that Python found, under the PDE at every order, the one step
-    taken on a citation; the CAS oracle still decides the claim through the
+    hypothesis that Python found. Lean separately proves the analytic PDE for every order.
+    The CAS oracle still decides the claim through the
     order, which the demonstration declines for Lean. ``harmonic`` itself is
     proved, by the two steps of its body.
     """
@@ -604,7 +597,8 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
     if os.environ.get("LANKY_LEAN_DISABLE"):
         pytest.skip("the Lean oracle is disabled by LANKY_LEAN_DISABLE")
     monkeypatch.setenv("LANKY_LEAN_MATHLIB", mathlib_project)
-    harmonic, sampled, symbolic, _cited, every_order, triangle = _by_owner()
+    harmonic, sampled, symbolic, checked, every_order, triangle = _by_owner()
+    assert (checked.status, checked.decided_by) == (Status.PROVED, "lean")
     assert (harmonic.status, harmonic.decided_by) == (Status.PROVED, "lean")
     assert (sampled.status, sampled.decided_by) == (Status.TESTED, "mpmath")
     assert (symbolic.status, symbolic.decided_by) == (Status.DECIDED, "cas")
@@ -630,12 +624,12 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
     assert [re.split(r"\s{2,}", row)[:3] for row in rows] == [
         ["tested", "tested", "mpmath"],
         ["decided (heuristic)", "decided (heuristic)", "cas"],
-        ["assumed (cited)", "assumed", "-"],
-        ["proved under harmonic at every order", "assumed", "lean"],
-        ["proved under harmonic at every order", "assumed", "lean"],
+        ["proved", "proved", "lean"],
+        ["proved", "proved", "lean"],
+        ["proved", "proved", "lean"],
     ]
     # and harmonic, proved, and its reading of its annotations, tested (#91)
-    assert "7 facts: 1 assumed, 1 decided, 3 proved, 2 tested" in printed
+    assert "7 facts: 1 decided, 4 proved, 2 tested" in printed
     # and that is the table the quickstart shows
     shown = _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sumpy_recurrence.py")
     printed_lines = [line.rstrip() for line in printed.splitlines()]

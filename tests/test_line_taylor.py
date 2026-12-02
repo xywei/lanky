@@ -140,7 +140,7 @@ def test_without_mathlib_the_ode_is_decided_and_the_claim_for_every_order_assume
         "tested",
         "decided (heuristic)",
     ]
-    assert "5 facts: 1 assumed, 2 decided, 2 tested" in printed
+    assert "9 facts: 3 assumed, 3 decided, 3 tested" in printed
     # line_ode is a theorem now, which sympy's derivative and algebra prove
     assert "CITED" not in printed
 
@@ -195,6 +195,8 @@ def test_with_mathlib_the_ode_and_the_claim_for_every_order_are_proved(
     assert "induction n using Nat.strong_induction_on with" in tactic
     assert "by_cases hbase : n < 2" in tactic
     # the ODE, sympy's derivative times alpha + tau * beta, is algebra
+    for name in ("line_kernel_series", "line_coefficient_recurrence"):
+        assert (by_owner[name].status, by_owner[name].decided_by) == (Status.PROVED, "lean")
     assert (by_owner["line_ode"].status, by_owner["line_ode"].decided_by) == (
         Status.PROVED,
         "lean",

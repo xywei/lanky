@@ -1249,19 +1249,19 @@ step the claim takes on a citation:
 $ uv run lanky check examples/sumpy_recurrence.py
 STATUS                                 EFFECTIVE            BY      WHERE                    OWNER              STATEMENT
 -------------------------------------  -------------------  ------  -----------------------  -----------------  ---------------------------------------------------------------------------------------------------
-decided (heuristic)                    tested               cas     sumpy_recurrence.py:153  harmonic           x : Real, y : Real
+decided (heuristic)                    tested               cas     sumpy_recurrence.py:147  harmonic           x : Real, y : Real
                                                                                                                 | away: x**2 + y**2 > 0
                                                                                                                 |- (1 - 2*x**2 / (x**2 + y**2)) / (x**2 + y**2) + (1 - 2*y**2 / (x**2 + y**2)) / (x**2 + y**2) == 0
-tested                                 tested               python  sumpy_recurrence.py:153  harmonic           the term computes what the annotations compute
-tested                                 tested               mpmath  sumpy_recurrence.py:894  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-decided (heuristic)                    decided (heuristic)  cas     sumpy_recurrence.py:894  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
+tested                                 tested               python  sumpy_recurrence.py:147  harmonic           the term computes what the annotations compute
+tested                                 tested               mpmath  sumpy_recurrence.py:918  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
+decided (heuristic)                    decided (heuristic)  cas     sumpy_recurrence.py:918  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
                                                                                                                   == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-assumed (cited)                        assumed              -       sumpy_recurrence.py:894  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
+assumed                                assumed              -       sumpy_recurrence.py:918  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
                                                                                                                   diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b,
                                                                                                                   with G = log(sqrt(x**2 + y**2)): harmonic differentiated a times in x and b times in y
-assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:894  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
+assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:918  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
                                                                                                                   by reconstructed(a + 2, b) == -reconstructed(a, b + 2)
-assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:894  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
+assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:918  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
                                                                                                                   by reconstructed(a + 2, b) == -reconstructed(a, b + 2) inside it
 
 7 facts: 3 assumed, 2 decided, 2 tested
@@ -1269,9 +1269,7 @@ assumed under harmonic at every order  assumed              -       sumpy_recurr
 WITHOUT LEAN: harmonic and compressed_taylor are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: harmonic and compressed_taylor are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 
-CITED compressed_taylor at sumpy_recurrence.py:894: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6
-
-NOT CHECKED harmonic at sumpy_recurrence.py:153: without Lean, each step of its proof was tested at drawn points instead (line 161).
+NOT CHECKED harmonic at sumpy_recurrence.py:147: without Lean, each step of its proof was tested at drawn points instead (line 155).
 ```
 
 - **The harmonicity.** `harmonic` is a claim with a proof: `G_xx + G_yy == 0` away from
@@ -1295,17 +1293,15 @@ NOT CHECKED harmonic at sumpy_recurrence.py:153: without Lean, each step of its 
   (see [A claim for every order](#a-claim-for-every-order)). Its reading is
   `tested`: the annotation, sympy's Laplacian included, run again as Python
   at drawn points, computes what its term does.
-- **The PDE at every order.** The claim's first two rows do not rest on the
-  harmonicity, since each checks the reconstruction against the derivatives
-  themselves, one order at a time. The last two, for every order, take the
-  harmonicity differentiated: every derivative `diff(G, x, a, y, b)`
-  satisfies the PDE too, because `G` is smooth away from the origin and its
-  derivatives commute with the Laplacian. lanky has no derivative of an
-  order it does not know to state that with (#174), so the claim takes it
-  on Kress's word, as a fact of its own, `assumed (cited)`, resting on
-  `harmonic`: `@reconstructs(log_r, order=ORDER, uses=harmonic,
-  cite=KRESS)`. The rows that rest on it name it, `under harmonic at every
-  order`, and its `CITED` line under the table gives the reference.
+- **The PDE at every order.** `mixed_partial(field, z, a, b)` denotes the real
+  derivative along the real axis `a` times and the imaginary axis `b` times.
+  The wrangler supplies the PDE coefficients. Lean proves their combination
+  for `log|z|` at every pair of orders away from the origin. Locally either
+  `log(z)` or `log(-z)` is analytic and has this real part. Each imaginary
+  direction contributes a factor of `i` in its complex multilinear
+  derivative. Two imaginary directions contribute `-1`, which cancels the
+  two real directions. The reconstruction proofs retain the analytic fact's
+  ID as a dependency.
 - **The claim at points.** mpmath takes every derivative numerically, by
   finite differences at 30 digits, at 20 points away from the origin, and
   finds each reconstructed one within `1e-20` of the derivative it stands
@@ -1331,7 +1327,7 @@ NOT CHECKED harmonic at sumpy_recurrence.py:153: without Lean, each step of its 
   the wrangler stores (`a < 2`) and follows the recurrence `R(a + 2)(b) ==
   -R(a)(b + 2)` everywhere else, then `R` is `D`. The derivatives of `log r`
   at a point are such a `D`, by the PDE at every order, which is why the row
-  reads `under harmonic at every order`, and the wrangler's reconstruction is
+  records that analytic PDE as a dependency, and the wrangler's reconstruction is
   such an `R`: the
   recurrence is read off the PDE sumpy declares for the kernel, as the
   wrangler reads it, and the wrangler's weights through order 6 are checked
@@ -1490,33 +1486,33 @@ square root of a negative number is `0`, and no draw can evaluate it in Python.
 
 ### A claim for every order
 
-With the same variable, the sumpy demonstration's harmonicity is proved, by
-the two steps of its body, and so are its last two rows, under the PDE at
-every order, the one step they take on a citation:
+With Mathlib, Lean verifies the two steps of the harmonicity proof, the PDE
+for every mixed derivative, and both induction proofs for reconstruction.
 
 ```console
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sumpy_recurrence.py
-STATUS                                EFFECTIVE            BY      WHERE                    OWNER              STATEMENT
-------------------------------------  -------------------  ------  -----------------------  -----------------  ---------------------------------------------------------------------------------------------------
-proved                                tested               lean    sumpy_recurrence.py:153  harmonic           x : Real, y : Real
-                                                                                                               | away: x**2 + y**2 > 0
-                                                                                                               |- (1 - 2*x**2 / (x**2 + y**2)) / (x**2 + y**2) + (1 - 2*y**2 / (x**2 + y**2)) / (x**2 + y**2) == 0
-                                                                                                               by its proof, sumpy_recurrence.py:160-162: 2 steps
-tested                                tested               python  sumpy_recurrence.py:153  harmonic           the term computes what the annotations compute
-tested                                tested               mpmath  sumpy_recurrence.py:894  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-decided (heuristic)                   decided (heuristic)  cas     sumpy_recurrence.py:894  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
-                                                                                                                 == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-assumed (cited)                       assumed              -       sumpy_recurrence.py:894  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
-                                                                                                                 diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b,
-                                                                                                                 with G = log(sqrt(x**2 + y**2)): harmonic differentiated a times in x and b times in y
-proved under harmonic at every order  assumed              lean    sumpy_recurrence.py:894  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
-                                                                                                                 by reconstructed(a + 2, b) == -reconstructed(a, b + 2)
-proved under harmonic at every order  assumed              lean    sumpy_recurrence.py:894  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
-                                                                                                                 by reconstructed(a + 2, b) == -reconstructed(a, b + 2) inside it
+STATUS               EFFECTIVE            BY      WHERE                    OWNER              STATEMENT
+-------------------  -------------------  ------  -----------------------  -----------------  ---------------------------------------------------------------------------------------------------
+proved               tested               lean    sumpy_recurrence.py:147  harmonic           x : Real, y : Real
+                                                                                              | away: x**2 + y**2 > 0
+                                                                                              |- (1 - 2*x**2 / (x**2 + y**2)) / (x**2 + y**2) + (1 - 2*y**2 / (x**2 + y**2)) / (x**2 + y**2) == 0
+                                                                                              by its proof, sumpy_recurrence.py:154-156: 2 steps
+tested               tested               python  sumpy_recurrence.py:147  harmonic           the term computes what the annotations compute
+tested               tested               mpmath  sumpy_recurrence.py:918  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
+decided (heuristic)  decided (heuristic)  cas     sumpy_recurrence.py:918  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
+                                                                                                == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
+proved               proved               lean    sumpy_recurrence.py:918  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
+                                                                                                diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b,
+                                                                                                with G = log(sqrt(x**2 + y**2)): harmonic differentiated a times in x and b times in y
+proved               proved               lean    sumpy_recurrence.py:918  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
+                                                                                                by reconstructed(a + 2, b) == -reconstructed(a, b + 2)
+proved               proved               lean    sumpy_recurrence.py:918  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
+                                                                                                by reconstructed(a + 2, b) == -reconstructed(a, b + 2) inside it
 
-7 facts: 1 assumed, 1 decided, 3 proved, 2 tested
+7 facts: 1 decided, 4 proved, 2 tested
 
-CITED compressed_taylor at sumpy_recurrence.py:894: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6
+SEMANTICS compressed_taylor at sumpy_recurrence.py:918: no draw could decide the statement: mixed derivatives require a derivative certificate
+  a logarithm or square root of an argument that is not a positive literal: Mathlib's Real.log and Real.sqrt are total (Real.log 0 is 0, Real.log (-x) is Real.log x, and the square root of a negative number is 0) while Python's math.log and math.sqrt raise, so the sampled reading cannot answer where Lean can
 ```
 
 The claim is over two tables, `D` and `R` (see the
@@ -1737,12 +1733,15 @@ def line_taylor(
 along the line, `(alpha + tau * beta) * f'(tau) == beta`, read on its
 coefficients at `tau ** 0` and at `tau ** n`. The equation is the claim
 `line_ode`: sympy differentiates the logarithm, `beta / (alpha + tau *
-beta)`, and what is left is algebra, which lanky proves alone. Comparing the
-coefficients is the one step taken on a citation, as differentiating the PDE
-at every order is in the sumpy demonstration above: lanky has no power
-series to state it with (#174). No row claims it. `line_taylor` is about any
-table that satisfies the two hypotheses, and the CAS row below checks sumpy's
-own coefficients, order by order.
+beta)`, and what is left is algebra, which lanky proves alone. The new
+`line_kernel_series` theorem states convergence for the actual kernel. Its
+terms are the real parts of the closed-form coefficients times the
+corresponding powers of `tau`. Lean checks the equality of the sum and
+`log|alpha + tau * beta| - log|alpha|` on the disk `|tau * beta / alpha| < 1`.
+Using the real part of the normalized logarithm includes negative real
+centers. The theorem `line_coefficient_recurrence` uses the same coefficient
+function and proves both `first_term` and `ode`. The CAS row checks sumpy's
+coefficients through the requested order.
 
 The body is the proof, as a reader says it: "For each n, in order. At n = 1,
 by the first term. Otherwise the ODE at n − 1 gives a[n] from a[n − 1], and
@@ -1786,24 +1785,37 @@ and with Mathlib:
 
 ```console
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py
-STATUS               EFFECTIVE            BY      WHERE               OWNER          STATEMENT
--------------------  -------------------  ------  ------------------  -------------  ------------------------------------------------------------------------------
-proved               tested               lean    line_taylor.py:117  line_ode       alpha : Complex, beta : Complex, tau : Real
-                                                                                     | off: alpha + tau*beta != 0
-                                                                                     |- (alpha + tau*beta)*(beta / (alpha + beta*tau)) == beta
-tested               tested               python  line_taylor.py:117  line_ode       the term computes what the annotations compute
-proved               tested               lean    line_taylor.py:133  line_taylor    alpha : Complex, beta : Complex, a : Fn[Nat, Complex]
-                                                                                     | nonzero: alpha != 0
-                                                                                     | first_term: alpha*a[1] == beta
-                                                                                     | ode: forall n in Nat where n >= 1. (n + 1)*alpha*a[n + 1] + n*beta*a[n] == 0
-                                                                                     |- forall n in Nat where n >= 1. a[n] == -(-beta / alpha)**n / n
-                                                                                     by its proof, line_taylor.py:147-152: induction on n, 2 cases, 3 steps
-tested               tested               python  line_taylor.py:133  line_taylor    the term computes what the annotations compute
-decided (heuristic)  decided (heuristic)  cas     line_taylor.py:301  qbx_expansion  a0, a1, b0, b1 : Real | a0**2 + a1**2 > 0 |- with alpha = a0 + a1*1j
-                                                                                       and beta = b0 + b1*1j, sumpy's coefficient(0) == log(abs(alpha))
-                                                                                       and coefficient(k) / k! == re(-(-beta / alpha)**k / k) for 1 <= k <= 6
+STATUS                                    EFFECTIVE            BY      WHERE               OWNER               STATEMENT
+----------------------------------------  -------------------  ------  ------------------  ------------------  ------------------------------------------------------------------------------
+proved                                    tested               lean    line_taylor.py:116  line_ode            alpha : Complex, beta : Complex, tau : Real
+                                                                                                               | off: alpha + tau*beta != 0
+                                                                                                               |- (alpha + tau*beta)*(beta / (alpha + beta*tau)) == beta
+tested                                    tested               python  line_taylor.py:116  line_ode            the term computes what the annotations compute
+proved                                    tested               lean    line_taylor.py:132  line_taylor         alpha : Complex, beta : Complex, a : Fn[Nat, Complex]
+                                                                                                               | nonzero: alpha != 0
+                                                                                                               | first_term: alpha*a[1] == beta
+                                                                                                               | ode: forall n in Nat where n >= 1. (n + 1)*alpha*a[n + 1] + n*beta*a[n] == 0
+                                                                                                               |- forall n in Nat where n >= 1. a[n] == -(-beta / alpha)**n / n
+                                                                                                               by its proof, line_taylor.py:146-151: induction on n, 2 cases, 3 steps
+tested                                    tested               python  line_taylor.py:132  line_taylor         the term computes what the annotations compute
+decided (heuristic)                       decided (heuristic)  cas     line_taylor.py:300  qbx_expansion       a0, a1, b0, b1 : Real | a0**2 + a1**2 > 0 |- with alpha = a0 + a1*1j
+                                                                                                                 and beta = b0 + b1*1j, sumpy's coefficient(0) == log(abs(alpha))
+                                                                                                                 and coefficient(k) / k! == re(-(-beta / alpha)**k / k) for 1 <= k <= 6
+proved under faithful:line_kernel_series  assumed              lean    line_taylor.py:312  line_kernel_series  alpha : Complex, beta : Complex, tau : Real
+                                                                                                               | nonzero: alpha != 0
+                                                                                                               | disk: abs(-beta / alpha*tau) < 1
+                                                                                                               |- has_sum(sum(real(-(-beta / alpha*tau)**(n + 1) / (n + 1)) for n in Nat),
+                                                                                                                     log(abs(alpha + tau*beta)) - log(abs(alpha)))
+assumed                                   assumed              -       line_taylor.py:312  line_kernel_series  the term computes what the annotations compute
 
-5 facts: 1 decided, 2 proved, 2 tested
+7 facts: 1 assumed, 1 decided, 3 proved, 2 tested
+
+DECLINED line_kernel_series at line_taylor.py:312: the term computes what the annotations compute
+  python: the goal had no draw comparing a value at a point, even read as Lean reads it (as Python it raises Undecided: a finite sample cannot determine convergence of a series, and its term raises Undecided: a finite sample cannot determine convergence of a series)
+
+SEMANTICS line_kernel_series at line_taylor.py:312: no draw could decide the statement: a finite sample cannot determine convergence of a series
+  true division by a divisor that is not a nonzero literal: division in a Mathlib field is total (x / 0 is 0) while Python raises ZeroDivisionError, so the sampled reading cannot answer where Lean can
+  a logarithm or square root of an argument that is not a positive literal: Mathlib's Real.log and Real.sqrt are total (Real.log 0 is 0, Real.log (-x) is Real.log x, and the square root of a negative number is 0) while Python's math.log and math.sqrt raise, so the sampled reading cannot answer where Lean can
 ```
 
 The row's last line says the body proved it too: `by its proof`, with where
@@ -1837,7 +1849,7 @@ the shorter form a proof takes when every step is routine algebra:
 ```console
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py --proofs line_taylor
 ...
-PROOF line_taylor at line_taylor.py:133, by induction on n, two at a time:
+PROOF line_taylor at line_taylor.py:132, by induction on n, two at a time:
 
     for n in line_taylor.conclusion.domain:
         if n == 1:
@@ -1871,11 +1883,11 @@ the other way round, `if a < 2 and b >= 2:`.
 ```console
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py --steps line_taylor
 ...
-STEPS line_taylor at line_taylor.py:133, as its proof says them:
+STEPS line_taylor at line_taylor.py:132, as its proof says them:
   the claim, induction on n, 2 cases, 3 steps
-  line_taylor.py:149  if n == 1:  a[1] == -(-beta / alpha)**1 / 1               by first_term
-  line_taylor.py:151  otherwise:  a[n] == (n - 1) / n*(-beta / alpha)*a[n - 1]  by ode, at (n - 1)
-  line_taylor.py:152              a[n] == -(-beta / alpha)**n / n               by the claim at (n - 1)
+  line_taylor.py:148  if n == 1:  a[1] == -(-beta / alpha)**1 / 1               by first_term
+  line_taylor.py:150  otherwise:  a[n] == (n - 1) / n*(-beta / alpha)*a[n - 1]  by ode, at (n - 1)
+  line_taylor.py:151              a[n] == -(-beta / alpha)**n / n               by the claim at (n - 1)
 ```
 
 lanky builds both from the proof, and reads nothing back from Lean. An
