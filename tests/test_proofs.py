@@ -1770,6 +1770,21 @@ def _lean_or_skip() -> None:
     pytest.skip(reason)
 
 
+def test_a_self_rewriting_equality_still_closes_a_written_step(tmp_path) -> None:
+    _lean_or_skip()
+    path = tmp_path / "cancellation.py"
+    path.write_text(
+        "from __future__ import annotations\nfrom lanky import by, claim\n"
+        "from lanky.prelude import Fn, Int, Nat\n"
+        "@claim\ndef cancellation(f: Fn[Nat, Int], n: Nat, h: f[n] == f[n] + n) -> "
+        "f[n] + n == f[n] - n:\n    return by(h)\n",
+        encoding="utf-8",
+    )
+    (fact,) = claims(check_path(path))
+    account = fact.provenance["proof"]
+    assert account["closed"] is True, account
+
+
 @pytest.fixture(scope="module")
 def checked(tmp_path_factory) -> dict[str, Fact]:
     """The integer cases checked with core Lean, by owner."""
