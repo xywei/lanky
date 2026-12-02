@@ -393,14 +393,6 @@ def test_the_quickstart_shows_what_python_prints() -> None:
     assert printed == _shown("uv run python examples/sumpy_recurrence.py")
 
 
-def _family_sampling_warning(line: str) -> bool:
-    return (
-        line.startswith(("WARNING compressed_taylor ", "WARNING every_order_along_b ",
-                         "WARNING on_the_triangle "))
-        and "hypotheses never satisfied" in line
-    )
-
-
 def test_the_quickstart_shows_the_ledger_the_demo_prints(cas, capsys) -> None:
     """The quickstart's table for the demonstration is the real one, with the CAS oracle on.
 
@@ -415,7 +407,6 @@ def test_the_quickstart_shows_the_ledger_the_demo_prints(cas, capsys) -> None:
     assert cli.main(["check", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     printed = without_not_checked(without_lean_line(printed))
-    printed = [line for line in printed if not _family_sampling_warning(line)]
     assert len(shown) == len(printed)
     for doc, real in zip(shown, printed, strict=True):
         if doc and set(doc) <= {"-", " "}:
@@ -633,10 +624,8 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
     printed = capsys.readouterr().out
     rows = [
         line
-        for line in printed.splitlines()
+        for line in printed.partition("\n\n")[0].splitlines()
         if "compressed_taylor" in line
-        and not line.startswith("CITED ")
-        and not _family_sampling_warning(line)
     ]
     assert [re.split(r"\s{2,}", row)[:3] for row in rows] == [
         ["tested", "tested", "mpmath"],
@@ -649,10 +638,7 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
     assert "7 facts: 1 assumed, 1 decided, 3 proved, 2 tested" in printed
     # and that is the table the quickstart shows
     shown = _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sumpy_recurrence.py")
-    printed_lines = [
-        line.rstrip() for line in printed.splitlines()
-        if not _family_sampling_warning(line)
-    ]
+    printed_lines = [line.rstrip() for line in printed.splitlines()]
     assert len(shown) == len(printed_lines)
     for doc, real in zip(shown, printed_lines, strict=True):
         if doc and set(doc) <= {"-", " "}:
