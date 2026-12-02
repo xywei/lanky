@@ -795,8 +795,8 @@ def test_a_side_condition_assumes_what_python_has_evaluated_by_then() -> None:
     A theorem's hypotheses, a refinement and the ``if`` of a generator around
     the argument hold wherever Python computes it, and a guard that takes a
     logarithm itself has a claim of its own, without its own guard. An
-    existential's binder is quantified over, since the claim is about every
-    point Python may reach.
+    existential can instead exhibit a point where both the conditions and its
+    predicate hold.
     """
 
     def conditions(term: object) -> list[str]:
@@ -808,16 +808,18 @@ def test_a_side_condition_assumes_what_python_has_evaluated_by_then() -> None:
 
     xy = "x + y * (0 + 1 * Complex.I : ℂ)"
     assert conditions(exp_log_off_the_cut.term) == [
-        f"∀ x : ℝ, {off('x + (0 + 1 * Complex.I : ℂ)')}"
+        "∀ x : ℝ, x + (0 + 1 * Complex.I : ℂ) ≠ 0"
     ]
     hypothesis = Forall(((x, Real), (y, Real)), exp(log(x + y * 1j)) == x + y * 1j, y > 0)
-    assert conditions(hypothesis) == [f"∀ x : ℝ, ∀ y : ℝ, y > 0 → {off(xy)}"]
+    assert conditions(hypothesis) == [f"∀ x : ℝ, ∀ y : ℝ, y > 0 → {xy} ≠ 0"]
     nested = Forall(((x, Real),), Forall(((y, Real),), log(x + y * 1j) == 0, y > 0))
     assert conditions(nested) == [f"∀ x : ℝ, ∀ y : ℝ, y > 0 → {off(xy)}"]
     in_the_guard = Forall(((x, Real),), Forall(((y, Real),), y > 0, Abs(log(x + y * 1j)) < 1))
     assert conditions(in_the_guard) == [f"∀ x : ℝ, ∀ y : ℝ, {off(xy)}"]
     witness = Exists(((x, Real),), log(x + 1j) == 0)
-    assert conditions(witness) == [f"∀ x : ℝ, {off('x + (0 + 1 * Complex.I : ℂ)')}"]
+    (condition,) = conditions(witness)
+    assert condition.startswith(f"(∀ x : ℝ, {off('x + (0 + 1 * Complex.I : ℂ)')}) ∨ (∃ x : ℝ, ")
+    assert "∧ Complex.log" in condition
     summed = Forall(
         ((n, Nat),),
         Sum(((i, Refined(FinType(n), (i > 0,))),), Abs(log(i * 1j)), i % 2 == 0) >= 0,
@@ -2455,12 +2457,11 @@ def test_a_statement_that_may_reach_the_cut_is_declined(mathlib_oracle: LeanOrac
 
     ``_ACROSS_THE_CUT`` is false in Python and true in Lean, whose ``ℂ`` has
     no signed zero; the claim that its argument is off the cut is false at
-    every positive ``x``. ``exp(log(z)) == z`` for a nonzero ``z`` is true in
-    both readings, and declined all the same: nothing keeps ``z`` off the cut.
+    every positive ``x``. A complex logarithm of zero is undefined in Python.
     """
     for owner, term in (
         ("across", _ACROSS_THE_CUT),
-        ("undone", Forall(((z, Complex),), exp(log(z)) == z, z != 0)),
+        ("at_zero", Forall(((z, Complex),), exp(log(z)) == z)),
     ):
         fact = Fact(id=owner, kind="claim", statement=owner, term=term, owner=owner)
         result = mathlib_oracle.establish(fact)
@@ -2470,6 +2471,77 @@ def test_a_statement_that_may_reach_the_cut_is_declined(mathlib_oracle: LeanOrac
         assert "branch cut" in declined
         assert result.provenance["declined"] == f"lean: {declined}"
         assert "lean_tried" not in result.provenance
+
+
+@pytest.mark.parametrize(
+    "term",
+    [
+        Forall(((z, Complex),), exp(log(z)) == z, z != 0),
+        Forall(((z, Complex),), exp(log(z + 2)) == z + 2, Abs(z) < 1),
+        Forall(((x, Real),), sqrt(x + 1j) * sqrt(x + 1j) == x + 1j),
+        Exists(((x, Real),), log(x + 0j) == 0),
+        Forall(((x, Real), (y, Real)), True, (y != 0) & (log(x + y * 1j) == 0)),
+    ],
+    ids=["both-sides", "norm-bound", "two-roots", "safe-witness", "previous-conjunct"],
+)
+def test_a_complex_branch_is_checked_where_it_changes_the_reading(
+    mathlib_oracle: LeanOracle, term
+) -> None:
+    fact = Fact(id="branch", kind="claim", statement="branch", term=term)
+    proved = mathlib_oracle.establish(fact)
+    assert proved.status is Status.PROVED, proved.provenance
+    assert proved.provenance["lean_side_conditions"]
+    closed, detail = mathlib_oracle.session.run(
+        proved.provenance["lean_source"].removeprefix("import Mathlib\n\n")
+    )
+    assert closed, detail
+
+
+def test_safe_witnesses_for_different_operands_cannot_be_combined(
+    mathlib_oracle: LeanOracle,
+) -> None:
+    # The first logarithm can agree at x=1 and the second at x=-1; no x makes
+    # both readings defined on the appropriate branch and the predicate true.
+    term = Exists(((x, Real),), log(x + 0j) + log(-x + 0j) == 0)
+    fact = Fact(id="together", kind="claim", statement="together", term=term)
+    result = mathlib_oracle.establish(fact)
+    assert result.status is Status.ASSUMED
+    assert "could not prove" in result.provenance["lean_declined"]
+
+
+def test_composition_preserves_an_independent_raw_log_and_checks_literals() -> None:
+    term = Forall(((z, Complex),), exp(log(z)) + log(z) == z + log(z))
+    conditions = statement_of(term, mathlib=True).side_conditions
+    assert len(conditions) == 2
+    assert conditions[0].goal == "z ≠ 0"
+    assert "Complex.re z" in conditions[1].goal
+    for point in (complex(-1, 0.0), complex(-1, -0.0)):
+        term = Elementary("exp", Elementary("log", point)) == point
+        literal = statement_of(term, mathlib=True)
+        assert literal.side_conditions == ()
+        assert "Complex.exp (Complex.log" in literal.goal
+    with pytest.raises(UnsupportedTerm, match="branch cut"):
+        statement_of(Elementary("exp", Elementary("log", 0j)) == 0, mathlib=True)
+
+
+def test_an_individual_side_tactic_is_audited_and_kept(
+    mathlib_oracle: LeanOracle, monkeypatch
+) -> None:
+    from lanky.oracles import lean
+
+    oracle = LeanOracle(session=mathlib_oracle.session)
+    monkeypatch.setattr(lean, "_lean_oracles", lambda: [oracle])
+    fact = Fact(id="pinned", kind="claim", statement="pinned", term=root_squared.term)
+    lean.use_tactic(fact, "right; simpa using h0", side_condition=0)
+    proved = oracle.establish(fact)
+    assert proved.status is Status.PROVED, proved.provenance
+    assert "  right; simpa using h0" in proved.provenance["lean_source"]
+    lean.use_tactic(fact, "native_decide", side_condition=0)
+    guarded = oracle.establish(fact)
+    assert guarded.status is Status.ASSUMED
+    assert "native_decide" in guarded.provenance["tactic_refused"]["reason"]
+    with pytest.raises(ValueError, match="zero-based"):
+        lean.use_tactic(fact, "trivial", side_condition=-1)
 
 
 def test_a_pinned_tactic_does_not_skip_the_side_conditions(mathlib_oracle: LeanOracle) -> None:
