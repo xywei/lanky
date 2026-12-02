@@ -1872,7 +1872,7 @@ the shorter form a proof takes when every step is routine algebra:
 ```console
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py --proofs line_taylor
 ...
-PROOF line_taylor at line_taylor.py:132, by induction on n, two at a time:
+PROOF line_taylor at line_taylor.py:138, by induction on n, two at a time:
 
     for n in line_taylor.conclusion.domain:
         if n == 1:
@@ -1906,11 +1906,11 @@ the other way round, `if a < 2 and b >= 2:`.
 ```console
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py --steps line_taylor
 ...
-STEPS line_taylor at line_taylor.py:132, as its proof says them:
+STEPS line_taylor at line_taylor.py:138, as its proof says them:
   the claim, induction on n, 2 cases, 3 steps
-  line_taylor.py:148  if n == 1:  a[1] == -(-beta / alpha)**1 / 1               by first_term
-  line_taylor.py:150  otherwise:  a[n] == (n - 1) / n*(-beta / alpha)*a[n - 1]  by ode, at (n - 1)
-  line_taylor.py:151              a[n] == -(-beta / alpha)**n / n               by the claim at (n - 1)
+  line_taylor.py:154  if n == 1:  a[1] == -(-beta / alpha)**1 / 1               by first_term
+  line_taylor.py:156  otherwise:  a[n] == (n - 1) / n*(-beta / alpha)*a[n - 1]  by ode, at (n - 1)
+  line_taylor.py:157              a[n] == -(-beta / alpha)**n / n               by the claim at (n - 1)
 ```
 
 lanky builds both from the proof, and reads nothing back from Lean. An
