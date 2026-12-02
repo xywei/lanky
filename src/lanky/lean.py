@@ -221,19 +221,21 @@ condition* (:attr:`LeanStatement.side_conditions`): a theorem of its own,
 leaves out zero as well, and ``0 ≤ Complex.re a ∨ Complex.im a ≠ 0`` for a
 square root, which is ``0`` at ``0`` in both readings. It quantifies over the
 binders around the argument, with the guards Python has evaluated by the time
-it reaches it: a theorem's hypotheses, a refinement of a binder's domain, and
-the ``if`` of a generator around it. A guard that takes a logarithm itself
-gets a side condition of its own, under the guards outside it and not its
-own, so a guard a side condition assumes means in Lean what Python
-evaluated. The Lean oracle proves the side conditions before it tries the
-statement, and declines the statement when it cannot, so what Lean proves is
-a statement that never reaches the cut, which is where its reading and
-Python's are one. The side condition asks more than it needs, which costs a
-proof at worst: it is about every point of an existential's domain and not
-only the witness, it takes no hypothesis from the connectives around the
-argument, and a statement that is true on both sides of the cut, such as
-``exp(log(z)) == z`` for a nonzero ``z``, is declined all the same. A complex
-logarithm or square root in a binder's domain is declined outright.
+it reaches it. The conditions of a conjunct assume the preceding conjuncts
+are true, and those of a disjunct assume the preceding disjuncts are false.
+Each predecessor has its own conditions checked first. A guard is checked
+before it can be used for its body. For an existential, either every eligible
+point has safe readings, or one eligible point simultaneously has safe readings
+and satisfies the whole predicate. In the first case the truth of the
+existential agrees pointwise. In the second case that same witness makes the
+existential true in both readings, even if another point reaches a cut.
+
+An exponential applied directly to a complex logarithm only needs its argument
+to be nonzero. The two branches of the logarithm at a negative real differ by
+`2πi` and have the same exponential. Other uses of that logarithm still need
+their own cut conditions. A complex logarithm or square root in a binder's
+domain is declined. The oracle proves every condition before proving the
+statement and keeps each proof for replay.
 """
 
 from __future__ import annotations
@@ -1252,6 +1254,13 @@ def _render_elementary(expr: Elementary, outer: int, types: _Types) -> str:
         )
     real, complex_ = _ELEMENTARY[expr.function]
     is_complex = _kind(expr.argument, types) == "Complex"
+    if _exp_of_complex_log(expr, types):
+        argument = expr.argument.argument
+        # A direct logarithm still refuses a literal on the cut. Under exp
+        # either branch has the same image, except at zero where cmath raises.
+        if not isinstance(argument, complex) or argument != 0:
+            logged = f"{global_name('Complex.log')} {_render(argument, _ATOM, types)}"
+            return _parens(f"{global_name('Complex.exp')} ({logged})", _APP, outer)
     if is_complex and _literal_on_the_cut(expr.function, expr.argument):
         kind, axis = _CUT_FUNCTIONS[expr.function]
         raise UnsupportedTerm(
@@ -1299,6 +1308,15 @@ def _render_part(expr: Elementary, outer: int, types: _Types) -> str:
     return _parens(f"{global_name(_PARTS[expr.function])} {argument}", _APP, outer)
 
 
+def _exp_of_complex_log(expr: Elementary, types: _Types) -> bool:
+    return (
+        expr.function == "exp"
+        and isinstance(expr.argument, Elementary)
+        and expr.argument.function == "log"
+        and _kind(expr.argument.argument, types) == "Complex"
+    )
+
+
 def _literal_on_the_cut(function: str, argument: Any) -> bool:
     """Whether a literal argument of a complex ``log`` or ``sqrt`` is on its branch cut.
 
@@ -1343,14 +1361,12 @@ def _render_off_the_cut(expr: _OffTheCut, outer: int, types: _Types) -> str:
 
 
 def _side_conditions(term: Any) -> list[Any]:
-    """The side conditions of a statement: each complex ``log`` and ``sqrt`` is off its cut.
+    """The conditions under which the printed complex operations agree with Python.
 
-    One term per argument that is neither a literal (decided where it is
-    printed) nor the same as an earlier one: the binders around the argument
-    as nested universals, outermost first, each with the guard Python has
-    evaluated by the time it reaches the argument, which is the guard of a
-    quantifier or a reduction whose body holds it, and not the guard of one
-    whose guard holds it. The body is an :class:`_OffTheCut`.
+    Each condition carries the surrounding binders and established guards.
+    A bare logarithm or square root requires an off-cut argument. An
+    exponential of a logarithm needs a nonzero argument. A true existential
+    can exhibit one safe witness for all reads in its predicate.
 
     Raises:
         UnsupportedTerm: For a complex logarithm or square root in a binder's
@@ -1381,24 +1397,51 @@ def _collect_cuts(
             _refuse_cuts_in_domain(var, domain, inner)
         if expr.guard is not None:
             _collect_cuts(expr.guard, (*context, (expr.binders, None)), inner, found)
-        _collect_cuts(expr.body, (*context, (expr.binders, expr.guard)), inner, found)
+        if isinstance(expr, Exists):
+            conditions: list[Any] = []
+            _collect_cuts(expr.body, (), inner, conditions)
+            if conditions:
+                safe = conditions[0] if len(conditions) == 1 else prim.LogicalAnd(tuple(conditions))
+                every = Forall(expr.binders, safe, expr.guard)
+                witness = Exists(expr.binders, prim.LogicalAnd((safe, expr.body)), expr.guard)
+                _add_condition(prim.LogicalOr((every, witness)), context, found)
+        else:
+            _collect_cuts(expr.body, (*context, (expr.binders, expr.guard)), inner, found)
+        return
+    if isinstance(expr, prim.LogicalAnd | prim.LogicalOr):
+        prior = context
+        for child in expr.children:
+            _collect_cuts(child, prior, types, found)
+            needed = child if isinstance(expr, prim.LogicalAnd) else prim.LogicalNot(child)
+            prior = (*prior, ((), needed))
         return
     if not isinstance(expr, prim.ExpressionNode):
         return
-    if (
-        isinstance(expr, Elementary)
-        and expr.function in _CUT_FUNCTIONS
-        and not isinstance(_integral(expr.argument), int | float | Fraction | complex)
-        and _kind(expr.argument, types) == "Complex"
-    ):
-        condition: Any = _OffTheCut(expr.function, expr.argument)
-        for binders, guard in reversed(context):
-            condition = Forall(binders, condition, guard)
-        if not any(structurally_equal(condition, seen) for seen in found):
-            found.append(condition)
+    if isinstance(expr, Elementary):
+        if _exp_of_complex_log(expr, types):
+            argument = expr.argument.argument
+            if not isinstance(_integral(argument), int | float | Fraction | complex):
+                _add_condition(prim.Comparison(argument, "!=", 0), context, found)
+            _collect_cuts(argument, context, types, found)
+            return
+        if (
+            expr.function in _CUT_FUNCTIONS
+            and not isinstance(_integral(expr.argument), int | float | Fraction | complex)
+            and _kind(expr.argument, types) == "Complex"
+        ):
+            _add_condition(_OffTheCut(expr.function, expr.argument), context, found)
     for child in init_args(expr):
         for item in child if isinstance(child, tuple) else (child,):
             _collect_cuts(item, context, types, found)
+
+
+def _add_condition(
+    condition: Any, context: tuple[tuple[Any, Any], ...], found: list[Any]
+) -> None:
+    for binders, guard in reversed(context):
+        condition = Forall(binders, condition, guard)
+    if not any(structurally_equal(condition, seen) for seen in found):
+        found.append(condition)
 
 
 def _refuse_cuts_in_domain(var: Var, domain: Any, types: _Types) -> None:
@@ -2522,8 +2565,9 @@ class LeanStatement:
             and a tactic script has to name the same way (:meth:`qualified`).
         side_conditions: Statements Lean has to prove before this one means
             in Lean what it means in Python: in the Mathlib dialect, that each
-            argument of a complex logarithm or square root is off its branch
-            cut (see the module docstring), one statement per argument. Empty
+            complex readings agree at the required points (see the module
+            docstring). A direct exponential of a logarithm needs nonzero,
+            and a true existential may have a safe witness. Empty
             for a statement with none, and in the core dialect, which prints
             neither function.
         codomain_bounds: For each family whose values are a ``Fin``, the

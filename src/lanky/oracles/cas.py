@@ -60,7 +60,7 @@ from importlib.util import find_spec
 
 import pymbolic.primitives as prim
 
-from lanky.cas import Untranslatable, check_shape, equations, sympy_module
+from lanky.cas import Untranslatable, check_shape, equations, simplify_difference, sympy_module
 from lanky.deadline import Expired, deadline
 from lanky.ledger import Fact, Status
 from lanky.terms import render
@@ -201,7 +201,7 @@ class CasOracle:
                 found = equations(fact.term)
                 translating = False
                 for equation in found:
-                    difference = sympy.simplify(equation.left - equation.right)
+                    difference = simplify_difference(equation.left - equation.right)
                     if difference != 0:
                         return self._declined(
                             fact,

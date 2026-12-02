@@ -340,6 +340,26 @@ def test_the_derivative_proof_uses_the_registered_kernel_expression(demo, monkey
     assert "mixed_partial(lambda t: real(t)**2, z, a, b + 2)" in term
 
 
+def test_differentiated_pde_keeps_declared_parameters_and_its_own_coordinate_names(
+    demo, monkeypatch
+):
+    from lanky.lean import statement_of
+    from lanky.terms import free_names, render
+
+    claim = demo.compressed_taylor
+    monkeypatch.setattr(claim, "parameters", ("t", "z"))
+    monkeypatch.setattr(claim, "kernel", lambda x, y, functions, *, t, z: z*x + t*y)
+    monkeypatch.setattr(claim, "pde", {(2, 0): claim.symbols()["z"]**2, (0, 2): 1})
+    term = claim.differentiated_pde()
+    assert free_names(term) == set()
+    assert [var.name for var, _ in term.binders] == ["t", "z", "z_", "a", "b"]
+    printed = render(term)
+    assert "t > 0 and z > 0 and z_ != 0" in printed
+    assert "z**2*mixed_partial(lambda t_:" in printed
+    assert "imag(t_)" in printed and "real(t_)" in printed
+    assert "iteratedFDeriv" in statement_of(term, mathlib=True).goal
+
+
 def test_the_ledger_records_what_each_oracle_did(cas) -> None:
     _, sampled, symbolic, *_ = _by_owner()
     assert sampled.provenance["samples"] == 20
@@ -652,3 +672,46 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
 
 
 # }}}
+
+
+def test_helmholtz_checks_parameter_weights_and_rejects_a_changed_coefficient(demo) -> None:
+    import sympy
+
+    with registry.collecting():
+        from helmholtz_recurrence import compressed_helmholtz as claim
+
+    k = sympy.Symbol("k", positive=True)
+    assert claim.pde == {(2, 0): 1, (0, 2): 1, (0, 0): k**2}
+    row = claim.identifiers.index((2, 0))
+    assert claim.weights[row] == {claim.stored.index((0, 0)): -k**2, claim.stored.index((0, 2)): -1}
+    assert len(claim.identifiers) == 10
+    altered = [dict(row) for row in claim.weights]
+    altered[row][claim.stored.index((0, 0))] += 1
+    assert demo._read_pde(claim(), claim.identifiers, claim.stored, altered, ("k",)) is None
+    with pytest.raises(ValueError, match="weighs"):
+        demo._read_recurrence(claim())
+    for coefficient in (sympy.sin(k), 1/k, k + sympy.Symbol("other"), sympy.Float(0.5)*k):
+        with pytest.raises(ValueError):
+            demo._coefficient(coefficient, ("k",))
+
+
+def test_helmholtz_rows_keep_the_cited_recurrence_and_actual_derivatives(
+    cas, monkeypatch, mathlib_project
+) -> None:
+    if mathlib_project is None:
+        pytest.skip("needs the pinned Mathlib project")
+    monkeypatch.setenv("LANKY_LEAN_MATHLIB", mathlib_project)
+    monkeypatch.delenv("LANKY_LEAN_DISABLE", raising=False)
+    facts = check_path(EXAMPLES / "helmholtz_recurrence.py")
+    recurrence = next(f for f in facts if f.owner == "recurrence" and f.is_cited)
+    bessel = next(f for f in facts if f.owner == "bessel_equation" and not f.is_reading)
+    assert bessel.status is Status.PROVED and recurrence.id in bessel.rests_on
+    rows = {f.id.rsplit(":", 1)[-1]: f for f in facts if f.owner == "compressed_helmholtz"}
+    assert rows["sampled"].status is Status.TESTED and rows["sampled"].decided_by == "mpmath"
+    assert rows["symbolic"].status is Status.DECIDED
+    assert rows["symbolic"].provenance["cas_equations"] == 10
+    derivative = rows["every-derivative"]
+    assert derivative.is_cited and bessel.id in derivative.rests_on
+    for group in ("every-order", "on-the-triangle"):
+        assert rows[group].status is Status.PROVED and rows[group].decided_by == "lean"
+        assert rows[group].rests_on == (derivative.id,)

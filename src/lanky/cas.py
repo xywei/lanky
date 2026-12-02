@@ -75,6 +75,7 @@ from lanky.terms import (
     Extremum,
     Forall,
     OpaqueCall,
+    OpaqueFunction,
     Power,
     Product,
     Quotient,
@@ -90,6 +91,7 @@ __all__ = [
     "check_shape",
     "equations",
     "from_sympy",
+    "simplify_difference",
     "symbol_for",
     "sympy_module",
     "to_sympy",
@@ -418,7 +420,20 @@ def _comparisons(term: Any, binders: tuple) -> Iterator[tuple[Any, tuple]]:
 # {{{ sympy to lanky
 
 
-def from_sympy(expr: Any, variables: Mapping[str, Any] | None = None) -> Any:
+def simplify_difference(difference: Any) -> Any:
+    """Simplify an exact difference, expanding cylindrical functions by their order recurrences."""
+    sympy = sympy_module()
+    difference = sympy.simplify(difference)
+    return (
+        sympy.simplify(sympy.expand_func(difference))
+        if difference != 0 and difference.has(sympy.hankel1) else difference
+    )
+
+
+def from_sympy(
+    expr: Any, variables: Mapping[str, Any] | None = None, *,
+    functions: tuple[OpaqueFunction, ...] = (),
+) -> Any:
     """The lanky term a sympy expression is, built from lanky's own nodes.
 
     A symbol becomes the variable of its name, or ``variables[name]`` when the
@@ -431,6 +446,9 @@ def from_sympy(expr: Any, variables: Mapping[str, Any] | None = None) -> Any:
     comparison. When every free symbol is given a numeric value, the result
     is evaluated at those values, so the same helper can be used in a
     symbolic annotation and when that annotation is run at a concrete draw.
+    Pass the opaque declaration in ``functions`` to read a recognized SymPy
+    function back as that same declaration. Two interpretations of the same
+    SymPy function in one expression are ambiguous.
 
     Raises:
         Untranslatable: For a float, whose value sympy holds to a precision of
@@ -439,7 +457,15 @@ def from_sympy(expr: Any, variables: Mapping[str, Any] | None = None) -> Any:
     """
     sympy = sympy_module()
     expression = sympy.sympify(expr)
-    substitutions = variables or {}
+    substitutions: dict[Any, Any] = dict(variables or {})
+    for declared in functions:
+        name = declared.sympy_name
+        if name is None:
+            raise Untranslatable(f"{declared.name} has no known SymPy interpretation")
+        identity = getattr(sympy, name)
+        if identity in substitutions and substitutions[identity] is not declared:
+            raise Untranslatable(f"multiple opaque declarations interpret SymPy's {name}")
+        substitutions[identity] = declared
     term = _from_sympy(sympy, expression, substitutions)
     if expression.free_symbols and all(
         isinstance(substitutions.get(symbol.name), Number) for symbol in expression.free_symbols
@@ -468,8 +494,14 @@ _RELATIONS = {
 }
 
 
-def _from_sympy(sympy: Any, expr: Any, variables: Mapping[str, Any]) -> Any:
+def _from_sympy(sympy: Any, expr: Any, variables: Mapping[Any, Any]) -> Any:
     """:func:`from_sympy` of one node."""
+    function = variables.get(expr.func)
+    if isinstance(function, OpaqueFunction):
+        args = tuple(_from_sympy(sympy, argument, variables) for argument in expr.args)
+        if len(args) != len(function.signature.indices):
+            raise Untranslatable(f"{function.name} has a different arity from {expr.func}")
+        return OpaqueCall(function, args)
     if isinstance(expr, sympy.Symbol):
         given = variables.get(expr.name)
         return given if given is not None else Var(expr.name)
@@ -507,7 +539,7 @@ def _from_sympy(sympy: Any, expr: Any, variables: Mapping[str, Any]) -> Any:
     raise Untranslatable(f"{expr} ({type(expr).__name__}) has no lanky counterpart")
 
 
-def _summand(sympy: Any, expr: Any, variables: Mapping[str, Any]) -> Any:
+def _summand(sympy: Any, expr: Any, variables: Mapping[Any, Any]) -> Any:
     """A term of a sum, as a negation when sympy gives it a negative coefficient.
 
     ``x - 2*y`` is ``x + (-2)*y`` to sympy, and lanky's renderer prints a
@@ -521,7 +553,7 @@ def _summand(sympy: Any, expr: Any, variables: Mapping[str, Any]) -> Any:
     return _from_sympy(sympy, expr, variables)
 
 
-def _from_mul(sympy: Any, expr: Any, variables: Mapping[str, Any]) -> Any:
+def _from_mul(sympy: Any, expr: Any, variables: Mapping[Any, Any]) -> Any:
     """A product, as a quotient when some factor is to a negative power."""
     numerator: list[Any] = []
     denominator: list[Any] = []
@@ -535,7 +567,7 @@ def _from_mul(sympy: Any, expr: Any, variables: Mapping[str, Any]) -> Any:
     return Quotient(top, _product(denominator)) if denominator else top
 
 
-def _from_pow(sympy: Any, expr: Any, variables: Mapping[str, Any]) -> Any:
+def _from_pow(sympy: Any, expr: Any, variables: Mapping[Any, Any]) -> Any:
     """A power, as a square root, a quotient, or a power."""
     base, exponent = expr.args
     if isinstance(exponent, sympy.Rational) and exponent < 0:
