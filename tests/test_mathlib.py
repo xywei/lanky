@@ -1980,6 +1980,29 @@ def test_mathlib_proves_a_scatter_keeps_its_total_and_a_conjunction(
     assert proved.status is Status.PROVED, proved.provenance.get("lean_reason")
 
 
+def test_mathlib_proves_an_unhinted_real_plugin_part(mathlib_oracle: LeanOracle) -> None:
+    from lanky.obligations import Obligation, Part
+    from test_obligations import claim, fact_of
+
+    u, v = Var("u"), Var("v")
+    swap = Part(
+        "swap",
+        "reverse the equality",
+        claim(((u, Real), (v, Real)), [u == v], v == u),
+        mathlib=True,
+    )
+    add = Part(
+        "add",
+        "use the equality in a sum",
+        claim(((u, Real), (v, Real)), [u == v], u + v == 2 * v),
+        mathlib=True,
+    )
+    proved = mathlib_oracle.establish(fact_of(Obligation(parts=(swap, add))))
+    assert proved.status is Status.PROVED, proved.provenance
+    assert all(record["proved"] for record in proved.provenance["lean_parts"])
+    assert proved.provenance["lean_parts"][1]["how"] == "linarith"
+
+
 def test_mathlib_proves_all_entries_of_the_tabulated_element_mass(
     mathlib_oracle: LeanOracle,
 ) -> None:
