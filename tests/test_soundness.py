@@ -161,6 +161,17 @@ def _lean_side_only(monkeypatch) -> None:
     monkeypatch.setattr(native, "native_run", lambda theorem, *args, **kwargs: (None, 0))
 
 
+def _reach_written_proof(monkeypatch, owner: str) -> None:
+    """Keep a property counterexample from ending this proof-engine test early."""
+    from lanky.oracles.test import TestOracle
+
+    can_test = TestOracle.can_establish
+    monkeypatch.setattr(
+        TestOracle, "can_establish",
+        lambda self, fact: fact.owner != owner and can_test(self, fact),
+    )
+
+
 def _file(tmp_path, name: str, body: str):
     path = tmp_path / f"{name}.py"
     path.write_text(HEAD + textwrap.dedent(body), encoding="utf-8")
@@ -196,6 +207,7 @@ def test_a_faulty_proof_of_a_false_claim_fails_natively(case, tmp_path, monkeypa
     """Without Lean: the native run, or a refusal before it, fails the check."""
     source, owner, kinds, _lean = CASES[case]
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
+    _reach_written_proof(monkeypatch, owner)
     account, out = _failed(_file(tmp_path, case, source), owner, capsys)
     assert account.get("closed") is False, (case, account)
     assert {failure["kind"] for failure in account["failures"]} <= kinds, (case, account)
@@ -208,6 +220,7 @@ def test_a_faulty_proof_of_a_false_claim_fails_in_lean(case, tmp_path, monkeypat
     _lean_or_skip()
     source, owner, _native, kinds = CASES[case]
     _lean_side_only(monkeypatch)
+    _reach_written_proof(monkeypatch, owner)
     account, out = _failed(_file(tmp_path, case, source), owner, capsys)
     assert account.get("closed") is False, (case, account)
     assert {failure["kind"] for failure in account["failures"]} <= kinds, (case, account)
@@ -221,12 +234,21 @@ def test_a_faulty_proof_of_a_false_claim_fails_in_lean(case, tmp_path, monkeypat
 
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_a_faulty_proof_of_a_false_claim_fails_with_lean_and_the_native_run(
-    case, tmp_path, capsys
+    case, tmp_path, monkeypatch, capsys
 ):
     _lean_or_skip()
     source, owner, _native, _lean = CASES[case]
+    _reach_written_proof(monkeypatch, owner)
     account, _out = _failed(_file(tmp_path, case, source), owner, capsys)
     assert account.get("closed") is False, (case, account)
+
+
+def test_the_property_counterexample_precedes_a_wrong_written_citation(tmp_path):
+    path = _file(tmp_path, "dropped", DROPPED_BY_A_CITATION)
+    fact = {row.owner: row for row in claims(check_path(path))}["any_table_starts_at_zero"]
+    assert fact.status is Status.REFUTED
+    assert fact.provenance["counterexample"]["g"][0] != 0
+    assert fact.provenance["proof"]["reason"] == "the claim is refuted"
 
 
 def test_the_controls_are_proved_by_lean(tmp_path) -> None:
