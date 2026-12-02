@@ -17,7 +17,7 @@ Run it as ``gauss.py`` and ``pytential_skie.py`` are run, where sumpy imports.
     two sides of each equation to zero with sympy (the ``cas`` extra); and,
     for every order and not only through ``ORDER``, ``proved`` by Lean,
     where Mathlib is installed (see :mod:`lanky.mathlib`), under ``harmonic
-    at every order``, the one step of it taken on a citation. Without the
+    at every order``, a second Lean proof about the actual kernel. Without the
     CAS oracle the second row reads ``tested`` by the property tester, which
     evaluates the same equations exactly, in rational arithmetic, and
     without Mathlib the third reads ``assumed``. The fourth is the third's
@@ -57,13 +57,11 @@ derivative ``D(a, b + 2)``, and the PDE, differentiated ``a`` times in ``x``
 and ``b`` in ``y``, says that ``D(a + 2, b) + D(a, b + 2) == 0``. That step is
 algebra, which Lean checks with ``linear_combination`` once Python has found
 which hypotheses to combine, at which points, with which multipliers (see
-:mod:`lanky.induction`). What is not algebra is that the derivatives of the
-kernel satisfy the PDE at every order: that is ``harmonic``, differentiated,
-which the kernel's smoothness away from the origin allows, since its
-derivatives then commute with the Laplacian. lanky has no derivative of an
-order it does not know to state that with (#174), so the claim takes it on
-Kress's word, as a fact of its own, ``harmonic at every order``, which rests
-on ``harmonic`` and which the third row rests on. So the third row's term is
+:mod:`lanky.induction`). Mathlib also checks the PDE for the kernel's mixed
+derivatives at every order away from the origin: log|z| is locally the real part of an
+analytic logarithm. Its complex multilinear derivative gains a factor of i
+for each imaginary direction, so two additional such directions cancel two
+real ones. The separate reconstruction proof is
 a statement about any table ``D`` of numbers indexed by ``(a, b)`` that
 satisfies the PDE at every order, and any table ``R`` that agrees with it
 where the wrangler stores and follows the recurrence elsewhere: ``R`` is
@@ -110,13 +108,15 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-from lanky import by, claim
+from harmonic_derivatives import HARMONIC_PROOF
+
+from lanky import MixedPartial, by, claim, imag, real
 from lanky.cas import from_sympy, simplify_difference
 from lanky.check import module_name
 from lanky.ledger import Fact, Status, fact_id
-from lanky.oracles.lean import decline
+from lanky.oracles.lean import decline, use_tactic
 from lanky.plugins import registry
-from lanky.prelude import Fn, Nat, Real
+from lanky.prelude import Complex, Fn, Nat, Real
 from lanky.terms import Add, Comparison, Forall, LogicalAnd, LogicalOr, Product, Var, conjuncts
 from lanky.theory import fact_ids
 
@@ -125,12 +125,6 @@ ORDER = 6
 
 #: How many points mpmath takes the derivatives at, and to how many digits.
 POINTS, DIGITS = 20, 30
-
-#: Where the harmonicity at every order is taken from: the fundamental
-#: solution of Laplace's equation, of which ``log r`` is a multiple, is
-#: harmonic and smooth away from its source, so its derivatives are harmonic.
-KRESS = "R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6"
-
 
 def log_r(x: Any, y: Any, functions: Any) -> Any:
     """The 2-D Laplace kernel without its constant factor: ``log r``.
@@ -226,6 +220,7 @@ class Reconstruction:
         parameters: tuple[str, ...] = (),
         values: Any = Real,
         functions: tuple = (),
+        derivative_proof: str | None = None,
         uses: Any = (),
         cite: str | None = None,
     ) -> None:
@@ -243,6 +238,11 @@ class Reconstruction:
         self.points, self.digits, self.seed = points, digits, seed
         self.uses = fact_ids(uses)
         self.cite = cite
+        self.derivative_proof = derivative_proof
+        if derivative_proof is not None and values is not Real:
+            raise ValueError("a mixed derivative proof needs a real-valued kernel on the plane")
+        if cite is not None and derivative_proof is not None:
+            raise ValueError("choose a proof or a citation for the differentiated PDE")
         used = uses if isinstance(uses, list | tuple) else (uses,)
         names = [getattr(each, "__name__", None) for each in used]
         #: What the rows that rest on the cited step call it: ``harmonic at
@@ -322,7 +322,7 @@ class Reconstruction:
         return f"{text} == 0"
 
     def every_derivative_statement(self) -> str:
-        """The cited step, as the ledger says it: the PDE, differentiated, at every order."""
+        """The analytic step, as the ledger says it: the PDE, differentiated, at every order."""
         name = self.label.removesuffix(" at every order")
         return (
             f"{self.point_domain()}every order: "
@@ -388,6 +388,42 @@ class Reconstruction:
         guards = tuple(names[name] > 0 for name in self.parameters) + (x**2 + y**2 > 0,)
         return Forall(
             tuple((variable, Real) for variable in names.values()), LogicalAnd(tuple(equations)),
+            guards[0] if len(guards) == 1 else LogicalAnd(guards),
+        )
+
+    def _derivative_names(self) -> tuple[Var, Var, list[str]]:
+        taken = set(self.parameters)
+
+        def fresh(name: str) -> str:
+            while name in taken:
+                name += "_"
+            taken.add(name)
+            return name
+
+        field, point = Var(fresh("t")), Var(fresh("z"))
+        guards = [fresh(f"positive_{key}") for key in self.parameters]
+        return field, point, [*guards, fresh("nz")]
+
+    def differentiated_pde(self) -> Forall:
+        """The actual PDE from the wrangler, applied to every real mixed derivative."""
+        assert self.derivative_proof is not None and self.pde is not None
+        import sympy
+
+        names = {name: Var(name) for name in self.parameters}
+
+        t, z, _ = self._derivative_names()
+        a, b = Var("a"), Var("b")
+        x, y = sympy.symbols("x y", real=True)
+        expr = self.kernel(x, y, sympy, **self.symbols())
+        field = from_sympy(expr, names | {"x": real(t), "y": imag(t)}, functions=self.functions)
+        parts = []
+        for (dx, dy), coeff in self.pde.items():
+            term = MixedPartial(t, field, z, a + dx if dx else a, b + dy if dy else b)
+            parts.append(term if coeff == 1 else Product((from_sympy(coeff, names), term)))
+        guards = (*(var > 0 for var in names.values()), Comparison(z, "!=", 0))
+        return Forall(
+            (*((var, Real) for var in names.values()), (z, Complex), (a, Nat), (b, Nat)),
+            Comparison(Add(tuple(parts)), "==", 0),
             guards[0] if len(guards) == 1 else LogicalAnd(guards),
         )
 
@@ -495,8 +531,9 @@ class Reconstruction:
         (:meth:`triangle_term`). With a citation, they rest on one more fact
         before them, the step from ``uses`` to every order taken on it
         (:meth:`every_derivative_statement`): an axiom of the claim's own,
-        ``assumed`` on the citation, which has no term for an oracle, since
-        lanky has no derivative of an order it does not know.
+        ``assumed`` on the citation. A ``derivative_proof`` instead supplies a
+        tactic for the differentiated PDE. Its term uses the formula from
+        the registered kernel and the coefficients read from the wrangler.
         """
         facts = [
             self._fact("sampled", str(Sampled(self)), Sampled(self)),
@@ -508,6 +545,14 @@ class Reconstruction:
         ]
         if self.pde is not None:
             rests_on = self.uses
+            if self.derivative_proof is not None:
+                checked = self._fact(
+                    "every-derivative", self.every_derivative_statement(), self.differentiated_pde()
+                )
+                _, _, guards = self._derivative_names()
+                checked.provenance.update(hypothesis_names=guards, label=self.label)
+                facts.append(checked)
+                rests_on = (checked.id,)
             if self.cite is not None:
                 cited = Fact(
                     id=self.fact_id("every-derivative"),
@@ -943,6 +988,7 @@ def reconstructs(
     parameters: tuple[str, ...] = (),
     values: Any = Real,
     functions: tuple = (),
+    derivative_proof: str | None = None,
 ) -> Any:
     """Claim that the wrangler the decorated function returns reconstructs ``kernel``'s derivatives.
 
@@ -957,6 +1003,9 @@ def reconstructs(
     kernel arguments and may occur polynomially in the PDE and weights.
     ``values`` is the scalar type of both tables and ``functions`` identifies
     opaque declarations in the kernel's SymPy derivatives.
+    For a real scalar field on the plane,
+    ``derivative_proof=tactic`` asks Lean to check the mixed derivative equation
+    of that same kernel from the wrangler's constant-coefficient PDE.
     """
 
     def decorate(fn: Any) -> Reconstruction:
@@ -969,10 +1018,13 @@ def reconstructs(
             functions=functions,
             points=points,
             digits=digits,
+            derivative_proof=derivative_proof,
             uses=uses,
             cite=cite,
         )
         try:
+            if derivative_proof is not None:
+                use_tactic(claim.fact_id("every-derivative"), derivative_proof)
             decline(claim.fact_id("symbolic"), FOR_THE_CAS)
         except LookupError:  # no Lean oracle registered, so none to keep away
             pass
@@ -984,7 +1036,7 @@ def reconstructs(
 # }}}
 
 
-@reconstructs(log_r, order=ORDER, uses=harmonic, cite=KRESS)
+@reconstructs(log_r, order=ORDER, uses=harmonic, derivative_proof=HARMONIC_PROOF)
 def compressed_taylor():
     """sumpy's compressed Taylor wrangler for the 2-D Laplace kernel."""
     from sumpy.expansion import LinearPDEBasedExpansionTermsWrangler

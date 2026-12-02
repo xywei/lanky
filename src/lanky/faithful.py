@@ -210,7 +210,9 @@ from lanky.terms import (
     BUILTIN_OVERRIDES,
     Exists,
     Forall,
+    HasSum,
     LankyEvaluationMapper,
+    MixedPartial,
     OpaqueFunction,
     Polarity,
     Undecided,
@@ -2338,6 +2340,17 @@ class _Reading(LankyEvaluationMapper):
         if pending is not None:
             raise pending
         return not settles
+
+    def map_mixed_partial(self, expr: MixedPartial) -> Any:
+        for argument in (expr.point, expr.x_order, expr.y_order):
+            self.rec(argument)
+        raise Undecided("mixed derivatives require a derivative certificate")
+
+    def map_has_sum(self, expr: HasSum) -> Any:
+        # Python reads both arguments before the convergence operation declines.
+        self.rec(expr.series)
+        self.rec(expr.limit)
+        raise Undecided("a finite sample cannot determine convergence of a series")
 
     def map_lanky_sum(self, expr: SumTerm) -> Any:
         """Add the body over the guarded domain with Python's ``sum``, as :func:`_add` adds.

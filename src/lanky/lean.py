@@ -259,6 +259,8 @@ from lanky.terms import (
     Exists,
     Extremum,
     Forall,
+    HasSum,
+    MixedPartial,
     OpaqueCall,
     Sum,
     Var,
@@ -1073,6 +1075,10 @@ def _kind(expr: Any, types: _Types) -> str:
         return "Prop"
     if isinstance(expr, Forall | Exists | _OffTheCut):
         return "Prop"
+    if isinstance(expr, MixedPartial):
+        return "Real"
+    if isinstance(expr, HasSum):
+        return "Prop"
     if isinstance(expr, prim.Sum | prim.Product):
         return _widest(_kind(child, types) for child in expr.children)
     if isinstance(expr, prim.Power):
@@ -1657,6 +1663,52 @@ def _render(expr: Any, outer: int, types: _Types) -> str:
         raise UnsupportedTerm("cannot print an empty term in Lean")
     if isinstance(expr, Forall | Exists):
         return _render_quantifier(expr, outer, types)
+    if isinstance(expr, MixedPartial):
+        from lanky.prelude import Complex
+
+        if not _in_mathlib():
+            raise UnsupportedTerm("mixed partial derivatives need Mathlib's iteratedFDeriv")
+        inner = dict(types, **{expr.variable.name: Complex})
+        if _kind(expr.body, inner) not in ("Real", "Int") or _kind(expr.point, types) == "Prop":
+            raise UnsupportedTerm("mixed_partial expects a real-valued scalar field on the plane")
+        if _kind(expr.x_order, types) != "Int" or _kind(expr.y_order, types) != "Int":
+            raise UnsupportedTerm("mixed_partial needs nonnegative integer orders")
+        x = _render_exponent(expr.x_order, types)
+        y = _render_exponent(expr.y_order, types)
+        body = _render(expr.body, _QUANT, inner)
+        field = f"(fun {lean_identifier(expr.variable.name)} : ℂ => ({body} : ℝ))"
+        directions = (
+            f"{global_name('Fin.append')} (fun _ : {global_name('Fin')} ({x}) => (1 : ℂ)) "
+            f"(fun _ : {global_name('Fin')} ({y}) => {global_name('Complex.I')})"
+        )
+        return _parens(
+            f"{global_name('iteratedFDeriv')} ℝ ({x} + {y}) {field} "
+            f"({_render(expr.point, _QUANT, types)} : ℂ) ({directions})", _APP, outer,
+        )
+    if isinstance(expr, HasSum):
+        from lanky.prelude import Nat
+
+        series = expr.series
+        if not _in_mathlib():
+            raise UnsupportedTerm("series convergence needs Mathlib's HasSum")
+        if (not isinstance(series, Sum) or len(series.binders) != 1
+                or series.binders[0][1] is not Nat or series.guard is not None):
+            raise UnsupportedTerm("HasSum requires an unguarded series over Nat")
+        var, domain = series.binders[0]
+        name = lean_identifier(var.name)
+        inner = dict(types, **{var.name: domain})
+        kinds = (_kind(series.body, inner), _kind(expr.limit, types))
+        if "Prop" in kinds:
+            raise UnsupportedTerm("a series and its limit must have numeric values")
+        scalar = "ℂ" if "Complex" in kinds else "ℝ"
+        body = _render(series.body, _QUANT, inner)
+        limit = _render(expr.limit, _QUANT, types)
+        # Lanky's nonnegative indices use integer arithmetic, including subtraction.
+        return _parens(
+            f"{global_name('HasSum')} (fun {name} : {global_name('Nat')} => "
+            f"let {name} : {global_name('Int')} := {global_name('Int.ofNat')} {name}; "
+            f"({body} : {scalar})) ({limit} : {scalar})", _APP, outer,
+        )
     if isinstance(expr, Sum):
         if _in_mathlib():
             return _render_reduction(expr, outer, types)
