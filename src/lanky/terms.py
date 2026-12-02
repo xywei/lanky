@@ -50,8 +50,8 @@ import numbers
 import operator
 import os
 import sys
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import closing, contextmanager
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from fractions import Fraction
 from typing import Any, ClassVar
@@ -2330,7 +2330,9 @@ def _is_builtin(name: str) -> bool:
     return not name.startswith("_") and hasattr(builtins, name)
 
 
-def evaluate_annotations(fn: Any, values: dict[str, Any] | None = None) -> dict[str, Any]:
+def evaluate_annotations(
+    fn: Any, values: dict[str, Any] | None = None, *, quantified: Collection[str] = (),
+) -> dict[str, Any]:
     """Evaluate every annotation of ``fn`` as an expression.
 
     Annotations are strings under ``from __future__ import annotations`` and
@@ -2342,6 +2344,10 @@ def evaluate_annotations(fn: Any, values: dict[str, Any] | None = None) -> dict[
 
     ``values`` overrides the proxies, which is how the same annotation is reused
     as a predicate over concrete values.
+
+    Names in ``quantified`` retain a binder for a literal ``Fin`` in their
+    expressions. A numerical language can request this for its postcondition
+    while ordinary parameter annotations keep their usual evaluation.
 
     While a string is evaluated, a term is unhashable to its code, so that a
     dict or a set lookup keyed by one is refused rather than answered as if
@@ -2381,7 +2387,7 @@ def evaluate_annotations(fn: Any, values: dict[str, Any] | None = None) -> dict[
         # does not
         code = compile(annotation.lstrip(" \t"), "<string>", "eval")
         _refuse_a_shadowed_override(fn, name, code, namespace, own)
-        with _reading(code):
+        with _reading(code), (_binding_literals() if name in quantified else nullcontext()):
             try:
                 out[name] = eval(code, scope, None)
             except MixedDomains as mixed:
