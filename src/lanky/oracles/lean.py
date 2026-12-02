@@ -4593,7 +4593,9 @@ class LeanOracle:
         that back (#134), with Mathlib as without it (#155).
         """
         counter = obligation.counterexample
-        where = counter.text or ", ".join(f"{k}={v}" for k, v in counter.point.items())
+        where = counter.text or ", ".join(
+            f"{k}={v}" for k, v in (*counter.point.items(), *counter.tables.items())
+        )
         part = next((p for p in obligation.parts if p.name == counter.part), None)
         if part is None:
             return fact.with_status(
@@ -4609,8 +4611,11 @@ class LeanOracle:
                 raise UnsupportedTerm(restated.refused)
             statement = part_statement(part, theorem_name(owner, part), restated.texts)
             sources = [
-                ("decide", negation_source(part, statement, counter.point, decide=True)),
-                ("omega", negation_source(part, statement, counter.point, decide=False)),
+                (
+                    how,
+                    negation_source(part, statement, counter.point, decide, tables=counter.tables),
+                )
+                for how, decide in (("decide", True), ("omega", False))
             ]
         except (UnsupportedTerm, AttributeError, TypeError, ValueError) as exc:
             return fact.with_status(

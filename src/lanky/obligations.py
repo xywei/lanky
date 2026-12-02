@@ -108,6 +108,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Any
 
 import pymbolic.primitives as prim
@@ -120,12 +121,13 @@ from lanky.lean import (
     _affine,
     dialect,
     domain_guards,
+    is_natural,
     lean_identifier,
     number_type,
     render_term,
     statement_of,
 )
-from lanky.prelude import FinType, FnType, Refined
+from lanky.prelude import FinType, FnType, Int, Refined
 from lanky.terms import Exists, Forall, conjuncts, init_args
 
 __all__ = [
@@ -350,7 +352,10 @@ class Part:
 class Counterexample:
     """Where a refuted claim fails: one part, and a value for each of its variables.
 
-    ``point`` maps the name of every binder of the part's term to an integer.
+    ``point`` maps each scalar binder to its integer value. ``tables`` gives
+    each array its finitely many specified integer cells, by a tuple of
+    indices. Every other cell has value zero. An empty table names the
+    everywhere-zero array.
     ``text`` is the counterexample in the plugin's words, the pair of
     statement instances a schedule would reorder, say.
     """
@@ -358,6 +363,7 @@ class Counterexample:
     part: str
     point: Mapping[str, int]
     text: str = ""
+    tables: Mapping[str, Mapping[tuple[int, ...], int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1403,8 +1409,50 @@ def attempts(part: Part, statement: LeanStatement) -> list[tuple[str, str]]:
     return out
 
 
+def _table_argument(name: str, family: FnType, table: Mapping[tuple[int, ...], int]) -> str:
+    """An integer-valued array as a closed curried function with zero default."""
+    rank = 0
+    current: Any = family
+    while isinstance(current, FnType):
+        index = current.domain
+        while isinstance(index, Refined):
+            index = index.base
+        if index is not Int and not is_natural(index):
+            raise UnsupportedTerm(f"{name}'s counterexample table needs integer index domains")
+        rank += 1
+        current = current.codomain
+        while isinstance(current, Refined):
+            current = current.base
+    natural = is_natural(current)
+    if current is not Int and not natural:
+        raise UnsupportedTerm(f"{name}'s counterexample table needs an integer value domain")
+    axes = [f"x{axis}" for axis in range(rank)]
+    cells = {}
+    if not isinstance(table, Mapping):
+        raise UnsupportedTerm(f"the counterexample for {name} must give a table of cells")
+    for indices, value in table.items():
+        if not isinstance(indices, tuple) or len(indices) != rank or not all(
+            isinstance(index, Integral) and not isinstance(index, bool) for index in indices
+        ):
+            raise UnsupportedTerm(f"a cell of {name} needs {rank} integer indices")
+        if not isinstance(value, Integral) or isinstance(value, bool) or (natural and value < 0):
+            kind = "natural" if natural else "integer"
+            raise UnsupportedTerm(f"a cell of {name} needs a {kind} value")
+        cells[tuple(map(int, indices))] = int(value)
+    body = "0"
+    for indices, value in reversed(sorted(cells.items())):
+        test = " ∧ ".join(f"{axis} = {index}" for axis, index in zip(axes, indices, strict=True))
+        body = f"if {test} then {value} else {body}"
+    return f"(fun {' '.join(axes)} => {body})"
+
+
 def negation_source(
-    part: Part, statement: LeanStatement, point: Mapping[str, int], decide: bool = True
+    part: Part,
+    statement: LeanStatement,
+    point: Mapping[str, int],
+    decide: bool = True,
+    *,
+    tables: Mapping[str, Mapping[tuple[int, ...], int]] | None = None,
 ) -> str:
     """The theorem that the part is false at ``point``, proved by ``decide`` or ``omega``.
 
@@ -1414,28 +1462,39 @@ def negation_source(
     proposition ``decide`` evaluates in the kernel and ``omega`` refutes.
 
     Raises:
-        UnsupportedTerm: If the point leaves a variable without a value, or a
-            variable is a family, whose value at the point would be a
-            function.
+        UnsupportedTerm: If a scalar has no value or an array has no
+            well-typed table of the appropriate rank.
     """
     if not isinstance(part.term, Forall):
         raise UnsupportedTerm("a counterexample is a point of a universal")
     arguments: list[str] = []
     scope: dict[str, Any] = {}
-    for var, domain in part.term.binders:
+    bounded = {hypothesis for _, hypothesis in statement.codomain_bounds}
+    anchors = statement.anchors or (len(statement.binders),) * len(statement.hypotheses)
+    bound_positions = [
+        at for (hypothesis, _), at in zip(statement.hypotheses, anchors, strict=True)
+        if hypothesis in bounded
+    ]
+    for position, (var, domain) in enumerate(part.term.binders, 1):
         base = domain
         while isinstance(base, Refined):
             base = base.base
         if isinstance(base, FnType):
-            raise UnsupportedTerm(
-                f"{var.name} is an array, and a counterexample gives it no value "
-                "Lean can evaluate"
-            )
-        if var.name not in point:
-            raise UnsupportedTerm(f"the counterexample gives {var.name} no value")
-        value = int(point[var.name])
-        arguments.append(str(value) if value >= 0 else f"({value})")
+            if tables is None or var.name not in tables:
+                raise UnsupportedTerm(f"the counterexample gives {var.name} no table of cells")
+            arguments.append(_table_argument(var.name, base, tables[var.name]))
+        else:
+            if var.name not in point:
+                raise UnsupportedTerm(f"the counterexample gives {var.name} no value")
+            value = int(point[var.name])
+            arguments.append(str(value) if value >= 0 else f"({value})")
         arguments.extend("(by decide)" for _ in domain_guards(var, domain, scope))
+        # The printed theorem asks for a family's Fin value bound at the
+        # first position where every size it mentions has been supplied.
+        arguments.extend(
+            "(by intros <;> dsimp <;> (repeat' split) <;> omega)"
+            for _ in range(bound_positions.count(position))
+        )
         scope = {**scope, var.name: domain}
     name = statement.declared_name + "_false"
     proof = "revert hw\n  decide" if decide else "omega"
