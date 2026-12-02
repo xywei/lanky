@@ -648,3 +648,46 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
 
 
 # }}}
+
+
+def test_helmholtz_checks_parameter_weights_and_rejects_a_changed_coefficient(demo) -> None:
+    import sympy
+
+    with registry.collecting():
+        from helmholtz_recurrence import compressed_helmholtz as claim
+
+    k = sympy.Symbol("k", positive=True)
+    assert claim.pde == {(2, 0): 1, (0, 2): 1, (0, 0): k**2}
+    row = claim.identifiers.index((2, 0))
+    assert claim.weights[row] == {claim.stored.index((0, 0)): -k**2, claim.stored.index((0, 2)): -1}
+    assert len(claim.identifiers) == 10
+    altered = [dict(row) for row in claim.weights]
+    altered[row][claim.stored.index((0, 0))] += 1
+    assert demo._read_pde(claim(), claim.identifiers, claim.stored, altered, ("k",)) is None
+    with pytest.raises(ValueError, match="weighs"):
+        demo._read_recurrence(claim())
+    for coefficient in (sympy.sin(k), 1/k, k + sympy.Symbol("other"), sympy.Float(0.5)*k):
+        with pytest.raises(ValueError):
+            demo._coefficient(coefficient, ("k",))
+
+
+def test_helmholtz_rows_keep_the_cited_recurrence_and_actual_derivatives(
+    cas, monkeypatch, mathlib_project
+) -> None:
+    if mathlib_project is None:
+        pytest.skip("needs the pinned Mathlib project")
+    monkeypatch.setenv("LANKY_LEAN_MATHLIB", mathlib_project)
+    monkeypatch.delenv("LANKY_LEAN_DISABLE", raising=False)
+    facts = check_path(EXAMPLES / "helmholtz_recurrence.py")
+    recurrence = next(f for f in facts if f.owner == "recurrence" and f.is_cited)
+    bessel = next(f for f in facts if f.owner == "bessel_equation" and not f.is_reading)
+    assert bessel.status is Status.PROVED and recurrence.id in bessel.rests_on
+    rows = {f.id.rsplit(":", 1)[-1]: f for f in facts if f.owner == "compressed_helmholtz"}
+    assert rows["sampled"].status is Status.TESTED and rows["sampled"].decided_by == "mpmath"
+    assert rows["symbolic"].status is Status.DECIDED
+    assert rows["symbolic"].provenance["cas_equations"] == 10
+    derivative = rows["every-derivative"]
+    assert derivative.is_cited and bessel.id in derivative.rests_on
+    for group in ("every-order", "on-the-triangle"):
+        assert rows[group].status is Status.PROVED and rows[group].decided_by == "lean"
+        assert rows[group].rests_on == (derivative.id,)
