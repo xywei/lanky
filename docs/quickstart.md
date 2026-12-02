@@ -1444,12 +1444,13 @@ account):
   complex `log` and `sqrt` are `cmath`'s principal branches off the branch
   cut, the non-positive real axis, and not on it: `cmath` picks a side of the
   cut by the sign of a zero imaginary part, and Lean's `ℂ` has no signed
-  zero. So a statement that takes one comes with side conditions, that every
-  argument stays off the cut, which Lean proves from the hypotheses and
-  guards around it before it tries the statement; when it cannot, the
-  statement is declined, and the reason names the side condition. With
-  `y != 0` among the hypotheses, `sqrt(x + y * 1j) ** 2 == x + y * 1j` is
-  proved, and `exp(log(z)) == z` over every nonzero `z` is declined. The
+  zero. The replay file contains the conditions under which the readings
+  agree. A raw logarithm needs an off-cut argument. A direct `exp(log(z))`
+  needs only `z != 0` because the two logarithm branches have the same
+  exponential. A preceding conjunct can supply a guard, and an existential
+  can exhibit a point where both the conditions and the full predicate hold.
+  `use_tactic(claim, script, side_condition=0)` pins the first condition's proof.
+  With `y != 0`, `sqrt(x + y * 1j) ** 2 == x + y * 1j` is proved. The
   tester reads them as `cmath`'s principal branches too, enclosed off the cut
   and undecided on it. At a number they are Python's `math` and `cmath`
   functions, so the file still runs.
