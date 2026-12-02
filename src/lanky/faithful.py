@@ -135,8 +135,8 @@ domain is Mathlib's, and a family outside its domain is ``0``. Where both
 then have a value they have to agree (#99): ``f(i) * 0 + 1 // (i - i) ==
 table(i)`` is ``0 == 1`` at ``i = 0`` read so, and its misread term ``0 ==
 0``. The rerun reads the operators the annotation writes so, and a helper's
-are Python's, so a helper's division leaves the rerun without a value there,
-and says nothing more; the term reads all of its own so, and has a value
+are Python's, so a helper's division can leave the rerun without a value.
+Such a draw supplies no comparison. The term reads all of its own so, and has a value
 wherever the rerun has one, the same one if it is faithful. Nothing is put
 down to rounding: the two readings make the same operations in the same
 order, a sum included, and round alike, so a truth value that differs is a
@@ -659,11 +659,11 @@ _LSHIFT = _arithmetic("lshift")
 #: The name the rerun calls each of the annotation's operators by, that
 #: :func:`_arithmetic` reads (see :meth:`_Rerun.visit_BinOp`).
 _ARITHMETIC: dict[type, str] = {
-    ast.Div: "__lanky_truediv__",
-    ast.FloorDiv: "__lanky_floordiv__",
-    ast.Mod: "__lanky_mod__",
-    ast.Pow: "__lanky_pow__",
-    ast.LShift: "__lanky_lshift__",
+    ast.Div: ".lanky.truediv",
+    ast.FloorDiv: ".lanky.floordiv",
+    ast.Mod: ".lanky.mod",
+    ast.Pow: ".lanky.pow",
+    ast.LShift: ".lanky.lshift",
 }
 
 
@@ -821,20 +821,22 @@ def _bind(scope: dict[str, Any], variable: Callable[[], Any], name: str, value: 
     return value
 
 
-#: The names the rerun calls its own functions by (see :class:`_Rerun`).
+#: These names appear only in the compiled AST. The dots cannot occur in a
+#: Python identifier, so a parameter, comprehension, or module variable can
+#: never shadow an injected helper; the AST still loads each as a single name.
 _RERUN_NAMES: dict[str, Any] = {
-    "__lanky_not__": _not,
-    "__lanky_and__": _connective(False),
-    "__lanky_or__": _connective(True),
-    "__lanky_both__": _both,
-    "__lanky_domain__": _domain,
-    "__lanky_quantify__": _quantify,
-    "__lanky_live__": True,
-    "__lanky_truediv__": _TRUEDIV,
-    "__lanky_floordiv__": _FLOORDIV,
-    "__lanky_mod__": _MOD,
-    "__lanky_pow__": _POW,
-    "__lanky_lshift__": _LSHIFT,
+    ".lanky.not": _not,
+    ".lanky.and": _connective(False),
+    ".lanky.or": _connective(True),
+    ".lanky.both": _both,
+    ".lanky.domain": _domain,
+    ".lanky.quantify": _quantify,
+    ".lanky.live": True,
+    ".lanky.truediv": _TRUEDIV,
+    ".lanky.floordiv": _FLOORDIV,
+    ".lanky.mod": _MOD,
+    ".lanky.pow": _POW,
+    ".lanky.lshift": _LSHIFT,
 }
 
 #: Stands for a binder that had no value before the walk bound it.
@@ -930,7 +932,7 @@ class _Rerun(ast.NodeTransformer):
         self.generic_visit(node)
         if not isinstance(node.op, ast.Invert):
             return node
-        return ast.copy_location(_call("__lanky_not__", node.operand), node)
+        return ast.copy_location(_call(".lanky.not", node.operand), node)
 
     def visit_BinOp(self, node: ast.BinOp) -> Any:
         """``&`` and ``|`` as calls on thunks, ``/``, ``//``, ``%``, ``**`` and ``<<`` as calls.
@@ -941,7 +943,7 @@ class _Rerun(ast.NodeTransformer):
         :func:`_arithmetic` says; any other operator is as it is.
         """
         self.generic_visit(node)
-        name = {ast.BitAnd: "__lanky_and__", ast.BitOr: "__lanky_or__"}.get(type(node.op))
+        name = {ast.BitAnd: ".lanky.and", ast.BitOr: ".lanky.or"}.get(type(node.op))
         if name is not None:
             return ast.copy_location(_call(name, _thunk(node.left), _thunk(node.right)), node)
         name = _ARITHMETIC.get(type(node.op))
@@ -970,7 +972,7 @@ class _Rerun(ast.NodeTransformer):
                 [ast.NamedExpr(ast.Name(name, ast.Store()), ast.Constant(None)) for name in bound],
                 ast.Load(),
             )
-            node.body = ast.IfExp(ast.Name("__lanky_live__", ast.Load()), node.body, never)
+            node.body = ast.IfExp(ast.Name(".lanky.live", ast.Load()), node.body, never)
         return node
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> Any:
@@ -986,7 +988,7 @@ class _Rerun(ast.NodeTransformer):
         if self.lambdas:
             self.lambdas[-1][name] = None
         variable = _thunk(ast.Name(name, ast.Load()))
-        call = _call("__lanky_walrus__", variable, ast.Constant(name), node.value)
+        call = _call(".lanky.walrus", variable, ast.Constant(name), node.value)
         return ast.copy_location(call, node)
 
     def visit_Call(self, node: ast.Call) -> Any:
@@ -1006,8 +1008,8 @@ class _Rerun(ast.NodeTransformer):
             ast.comprehension(
                 target=clause.target,
                 iter=_call(
-                    "__lanky_domain__",
-                    ast.Name("__lanky_opened__", ast.Load()),
+                    ".lanky.domain",
+                    ast.Name(".lanky.opened", ast.Load()),
                     _thunk(clause.iter),
                 ),
                 ifs=[],
@@ -1021,16 +1023,16 @@ class _Rerun(ast.NodeTransformer):
         )
         arguments = ast.arguments(
             posonlyargs=[],
-            args=[ast.arg("__lanky_opened__")],
+            args=[ast.arg(".lanky.opened")],
             kwonlyargs=[],
             kw_defaults=[],
             defaults=[],
         )
         make = ast.Lambda(arguments, ast.GeneratorExp(point, clauses))
         if kind == "sum":
-            return ast.copy_location(_call("__lanky_sum__", make), node)
+            return ast.copy_location(_call(".lanky.sum", make), node)
         settles = ast.Constant(kind == "any")
-        return ast.copy_location(_call("__lanky_quantify__", settles, make), node)
+        return ast.copy_location(_call(".lanky.quantify", settles, make), node)
 
 
 def _guard(test: ast.expr) -> ast.expr:
@@ -1040,7 +1042,7 @@ def _guard(test: ast.expr) -> ast.expr:
     left as Python's.
     """
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
-        return _call("__lanky_both__", *(_thunk(_guard(value)) for value in test.values))
+        return _call(".lanky.both", *(_thunk(_guard(value)) for value in test.values))
     return test
 
 
@@ -1068,6 +1070,8 @@ class _Outcome:
     error: Exception | None = None
     #: What a sum with no value came to at its points, where that is the difference.
     sums: str = ""
+    #: A quantified annotation reached its answer without visiting a body.
+    empty_domain: bool = False
 
     def text(self) -> str:
         """The outcome as a reason says it."""
@@ -1819,10 +1823,15 @@ class _Copier:
         What the check sets on a cache it makes (:data:`_CALLS`, the counts of
         :func:`_counted`) is its own, and not copied from a copy.
         """
-        own = {"__wrapped__", _CALLS, "cache_info", "cache_clear", *functools.WRAPPER_ASSIGNMENTS}
+        own = {"__wrapped__", _CALLS, "cache_info", "cache_clear"}
         for name, item in vars(value).items():
-            if name not in own:
-                setattr(out, name, self.copy(item, f"{path}.{name}"))
+            if name in own:
+                continue
+            if name in functools.WRAPPER_ASSIGNMENTS and item is getattr(
+                value.__wrapped__, name, _ABSENT
+            ):
+                continue
+            setattr(out, name, self.copy(item, f"{path}.{name}"))
 
     def array(self, value: numpy.ndarray, path: str) -> Any:
         """A numpy array as the copy has it: copied, a view made again over the copy it views.
@@ -2093,6 +2102,7 @@ class _Reading(LankyEvaluationMapper):
         self.exact = False
         #: What each sum that had no value came to at each of its points.
         self.unsummed: list[list[tuple[str, Any]]] = []
+        self.visited_body = False
 
     def rec(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
         """Evaluate ``expr``, giving the draw up past its time (:func:`_on_time`)."""
@@ -2215,6 +2225,7 @@ class _Reading(LankyEvaluationMapper):
                 except Exception as exc:  # noqa: BLE001 - a guard with no answer here
                     admitted = admitted if admitted is not True else exc
                 try:
+                    self.visited_body = True
                     body = self._truth(expr.body)
                 except Exception as exc:  # noqa: BLE001 - a body with no answer here
                     pending = pending or exc
@@ -2262,6 +2273,7 @@ class _Reading(LankyEvaluationMapper):
                 if not admitted:
                     continue
                 try:
+                    self.visited_body = True
                     value = self.rec(expr.body)
                 except Exception as exc:  # noqa: BLE001 - a body with no answer here
                     pending = pending or exc
@@ -3155,14 +3167,14 @@ def _compare(
         scope = _scope(globals_)
         for name in names:
             scope[name] = draw.context[name] if name in draw.context else Var(name)
-        scope["__lanky_walrus__"] = functools.partial(_bind, scope)
+        scope[".lanky.walrus"] = functools.partial(_bind, scope)
         scopes.append(scope)
     if deadline is None:
         deadline = time.monotonic() + DRAW_SECONDS
     for annotation in annotations:
         unsummed: list[list[tuple[str, Any]]] = []
         scope = scopes[annotation.world]
-        scope["__lanky_sum__"] = functools.partial(_add, unsummed)
+        scope[".lanky.sum"] = functools.partial(_add, unsummed)
         reading = _Reading(dict(draw.context), draw.samples)
         try:
             python, term = _both_readings(
@@ -3238,7 +3250,10 @@ def _both_readings(
         _kept()
     with _reading(draw, deadline, total):
         try:
-            term = _Outcome(_value_at(annotation.term, reading))
+            answer = _value_at(annotation.term, reading)
+            quantified = isinstance(annotation.term, Forall | Exists | SumTerm)
+            empty = quantified and not reading.visited_body
+            term = _Outcome(answer, empty_domain=empty)
         except Exception as exc:  # noqa: BLE001 - what the term raises is its answer
             term = _Outcome(error=exc)
         _kept()
@@ -3283,6 +3298,10 @@ class _Tally:
 
     draws: int = 0
     agreed: dict[str, int] = field(default_factory=dict)
+    #: Agreements that compared an actual value or visited a quantified body.
+    covered: set[str] = field(default_factory=set)
+    #: Annotations whose second reading still lacked a value on one or both sides.
+    unfinished: set[str] = field(default_factory=set)
     #: What a draw's copy of the snapshot could not make again (:meth:`Snapshot.fresh_copy`).
     shared: dict[str, None] = field(default_factory=dict)
     unanswered: dict[str, str] = field(default_factory=dict)
@@ -3307,7 +3326,11 @@ class _Tally:
         """Count one comparison that did not disagree."""
         if verdict == "agreed":
             self.agreed[annotation.name] = self.agreed.get(annotation.name, 0) + 1
+            if not term.empty_domain:
+                self.covered.add(annotation.name)
             return
+        if verdict == "unfinished":
+            self.unfinished.add(annotation.name)
         self.counts[verdict] = self.counts.get(verdict, 0) + 1
         if annotation.name not in self.unanswered:
             if verdict == "uncomparable":
@@ -3468,6 +3491,11 @@ def faithful_fact(theorem: Any) -> Fact:
             f"no draw could be made{why}, so the annotations were run again at no point"
         )
     for annotation in annotations:
+        if annotation.name in tally.unfinished and annotation.name not in tally.covered:
+            return declined(
+                f"{annotation.what} had no draw comparing a value at a point, even read as Lean "
+                f"reads it ({tally.unanswered[annotation.name]})"
+            )
         if not tally.agreed.get(annotation.name):
             return declined(
                 f"{annotation.what} had no answer on both sides at any of {tally.draws} "
@@ -3526,9 +3554,6 @@ def _run(
         # both readings of the draw, and its second reading, share its time
         deadline = time.monotonic() + DRAW_SECONDS
         stopped: dict[str, tuple[_Outcome, _Outcome]] = {}
-        # the comparisons of the annotations that stopped, counted once the
-        # second reading has compared what follows
-        pending: list[tuple[_Annotation, str, _Outcome, _Outcome]] = []
         # every other comparison of the draw, counted only once the draw is
         # one: an annotation that agreed before a later one was given up must
         # not count that agreement, since the draw is not a draw
@@ -3554,7 +3579,6 @@ def _run(
                 continue
             if python.error is not None and term.error is not None:
                 stopped[annotation.name] = (python, term)
-                pending.append((annotation, verdict, python, term))
                 continue
             done.append((annotation, verdict, python, term))
         if given_up:
@@ -3579,17 +3603,20 @@ def _run(
                 tally.draws -= 1
                 tally.give_up(verdict, f"{draw.label}, read as Lean reads it: {python.error}")
                 break
-            if (
-                annotation.name in stopped
-                and verdict == "differed"
-                and python.error is None
-                and term.error is None
-            ):
+            if annotation.name not in stopped:
+                continue
+            if python.error is not None or term.error is not None:
+                # The helper stopped again; neither the first reading nor
+                # agreement on an empty Fin domain compares what follows it.
+                done.append((annotation, "unfinished", python, term))
+            elif verdict == "differed":
                 return _refuted(
                     fact, annotation, draw, python, term, stopped=stopped[annotation.name]
                 )
+            else:
+                done.append((annotation, verdict, python, term))
         else:
-            for comparison in done + pending:
+            for comparison in done:
                 tally.record(*comparison)
     return None
 
@@ -3630,8 +3657,8 @@ def rerun_condition(condition: Any, values: dict[str, Any]) -> bool:
     scope = _scope(namespace)
     for name in parameters:
         scope[name] = values[name] if name in values else Var(name)
-    scope["__lanky_walrus__"] = functools.partial(_bind, scope)
-    scope["__lanky_sum__"] = functools.partial(_add, [])
+    scope[".lanky.walrus"] = functools.partial(_bind, scope)
+    scope[".lanky.sum"] = functools.partial(_add, [])
     raw = inspect.get_annotations(condition.fn, eval_str=False)
     names = _reduction_names(condition.snapshot.namespace, parameters)
     operands: list[Callable[[], Any]] = []

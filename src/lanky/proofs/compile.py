@@ -73,7 +73,7 @@ from lanky.lean import (
     render_term,
     statement_of,
 )
-from lanky.matching import FamilyValue, _affine, implied, instantiate, same
+from lanky.matching import FamilyValue, _affine, _subterms, implied, instantiate, same
 from lanky.prelude import FinType, FnType, Refined
 from lanky.proofs.cases import (
     Shape,
@@ -2402,7 +2402,18 @@ class _Compiler:
                 if len(names) > 1:
                     arms.append(f"(rw [{name}]; done)")
                 arms.append(f"(rw [← {name}]; done)")
-            arms.append(f"(simp only [{joined}]; done)")
+            # Repeated rewriting with f(n) = f(n) + n reaches Lean's recursion
+            # limit before the remaining arms of `first` can use the equality.
+            simplifying = []
+            for name, instance in zip(names, step.instances, strict=True):
+                fact = instance.body
+                if isinstance(fact, prim.Comparison) and fact.operator == "==" and any(
+                    same(fact.left, part) for part, _bound in _subterms(fact.right)
+                ):
+                    continue
+                simplifying.append(name)
+            if simplifying:
+                arms.append(f"(simp only [{', '.join(dict.fromkeys(simplifying))}]; done)")
         if self.mathlib:
             complex_ = self._ring(claim) == "ℂ" if relation else False
             if step.multipliers is not None:

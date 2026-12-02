@@ -56,8 +56,8 @@ and :func:`check_applications` is the premise made into a check. ``f(n)`` for an
 to reason about and the lanky statement has no value for, so the printer
 declines the whole statement (:exc:`UnsupportedTerm`) rather than proving
 something about a point outside the domain. What "in bounds" means here is
-"lanky can show it from the binders": an argument is checked as an affine form
-against the bounds the ``Fin`` binders and the ``Nat`` sorts give, so
+"lanky can show it from the binders and the enclosing guards": an argument
+is checked as an affine form against integer bounds and comparisons, so
 ``off(r + 1)`` against ``Fn[Fin[n + 1], Nat]`` with ``r`` in ``Fin[n]`` goes
 through and anything the affine reading cannot settle is declined rather than
 assumed. Declining costs a proof at worst; assuming costs soundness. A family
@@ -1930,7 +1930,9 @@ class _Scope:
     on the way down, and ``seen`` holds, for each family, those counts for the
     names its type mentions when it was bound, so that a family whose type
     mentions a name bound again after it is not read against the inner one
-    (:func:`_shadowed_in`).
+    (:func:`_shadowed_in`). ``integers`` names the integer-valued binders in
+    scope. ``guards`` are affine forms known to be nonnegative throughout
+    the body of an enclosing quantifier or reduction.
     """
 
     lower: dict[str, dict[str, int]] = field(default_factory=dict)
@@ -1939,6 +1941,8 @@ class _Scope:
     bounded: set[str] = field(default_factory=set)
     bindings: dict[str, int] = field(default_factory=dict)
     seen: dict[str, dict[str, int]] = field(default_factory=dict)
+    integers: set[str] = field(default_factory=set)
+    guards: list[dict[str, int]] = field(default_factory=list)
 
     def extended(self, binders: Any) -> _Scope:
         """This scope with the binders of one quantifier added."""
@@ -1949,6 +1953,8 @@ class _Scope:
             set(self.bounded),
             dict(self.bindings),
             dict(self.seen),
+            set(self.integers),
+            list(self.guards),
         )
         for var, domain in binders:
             out.bind(var.name, domain)
@@ -1961,13 +1967,24 @@ class _Scope:
         inner binder shadows it, and carrying the old bounds over would be
         reasoning about the wrong variable.
         """
-        base = domain.base if isinstance(domain, Refined) else domain
+        base = _unrefined(domain)
+        if name in self.bindings:
+            # i < n from an outer Fin[n] refers to the old n, just as an
+            # enclosing guard does. Neither can constrain a newly bound n.
+            for bounds in (self.lower, self.upper):
+                for dependent, bound in list(bounds.items()):
+                    if bound.get(name):
+                        del bounds[dependent]
+            self.guards = [guard for guard in self.guards if not guard.get(name)]
+        self.integers.discard(name)
+        if is_natural(base) or (isinstance(base, Sort) and base.name == "Int"):
+            self.integers.add(name)
         self.lower.pop(name, None)
         self.upper.pop(name, None)
         self.families.pop(name, None)
         self.bounded.discard(name)
         self.seen.pop(name, None)
-        self.bindings[name] = self.bindings.get(name, 0) + 1
+        self.bindings[name] = self.bindings.pop(name, 0) + 1
         if isinstance(base, FnType):
             self.families[name] = base
             self.seen[name] = {
@@ -1988,23 +2005,17 @@ def _resolve(form: dict[str, int], scope: _Scope, maximize: bool) -> int | None:
     Each variable is replaced by the bound that pushes the form the way this
     call wants it: an upper bound for a positive coefficient when maximizing, a
     lower bound for a negative one, and the other way round when minimizing.
-    The bounds are affine too, so the substitution can introduce a variable of
-    its own (the ``n`` in ``i <= n + 1 - 1``), which is why this is a loop; a
+    The bounds are affine too, so start with the innermost binder: substituting
+    its bound can cancel an outer variable (the ``n`` in ``n - i`` for
+    ``i : Fin[n]``). A substitution can introduce another variable, so a
     variable with no bound in the direction that is needed means the form is
     unbounded as far as lanky can tell, and ``None`` says so.
     """
     form = dict(form)
     for _ in range(_SUBSTITUTIONS):
-        name = next(
-            (
-                key
-                for key, value in form.items()
-                if key != _CONSTANT and value != 0
-            ),
-            None,
-        )
+        name = next((key for key in reversed(scope.bindings) if form.get(key)), None)
         if name is None:
-            return form[_CONSTANT]
+            return form[_CONSTANT] if _is_constant(form) else None
         coefficient = form[name]
         wants_upper = (coefficient > 0) == maximize
         bound = (scope.upper if wants_upper else scope.lower).get(name)
@@ -2013,6 +2024,18 @@ def _resolve(form: dict[str, int], scope: _Scope, maximize: bool) -> int | None:
         form[name] = 0
         form = _add(form, _scale(bound, coefficient))
     return None
+
+
+def _at_least_zero(form: dict[str, int], scope: _Scope) -> bool:
+    """A binder lower bound, or a checked guard plus a nonnegative affine remainder."""
+    lowest = _resolve(form, scope, False)
+    if lowest is not None and lowest >= 0:
+        return True
+    for guard in scope.guards:
+        residual = _resolve(_add(form, _scale(guard, -1)), scope, False)
+        if residual is not None and residual >= 0:
+            return True
+    return False
 
 
 def _fits(argument: Any, domain: FinType, scope: _Scope) -> bool:
@@ -2027,10 +2050,8 @@ def _fits(argument: Any, domain: FinType, scope: _Scope) -> bool:
     limit = _affine(domain.bound)
     if arg is None or limit is None:
         return False
-    highest = _resolve(_add(_add(arg, _scale(limit, -1)), {_CONSTANT: 1}), scope, True)
-    if highest is None or highest > 0:
-        return False
-    return _nonnegative(argument, scope)
+    remaining = _add(_add(limit, _scale(arg, -1)), {_CONSTANT: -1})
+    return _at_least_zero(remaining, scope) and _at_least_zero(arg, scope)
 
 
 def _nonnegative(argument: Any, scope: _Scope) -> bool:
@@ -2044,8 +2065,7 @@ def _nonnegative(argument: Any, scope: _Scope) -> bool:
     arg = _affine(argument)
     if arg is None:
         return False
-    lowest = _resolve(arg, scope, False)
-    return lowest is not None and lowest >= 0
+    return _at_least_zero(arg, scope)
 
 
 def _natural_value(argument: Any, scope: _Scope) -> bool:
@@ -2317,6 +2337,28 @@ def _check_capture(var: Var, domain: Any) -> None:
         )
 
 
+def _check_guarded(term: Forall | Exists | Sum, scope: _Scope) -> None:
+    """Check the guard before using its affine comparisons in the body."""
+    if term.guard is None:
+        _check(term.body, scope)
+        return
+    _check(term.guard, scope)
+    inner = scope.extended(())
+    for condition in conjuncts(term.guard):
+        if not isinstance(condition, prim.Comparison):
+            continue
+        left, right = _affine(condition.left), _affine(condition.right)
+        if left is None or right is None or free_variables(condition) - scope.integers:
+            continue
+        difference = _add(left, _scale(right, -1))
+        strict = {_CONSTANT: -1 if condition.operator in ("<", ">") else 0}
+        if condition.operator in (">", ">=", "=="):
+            inner.guards.append(_add(difference, strict))
+        if condition.operator in ("<", "<=", "=="):
+            inner.guards.append(_add(_scale(difference, -1), strict))
+    _check(term.body, inner)
+
+
 def _check(expr: Any, scope: _Scope) -> None:
     """Check every application below ``expr``, under the binders it sits in.
 
@@ -2325,10 +2367,7 @@ def _check(expr: Any, scope: _Scope) -> None:
     as a different statement.
     """
     if isinstance(expr, Forall | Exists | Sum):
-        inner = _bound_scope(expr.binders, scope)
-        _check(expr.body, inner)
-        if expr.guard is not None:
-            _check(expr.guard, inner)
+        _check_guarded(expr, _bound_scope(expr.binders, scope))
         return
     if not isinstance(expr, prim.ExpressionNode):
         return
@@ -2399,9 +2438,7 @@ def check_applications(term: Any, codomain_bounds: bool = False) -> None:
     inner.bounded = {
         name for name, (var, domain) in last.items() if codomain_bound(var, domain) is not None
     }
-    _check(term.body, inner)
-    if term.guard is not None:
-        _check(term.guard, inner)
+    _check_guarded(term, inner)
 
 
 # }}}

@@ -1980,9 +1980,9 @@ satisfies Laplace's equation at every order, as a harmonic kernel's
 derivatives do. `R` agrees with `D` where sumpy stores (`a < 2`), and
 follows the recurrence everywhere else. `examples/every_box.py` is the same
 proof over tables of reals, box by box in sumpy's storage order, where the
-base case rests on two pairs of hypotheses. lanky's search does not split a
-case on the conditions of the facts it combines (#140), so it does not find
-that proof alone; with Mathlib, the written one reads `by its proof,
+base case rests on two pairs of hypotheses. With the CAS extra and Mathlib,
+lanky's search finds both pieces from the guard `a + b >= 1` and checks a
+certificate for each. The written proof reads `by its proof,
 every_box.py:113-119: induction on a, 3 cases, 3 steps`.
 
 Read it aloud: *"For each point (a, b) of the conclusion, in order. If a <

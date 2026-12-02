@@ -638,8 +638,10 @@ raises its floor to match.
   universal hypothesis at, a piecewise witness for an existential goal, case
   splits. The hints carry no trust: Lean proves each part, `omega` first and
   then with the hints, and a wrong hint leaves a goal it cannot close. The
-  parts are checked at once (`LANKY_LEAN_JOBS`, up to four sessions) within
-  the fact's budget; a fact whose parts are all proved reads `proved lean`,
+  parts are checked at once (`LANKY_LEAN_JOBS`, up to four workers by default).
+  Core and Mathlib parts run in separate batches under one proof budget.
+  Mathlib workers import the same compiled project once each and are reused.
+  Fully cached parts start no worker. A fact whose parts are all proved reads `proved lean`,
   a `LEAN` line under the table says how many of the solver's facts Lean
   proved, and how, and how many the plugin did not state for Lean, and one
   that is not proved keeps the status its solver gave it,
@@ -844,13 +846,13 @@ sort no value can be drawn of, an annotation Python evaluated when the
 function was defined (add `from __future__ import annotations`), or what the
 copy cannot hold as it was, such as an instance of a class of yours.
 
+Calling a claim at an input, such as `gauss(n=4)`, evaluates its recorded
+term at that input. `gauss.report()` and `gauss.test()` check the reading
+before sampling. A refuted reading gives its counterexample, and the
+report also explains how the annotation and its term differed.
+
 The open issues you are most likely to meet:
 
-- **Calling a claim does not check its reading**
-  ([#96](https://github.com/xywei/lanky/issues/96)). `gauss(n=4)`,
-  `gauss.report()` and `gauss.test()`, and so `python examples/gauss.py`,
-  evaluate the term, even where the reading is refuted. Use `lanky check` or
-  `pytest`, which make the check, or call `gauss.faithful_fact()`.
 - **A claim about a family over `Nat` is not tested**
   ([#98](https://github.com/xywei/lanky/issues/98)). The property tester
   cannot tabulate `Fn[Nat, Nat]`, so without Lean such a claim reads
@@ -879,8 +881,9 @@ The open issues you are most likely to meet:
   have no value, the draw is read again with Lean's values for Python's
   errors, `x // 0` as `0` and so on, but only for the operators the annotation
   itself writes: a helper's own `1 // 0`, or an overflow anywhere, still ends
-  the comparison there. Write such an operation in the annotation rather than
-  in a helper.
+  the comparison there. The faithful reading is `assumed` when no draw
+  reaches a value on both sides. An empty quantified domain alone cannot
+  settle a reading that stops at every actual point.
 - **On Windows, which CI does not run, a check of several source roots can
   leave processes behind.** `lanky check` runs one child process per source
   root. On Windows a child is not stopped when the command is killed, an

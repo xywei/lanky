@@ -106,6 +106,7 @@ from lanky.induction import (
     domain_conditions,
     find_certificate,
     lemma_of,
+    positive_guard_splits,
     substitute,
     substitute_domain,
 )
@@ -608,21 +609,21 @@ class LeanSession:
         self._config: Any = None
 
     def twin(self) -> LeanSession:
-        """Another core session that runs the REPL this one runs, once this one has started.
+        """Another session using this running REPL's configuration and project.
 
         Parts of an obligation are checked at once, a session each (see
         :meth:`LeanOracle.establish`). Setting a REPL up checks its build
         directory with git, which two sessions doing at once in one cache
         could trip over, so a twin is handed this session's configuration
-        and only starts a server of its own. ``None`` before this session
-        has started, and for a Mathlib session, whose import a twin would
-        repeat for every part.
+        and starts a server of its own. A Mathlib twin imports its project's
+        compiled modules into that server's own environment once.
         """
-        if self.server is None or self.mathlib is not None:
-            raise ValueError("only a running core session has a twin")
-        other = LeanSession(self.timeout, self.cache_dir)
+        if self.server is None:
+            raise ValueError("only a running session has a twin")
+        other = LeanSession(self.timeout, self.cache_dir, self.mathlib)
         other._config = getattr(self.server, "config", None)
         other.version = self.version
+        other.mathlib_revision = self.mathlib_revision
         return other
 
     def start(self) -> bool:
@@ -643,8 +644,7 @@ class LeanSession:
             except Exception as exc:  # noqa: BLE001 - a server that will not start is a reason
                 self.error = f"the Lean REPL did not start ({exc})"
                 return False
-            self._opened()
-            return True
+            return self._open_project_environment()
         options: dict[str, Any] = {}
         if self.cache_dir:
             options["cache_dir"] = self.cache_dir
@@ -709,11 +709,15 @@ class LeanSession:
         except Exception as exc:  # noqa: BLE001 - every failure is a reason to report
             self.error = f"the Lean REPL did not start in the Mathlib project ({exc})"
             return False
-        # watched from the start, since the import can take minutes
-        self._watch()
-        if not self._import_mathlib():
-            self.close()
-            return False
+        return self._open_project_environment()
+
+    def _open_project_environment(self) -> bool:
+        """Import the configured project in this server before handing it a proof."""
+        if self.mathlib is not None:
+            self._watch()
+            if not self._import_mathlib():
+                self.close()
+                return False
         self._opened()
         return True
 
@@ -2280,7 +2284,10 @@ def family_induction_scripts(
     every lower order and at any values of the others. The step size is read
     off the hypotheses (:func:`_steps`). A case below the step is the base,
     closed by one certificate for every order there, or else by one for each
-    order, after ``interval_cases``; the order ``k + step`` is the step, where
+    order, after ``interval_cases``. When a matching hypothesis is guarded
+    by a positive sum of natural indices, the zero and positive pieces of
+    the base can instead have separate certificates. The order ``k + step`` is
+    the step, where
     the induction hypothesis may be used too. Each certificate is checked by
     ``linear_combination``, normalized by :data:`COMBINATION_NORM`, and every
     guard of a hypothesis it applies is discharged by ``omega``.
@@ -2494,10 +2501,49 @@ def _family_induction(
             cases_closed[this.name] = (this, tuple(uses))
         return text
 
-    base = closing(case("base", Var(name), {name: (0, step - 1)}, inductive=False))
+    base_case = case("base", Var(name), {name: (0, step - 1)}, inductive=False)
+    assert base_case is not None
+    base = closing(base_case)
+    split_sum = None
     if base is not None:
         base_lines = [base]
     else:
+        base_lines = []
+        indices = {renaming.get(var.name, var).name for var, _ in goal.binders}
+        for total, variables in positive_guard_splits(base_case, indices):
+            zeros = dict.fromkeys(variables, 0)
+            zero = closing(
+                replace(
+                    base_case,
+                    name="zero",
+                    goal=substitute(base_case.goal, zeros),
+                    bounds={**base_case.bounds, **dict.fromkeys(variables, (0, 0))},
+                    facts=tuple(substitute(fact, zeros) for fact in base_case.facts),
+                )
+            )
+            if zero is None:
+                continue
+            positive = closing(
+                replace(
+                    base_case, name="positive", facts=(*base_case.facts, Comparison(total, ">=", 1))
+                )
+            )
+            if positive is None:
+                continue
+            split_sum = total
+            printed = render_term(total, printing, True, statement.shadowed)
+            boundary = _fresh("hzero", used)
+            base_lines = [f"by_cases {boundary} : ({printed} : {statement.qualified('Int')}) = 0"]
+            zero_lines = []
+            for variable in variables:
+                at = lean_identifier(variable)
+                equal = _fresh("hvalue", used)
+                zero_lines += [f"have {equal} : {at} = 0 := by omega", f"subst {at}"]
+            zero_lines.append(zero)
+            base_lines += [f"· {zero_lines[0]}", *(f"  {line}" for line in zero_lines[1:])]
+            base_lines.append(f"· {positive}")
+            break
+    if not base_lines:
         base_lines = [f"interval_cases {order}"]
         for value in range(step):
             if _guard_excludes(goal.guard, target, value):
@@ -2554,6 +2600,8 @@ def _family_induction(
     # what was found, in the claim's terms, for lanky check --proofs (see lanky.outline)
     if base is not None:
         found_base = ((None, *cases_closed["base"]),)
+    elif split_sum is not None:
+        found_base = ((None, *cases_closed["zero"]), (None, *cases_closed["positive"]))
     else:
         found_base = tuple(
             (value, *cases_closed[str(value)])
@@ -2571,6 +2619,7 @@ def _family_induction(
         renaming=dict(renaming),
         base=found_base,
         inductive=cases_closed["step"],
+        split_sum=split_sum,
     )
     return Script("\n".join(lines), f"by induction on {target.name}", plan)
 
@@ -3239,6 +3288,7 @@ class LeanOracle:
         #: (see :meth:`_establish_obligation`); the first is set up, and the
         #: others are its twins (:meth:`LeanSession.twin`).
         self._pool: list[LeanSession] = []
+        self._mathlib_pools: dict[LeanSession, list[LeanSession]] = {}
         #: Where Lean's answers about obligations are kept (:class:`ProofCache`);
         #: read from the environment when the first obligation is checked.
         self.proofs: ProofCache | None = None
@@ -4094,6 +4144,8 @@ class LeanOracle:
         version = self._cache_version()
         real_key = _mathlib_key(directory) if reals else None
         records: list[dict] | None = None
+        pending = obligation.parts
+        cached: list[dict | None] = [None] * len(pending)
         if counter is not None:
             # every answer from the cache, or none: no session is started
             # (#118); one about reals is kept under the Mathlib project's key
@@ -4102,22 +4154,34 @@ class LeanOracle:
                 found = self._check_counterexample(fact, obligation, owner, None, key, budget)
                 if found is not None:
                     return found
-        elif not reals or real_key is not None:
-            records = self._cached_parts(obligation.parts, owner, version, real_key, budget)
-            if records is not None and reals:
-                version = mathlib_mode.toolchain(directory) if directory else None
+        else:
+            cached = self._cached_parts(obligation.parts, owner, version, real_key, budget)
+            pending = tuple(
+                part for part, record in zip(obligation.parts, cached, strict=True)
+                if record is None
+            )
+            if not pending:
+                records = [record for record in cached if record is not None]
+                if reals:
+                    version = mathlib_mode.toolchain(directory) if directory else None
         if records is None:
             # the core pool only for a part of core Lean's, or a counterexample to one
             if counter is not None:
                 core = not reals
+                on_reals = reals
             else:
-                core = any(not getattr(part, "mathlib", False) for part in obligation.parts)
+                core = any(not getattr(part, "mathlib", False) for part in pending)
+                on_reals = any(getattr(part, "mathlib", False) for part in pending)
             sessions = self._part_sessions() if core else []
             if core and not sessions:
                 return fact.with_status(
                     fact.status, lean_tried=0, lean_reason=self._pool_error()
                 )
-            if reals and not self.session.ready():
+            real_count = (
+                1 if counter is not None
+                else sum(bool(getattr(part, "mathlib", False)) for part in pending)
+            )
+            if on_reals and not self._ready_mathlib_workers(real_count):
                 # Mathlib is imported before the budget starts, not inside it
                 return fact.with_status(
                     fact.status, lean_tried=0, lean_reason=self.session.error
@@ -4129,8 +4193,12 @@ class LeanOracle:
                 )
                 assert checked is not None  # a session answers or says why not
                 return checked
-            records = self._check_parts(obligation.parts, owner, until, budget)
-            version = self.session.version if reals else sessions[0].version
+            fresh = iter(self._check_parts(pending, owner, until, budget))
+            records = [next(fresh) if record is None else record for record in cached]
+            if reals:
+                version = self.session.version or mathlib_mode.toolchain(directory)
+            else:
+                version = sessions[0].version
         common: dict[str, Any] = {
             "lean_parts": records,
             "lean_version": version,
@@ -4181,6 +4249,28 @@ class LeanOracle:
             return self._pool[0].error
         return "no Lean session could be started"
 
+    def _ready_mathlib_workers(self, count: int) -> bool:
+        """Import Mathlib before the proof budget starts, bounded by the job limit."""
+        first = self.session
+        if not first.ready():
+            return False
+        pool = self._mathlib_pools.setdefault(first, [first])
+        wanted = min(count, _jobs())
+        active = [first]
+        for worker in pool[1:]:
+            if len(active) >= wanted or worker.ready():
+                active.append(worker)
+        pool[:] = active
+        while len(pool) < wanted:
+            try:
+                worker = first.twin()
+            except ValueError:
+                break
+            if not worker.ready():
+                break
+            pool.append(worker)
+        return True
+
     def _part_sessions(self) -> list[LeanSession]:
         """The pool's sessions, the first of them running; empty when it will not start.
 
@@ -4230,8 +4320,8 @@ class LeanOracle:
         version: str | None,
         real_key: str | None = None,
         budget: float | None = None,
-    ) -> list[dict] | None:
-        """Every part's record read from the cache, or ``None`` if one needs Lean (#118).
+    ) -> list[dict | None]:
+        """Each cached part's record, with a ``None`` for each part that needs Lean.
 
         A part about reals is read under ``real_key``, the Mathlib project's
         (:func:`_mathlib_key`), the others under ``version``. ``budget`` is
@@ -4242,11 +4332,11 @@ class LeanOracle:
         for part in parts:
             mathlib = bool(getattr(part, "mathlib", False))
             key = real_key if mathlib else version
-            if key is None:
-                return None
-            record = self._part_from_cache(part, owner, key, budget, self._part_timeout(mathlib))
-            if record is None:
-                return None
+            record = None
+            if key is not None:
+                record = self._part_from_cache(
+                    part, owner, key, budget, self._part_timeout(mathlib)
+                )
             records.append(record)
         return records
 
@@ -4317,25 +4407,33 @@ class LeanOracle:
         """Check every part, in a pool of sessions; one record per part, in order.
 
         A part about reals (:attr:`lanky.obligations.Part.mathlib`) is
-        checked in the oracle's Mathlib session, one after another, and the
-        others in the pool of core sessions. ``budget`` is the obligation's,
+        checked in a pool of sessions of the configured Mathlib project, and
+        the others in the core pool. The two batches share one deadline and
+        at most one batch runs at a time. ``budget`` is the obligation's,
         which ``until`` ends, for a part whose time ran out (:meth:`_checked`).
         """
-        reals = [index for index, part in enumerate(parts) if getattr(part, "mathlib", False)]
-        if reals:
-            records: dict[int, dict] = {}
-            for index in reals:
-                records[index] = self._checked(self.session, parts[index], owner, until, budget)
-            rest = [index for index in range(len(parts)) if index not in records]
-            if rest:
-                checked = self._check_parts(
-                    [parts[index] for index in rest], owner, until, budget
-                )
-                records.update(zip(rest, checked, strict=True))
-            return [records[index] for index in range(len(parts))]
-        sessions = self._part_sessions()
+        records: dict[int, dict] = {}
+        for mathlib in (True, False):
+            indices = [
+                index for index, part in enumerate(parts)
+                if bool(getattr(part, "mathlib", False)) == mathlib
+            ]
+            if not indices:
+                continue
+            sessions = self._mathlib_pools[self.session] if mathlib else self._part_sessions()
+            checked = self._check_batch(
+                sessions, [parts[index] for index in indices], owner, until, budget
+            )
+            records.update(zip(indices, checked, strict=True))
+        return [records[index] for index in range(len(parts))]
+
+    def _check_batch(
+        self, sessions: list[LeanSession], parts: list, owner: str,
+        until: float | None, budget: float | None,
+    ) -> list[dict]:
+        """Check parts in one environment, with an exclusive session for each active worker."""
         jobs = min(len(parts), _jobs())
-        while len(sessions) < jobs:
+        while sessions[0].mathlib is None and len(sessions) < jobs:
             try:
                 sessions.append(sessions[0].twin())
             except ValueError:

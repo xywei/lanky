@@ -1660,6 +1660,55 @@ def test_a_walrus_in_a_lambda_binds_the_lambdas_name(prover, tmp_path) -> None:
     assert "misread_in_a_lambda" not in prover.shown
 
 
+def test_generated_helpers_leave_identically_named_user_bindings_alone(prover, tmp_path) -> None:
+    path = _write(tmp_path, """
+__lanky_pow__ = 2
+
+@claim
+def quotient(__lanky_floordiv__: Nat) -> __lanky_floordiv__ // 2 <= __lanky_floordiv__:
+    pass
+
+@claim
+def powers(n: Nat) -> n**__lanky_pow__ == n * n:
+    pass
+
+@claim
+def quantified(__lanky_opened__: Nat) -> all(
+    __lanky_opened__ + i >= i for i in Fin[2]
+):
+    pass
+""")
+    for owner, (_claim, reading) in _pairs(check_path(path)).items():
+        assert reading.status is Status.TESTED, (owner, reading.provenance)
+
+
+def test_snapshot_keeps_metadata_reassigned_on_a_cached_helper(prover, tmp_path) -> None:
+    path = _write(tmp_path, """
+from functools import lru_cache
+
+@lru_cache
+def cached(n: int) -> int:
+    return n
+
+cached.__name__ = "renamed"
+cached.__doc__ = "wrapper's own text"
+cached.__annotations__ = {"return": "wrapper's own result"}
+
+@claim
+def metadata(n: Nat) -> (
+    (cached.__name__ == "renamed")
+    & (cached.__doc__ == "wrapper's own text")
+    & (cached.__annotations__["return"] == "wrapper's own result")
+    & (cached.__wrapped__.__name__ == "cached")
+    & (cached(1) == 1)
+    & (n == n)
+):
+    pass
+""")
+    _, reading = _pairs(check_path(path))["metadata"]
+    assert reading.status is Status.TESTED, reading.provenance
+
+
 def test_a_parameter_named_like_a_builtin_the_module_binds_is_the_parameter(tmp_path) -> None:
     """A parameter named ``abs`` or ``all`` is the parameter, whatever the module binds (#105).
 
@@ -1757,6 +1806,18 @@ def where_defined(n: Nat, f: Fn[Fin[n], Nat]) -> all(
 @claim
 def in_a_helper(n: Nat) -> ratio(1, n - n) + n * 0 == 0:
     \"\"\"The helper's // is Python's in the rerun, so nothing more is compared.\"\"\"
+
+
+@claim
+def through_a_helper(n: Nat, f: Fn[Fin[n], Nat]) -> all(
+    f(i) * 0 + ratio(1, i - i) == table(i) for i in Fin[n]
+):
+    \"\"\"An empty domain agrees, but no nonempty draw reaches the misread table.\"\"\"
+
+
+@claim
+def sometimes_a_value(n: Nat) -> ratio(n, n) == 1:
+    \"\"\"The helper stops at zero. Both readings give the same value at positive draws.\"\"\"
 """
 
 
@@ -1783,8 +1844,12 @@ def test_what_follows_where_both_readings_stop_is_compared(prover, tmp_path) -> 
         "logarithm": Status.REFUTED,
         "divides": Status.TESTED,
         "where_defined": Status.TESTED,
-        "in_a_helper": Status.TESTED,
+        "in_a_helper": Status.ASSUMED,
+        "through_a_helper": Status.ASSUMED,
+        "sometimes_a_value": Status.TESTED,
     }, {owner: reading.provenance for owner, (_claim, reading) in pairs.items()}
+    for owner in ("in_a_helper", "through_a_helper"):
+        assert "no draw comparing a value at a point" in pairs[owner][1].provenance["declined"]
     for owner in ("masked", "remainder", "outside", "curried", "logarithm"):
         claim, reading = pairs[owner]
         assert claim.status is Status.ASSUMED
