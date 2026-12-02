@@ -185,6 +185,9 @@ class Fact:
     where: str = ""
     owner: str = ""
     rests_on: tuple[str, ...] = ()
+    # Source objects are transient during file import. Keep their actual terms alongside
+    # the IDs so the prover can state a recurrence over exactly the same opaque function.
+    opaque_premises: tuple[tuple[str, str, Any], ...] = field(default=(), compare=False, repr=False)
 
     def __post_init__(self) -> None:
         """Keep ``rests_on`` a tuple of ids, and refuse anything else in it."""

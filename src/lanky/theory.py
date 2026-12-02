@@ -104,6 +104,23 @@ def _module_of(fn: Any) -> str:
     return derived or getattr(fn, "__module__", "") or ""
 
 
+def _entries(uses: Any) -> tuple[Any, ...]:
+    if uses is None:
+        raise TypeError(
+            "uses=None names no fact, which is what a name bound to nothing by "
+            "mistake holds; a statement that uses nothing leaves uses= out"
+        )
+    if isinstance(uses, str | Fact) or isinstance(getattr(uses, "fact_id", None), str):
+        uses = (uses,)
+    try:
+        return tuple(uses)
+    except TypeError:
+        raise TypeError(
+            f"uses= names facts: a claim, a Fact or a fact id, or a list of them; "
+            f"got {uses!r}"
+        ) from None
+
+
 def fact_ids(uses: Any) -> tuple[str, ...]:
     """The fact ids a ``uses=`` argument names, in order and without repeats.
 
@@ -121,20 +138,7 @@ def fact_ids(uses: Any) -> tuple[str, ...]:
             ``None``, which is what a name bound to nothing by mistake holds:
             a claim that uses nothing leaves ``uses=`` out.
     """
-    if uses is None:
-        raise TypeError(
-            "uses=None names no fact, which is what a name bound to nothing by "
-            "mistake holds; a statement that uses nothing leaves uses= out"
-        )
-    if isinstance(uses, str | Fact) or isinstance(getattr(uses, "fact_id", None), str):
-        uses = (uses,)
-    try:
-        entries = list(uses)
-    except TypeError:
-        raise TypeError(
-            f"uses= names facts: a claim, a Fact or a fact id, or a list of them; "
-            f"got {uses!r}"
-        ) from None
+    entries = _entries(uses)
     out: list[str] = []
     for entry in entries:
         if isinstance(entry, str):
@@ -322,8 +326,8 @@ class Claim(Assuming):
         uses: The ids of the facts the statement rests on, from ``uses=``
             (see :func:`fact_ids`), and a whole claim's that a ``with`` block
             assumes. They go into its fact's ``rests_on``. No oracle is
-            handed the statements they name: what ``uses=`` records is what
-            the claim is worth, not a hypothesis for its proof.
+            handed other statements by default. Lean takes a cited recurrence
+            as a hypothesis when it concerns a declared opaque symbol of this claim.
         under: What the claim holds under, outermost first
             (:class:`lanky.conditions.Under`): the ``with`` blocks it is
             defined in.
@@ -367,7 +371,11 @@ class Claim(Assuming):
     def __init__(self, fn: Any, *, uses: Any = ()) -> None:
         self.fn = fn
         functools.update_wrapper(self, fn)
-        given = fact_ids(uses)
+        from lanky.opaque_parameters import cited
+
+        entries = _entries(uses)
+        given = fact_ids(entries)
+        self.opaque_premises = cited(entries)
         from lanky.conditions import in_force
         from lanky.faithful import capture
 
@@ -986,6 +994,7 @@ class Claim(Assuming):
             where=self.where,
             owner=self.qualname,
             rests_on=self.uses,
+            opaque_premises=self.opaque_premises,
         )
 
     def faithful_fact(self) -> Fact:

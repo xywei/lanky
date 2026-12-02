@@ -449,6 +449,15 @@ raises its floor to match.
   `rests_on` of a file that imports it. A plugin keys its facts the same way,
   with `lanky.ledger.fact_id` and `lanky.check.module_name`.
   `examples/citation.py` is the worked case.
+- `opaque(name, arity, evaluate=..., signature=Fn[...])` declares a function
+  that can appear in annotations and run numerically. The default signature
+  takes complex arguments and returns a complex value. Lean binds a fresh
+  function parameter. When a claim explicitly `uses=` a cited recurrence
+  involving the same declaration, Lean takes that recurrence as a local
+  hypothesis and the ledger retains the citation. `examples/hankel_recurrence.py`
+  derives two identities from DLMF equations 10.6.1 and 10.6.3 this way.
+  SymPy recognizes the original Hankel callback. The exact property tester
+  requires an exact rational value or an enclosure from the evaluator.
 - `@rewrite`: a transformation as a claim. A function of no arguments returns
   `(source, target)`, `obligation=` names what has to hold between them, and
   the fact reads `source ~> target (obligation)`, with a `RewriteTerm` for an
@@ -736,9 +745,7 @@ raises its floor to match.
   found, nor is a base case that holds only because the goal's own guard
   excludes it, unless that guard is a lower bound on the order by a number
   (`n >= 1`): one by another variable, or by anything else, leaves its base
-  cases with no equation to combine. A function Mathlib does not have, a
-  Bessel or Hankel function, has no form yet in which its recurrence is
-  declared and a proof rests on it (#82).
+  cases with no equation to combine.
 - The exchange of finite sums reads a sum over a `Fin` with no `if`, whose
   bound mentions no other sum's binder: a filtered sum, a triangle
   (`for i in Fin[n] for j in Fin[i]`, whose sums `Finset.sum_comm` does not
