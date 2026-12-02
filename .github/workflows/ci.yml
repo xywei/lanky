@@ -10,6 +10,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  windows-children:
+    name: Windows root checks
+    runs-on: windows-latest
+    timeout-minutes: 8
+    env:
+      LANKY_LEAN_DISABLE: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --group dev --python 3.13
+      - run: uv run pytest -q tests/test_windows_children.py
+
   test:
     runs-on: ubuntu-latest
     strategy:

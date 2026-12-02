@@ -62,7 +62,7 @@ with the same roots share one: two directories that each hold a ``helpers.py``
 are checked against their own. Files that all share their roots are checked in
 this process, as :func:`lanky.check.check_path` checks a file, and print what
 they always printed (see :meth:`CheckVerb.run`). A child is started with this
-interpreter's command-line options; on Linux and macOS it also ends when this
+interpreter's command-line options and ends when this
 process ends, however it ends, and cannot hold the command up once it has
 exited, whatever it started (see :meth:`CheckVerb._check_in_children`).
 """
@@ -371,21 +371,11 @@ class CheckVerb:
         Three things keep a child's life inside this one's. It is started
         with this interpreter's command-line options (``-O``, ``-W``, ``-X``
         and the rest, see :func:`_interpreter_flags`), which reached it only
-        through the environment variables that mirror them. It gets
-        ``SIGTERM`` when this process ends (see :func:`_end_with_parent`), so
-        a ``SIGTERM`` or a ``SIGKILL`` sent to this process alone, which ends
-        it with nothing run on the way out, no longer leaves the child
-        checking for no one until its next write to the closed pipe; and on
-        ``SIGTERM`` a child kills the Lean REPLs it started before it ends,
-        which this process relies on when it has to stop a child itself (see
-        :func:`_stop`). And once it has exited, its output is copied up to
-        the last byte it wrote rather than until it ends (see
-        :func:`_follow`), so a process a checked file left running with the
-        child's output as its own does not hold the command up. The last two
-        are for Linux and macOS: on Windows the child is not told that this
-        process ended, is stopped with ``TerminateProcess``, which runs nothing
-        in it, and has its streams copied to their end (see :func:`_watch_parent`,
-        :func:`_stop` and :func:`_copy_lines`).
+        through the environment variables that mirror them. If this command
+        ends, each active child stops and cleans up its Lean processes. On
+        POSIX it receives a signal. On Windows its stop pipe closes. After
+        the child exits, the command copies its remaining output even when
+        a background process keeps a pipe open (see :func:`_follow`).
         """
         code = 0
         checked = 0
@@ -1372,6 +1362,8 @@ _CHILD = """\
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as handle:
     spec = json.load(handle)
+if len(sys.argv) == 3:
+    spec["stop_handle"] = int(sys.argv[2])
 sys.path[:] = spec["path"]
 sys.argv[:] = spec["argv"]
 from lanky.cli import _check_in_child
@@ -1398,7 +1390,7 @@ def _check_in_child(spec: dict[str, Any]) -> int:
     (see :func:`terminal_columns`).
     """
     global _PARENT_COLUMNS
-    _end_with_parent(spec["parent"])
+    _end_with_parent(spec["parent"], spec.get("stop_handle"))
     _PARENT_COLUMNS = spec.get("columns")
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
@@ -1423,7 +1415,7 @@ _PR_SET_PDEATHSIG = 1
 _PARENT_POLL = 0.5
 
 
-def _end_with_parent(parent: int) -> None:
+def _end_with_parent(parent: int, stop_handle: int | None = None) -> None:
     """Have this child sent ``SIGTERM`` when the ``lanky check`` that started it ends.
 
     A ``SIGTERM`` or a ``SIGKILL`` sent to the command's process alone, and not
@@ -1439,15 +1431,36 @@ def _end_with_parent(parent: int) -> None:
 
     ``parent`` is the pid of the command's process, which the spec hands
     down: a parent that ended before either of the two was in place is
-    already gone, and the child ends at once. On Windows neither works yet,
-    since there a process keeps the parent's pid it was created with (see
-    :func:`_watch_parent`).
+    already gone, and the child ends at once. On Windows the parent owns the
+    only writer of a dedicated pipe. Cancellation or process exit closes it.
     """
+    if stop_handle is not None:
+        import msvcrt
+
+        os.set_handle_inheritable(stop_handle, False)
+        descriptor = msvcrt.open_osfhandle(stop_handle, os.O_RDONLY | os.O_BINARY)
+        threading.Thread(target=_watch_stop_pipe, args=(descriptor,), daemon=True).start()
+        return
     signal.signal(signal.SIGTERM, functools.partial(_terminated, os.getpid()))
     if not (sys.platform.startswith("linux") and _signal_at_parent_death()):
         threading.Thread(target=_watch_parent, args=(parent,), daemon=True).start()
     if os.getppid() != parent:
         os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _watch_stop_pipe(descriptor: int) -> None:
+    """End this Windows root check and its Lean processes when the parent lets go."""
+    try:
+        with os.fdopen(descriptor, "rb", buffering=0) as pipe:
+            try:
+                pipe.read(1)
+            except BrokenPipeError:
+                pass
+        lean = sys.modules.get("lanky.oracles.lean")
+        if lean is not None:
+            lean.kill_servers()
+    finally:
+        os._exit(1)
 
 
 def _terminated(child: int, signum: int, frame: Any) -> None:
@@ -1491,10 +1504,7 @@ def _watch_parent(parent: int) -> None:  # pragma: no cover - the fallback off L
     """Send this process ``SIGTERM`` once its parent is no longer ``parent``.
 
     An orphan is handed to another parent on macOS and the other POSIX
-    systems, so its parent's pid changes. Not on Windows, where
-    ``os.getppid`` keeps returning the pid of the process that created this
-    one after it has ended, and so this never sends it; waiting on a handle
-    to the parent would.
+    systems, so its parent's pid changes.
     """
     while os.getppid() == parent:
         time.sleep(_PARENT_POLL)
@@ -1538,11 +1548,28 @@ def _start_child(spec_path: Path) -> subprocess.Popen:
     options = _interpreter_flags()
     if "-P" not in options and "-I" not in options:
         options.append("-P")
-    return subprocess.Popen(
-        [sys.executable, *options, "-c", _CHILD, str(spec_path)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    command = [sys.executable, *options, "-c", _CHILD, str(spec_path)]
+    if os.name != "nt":
+        return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    import msvcrt
+
+    read_fd, write_fd = os.pipe()
+    writer = os.fdopen(write_fd, "wb", buffering=0)
+    try:
+        handle = msvcrt.get_osfhandle(read_fd)
+        os.set_handle_inheritable(handle, True)
+        startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})
+        child = subprocess.Popen(
+            [*command, str(handle)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            startupinfo=startup, close_fds=True,
+        )
+        child._lanky_stop_pipe = writer
+        return child
+    except BaseException:
+        writer.close()
+        raise
+    finally:
+        os.close(read_fd)
 
 
 #: How often a thread copying a stream looks at whether the child has exited,
@@ -1610,6 +1637,8 @@ def _follow(child: subprocess.Popen) -> int:
         raise
     finally:
         exited.set()
+        if pipe := getattr(child, "_lanky_stop_pipe", None):
+            pipe.close()
         for copied in copies:
             copied.wait()
     if failures:
@@ -1652,11 +1681,13 @@ def _stop(child: subprocess.Popen) -> None:
     ``SIGTERM`` has the child kill the Lean REPLs it started before it ends
     (see :func:`_terminated`), which ``SIGKILL`` would leave running; a child
     that is not gone :data:`_STOP_GRACE` seconds later, because a checked file
-    handles the signal, say, is killed. On Windows ``terminate`` is
-    ``TerminateProcess`` already, which runs nothing in the child, so its
-    REPLs are left running there.
+    handles the signal, say, is killed. A Windows root check receives the
+    request through its dedicated stop pipe before the hard-kill fallback.
     """
-    child.terminate()
+    if pipe := getattr(child, "_lanky_stop_pipe", None):
+        pipe.close()
+    else:
+        child.terminate()
     try:
         child.wait(timeout=_STOP_GRACE)
     except subprocess.TimeoutExpired:
@@ -1693,10 +1724,7 @@ def _copy_lines(
     ``exited`` is set once the child has exited. The stream is then copied
     up to the last byte it held at that point; ``copied`` is set, and the
     rest is read to the end of the stream without being copied (see
-    :func:`_follow`). A stream with no descriptor to wait on, and every
-    stream on Windows, where a selector waits on sockets alone, is copied to
-    its end, so that there a process the child left running with the stream
-    as its own holds this process up until it closes it.
+    :func:`_follow`). A stream with no descriptor is copied to its end.
     """
     decoder = codecs.getincrementaldecoder("utf-8")(errors="backslashreplace")
     pending = ""
@@ -1726,9 +1754,7 @@ def _write_or_drop(sink: TextIO, text: str, keep_reading: bool) -> TextIO | None
 
 
 def _descriptor(source: BinaryIO) -> int | None:
-    """The descriptor a selector can wait on for a stream, or ``None``."""
-    if os.name == "nt":  # pragma: no cover - a selector takes sockets alone there
-        return None
+    """The descriptor for a stream, or ``None`` for an in-memory stream."""
     try:
         return source.fileno()
     except (AttributeError, OSError, ValueError):
@@ -1751,6 +1777,9 @@ def _chunks(source: BinaryIO, exited: threading.Event | None) -> Iterator[bytes]
         while chunk := read(_CHUNK):
             yield chunk
         return
+    if os.name == "nt":
+        yield from _windows_chunks(descriptor, exited)
+        return
     left: int | None = None  # the bytes left of the child's, once it has exited
     seen = False
     with selectors.DefaultSelector() as selector:
@@ -1768,6 +1797,29 @@ def _chunks(source: BinaryIO, exited: threading.Event | None) -> Iterator[bytes]
             if left is not None:
                 left -= len(chunk)
             yield chunk
+
+
+def _windows_chunks(descriptor: int, exited: threading.Event) -> Iterator[bytes]:
+    """Copy the bytes in a Windows pipe, snapshotting the last batch at child exit."""
+    import _winapi
+    import msvcrt
+
+    handle = msvcrt.get_osfhandle(descriptor)
+    while True:
+        last = exited.is_set()
+        try:
+            available, _ = _winapi.PeekNamedPipe(handle, 0)
+        except BrokenPipeError:
+            return
+        while available:
+            chunk = os.read(descriptor, min(available, _CHUNK))
+            if not chunk:
+                return
+            available -= len(chunk)
+            yield chunk
+        if last:
+            return
+        exited.wait(_POLL)
 
 
 def _unread(descriptor: int) -> int | None:

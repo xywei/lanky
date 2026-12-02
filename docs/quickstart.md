@@ -1043,48 +1043,48 @@ that the identity is not one of them.
 $ uv run lanky check examples/pytential_skie.py
 STATUS                                                        EFFECTIVE  BY             WHERE                  OWNER                     STATEMENT
 ------------------------------------------------------------  ---------  -------------  ---------------------  ------------------------  -----------------------------------------------------------------------------------------
-assumed (cited)                                               assumed    -              pytential_skie.py:94   jump_S                    gamma : C2Boundary, s : Side |- trace(S, s) == S
-assumed                                                       assumed    -              pytential_skie.py:94   jump_S                    the term computes what the annotations compute
-assumed (cited)                                               assumed    -              pytential_skie.py:99   jump_D                    gamma : C2Boundary, s : Side |- trace(D, s) == 1/2*s*I + D
-assumed                                                       assumed    -              pytential_skie.py:99   jump_D                    the term computes what the annotations compute
-assumed (cited)                                               assumed    -              pytential_skie.py:104  jump_Sp                   gamma : C2Boundary, s : Side |- normal_derivative(S, s) == -1/2*s*I + S'
-assumed                                                       assumed    -              pytential_skie.py:104  jump_Sp                   the term computes what the annotations compute
-assumed (cited)                                               assumed    -              pytential_skie.py:109  jump_Dp                   gamma : C2Boundary, s : Side |- normal_derivative(D, s) == D'
-assumed                                                       assumed    -              pytential_skie.py:109  jump_Dp                   the term computes what the annotations compute
-assumed (cited)                                               assumed    -              pytential_skie.py:114  compact_S                 gamma : C2Boundary |- compact(S)
-assumed                                                       assumed    -              pytential_skie.py:114  compact_S                 the term computes what the annotations compute
-assumed (cited)                                               assumed    -              pytential_skie.py:119  compact_D                 gamma : C2Boundary |- compact(D)
-assumed                                                       assumed    -              pytential_skie.py:119  compact_D                 the term computes what the annotations compute
-assumed (cited)                                               assumed    -              pytential_skie.py:124  compact_Sp                gamma : C2Boundary |- compact(S')
-assumed                                                       assumed    -              pytential_skie.py:124  compact_Sp                the term computes what the annotations compute
-assumed (cited)                                               assumed    -              pytential_skie.py:129  hypersingular_Dp          gamma : C2Boundary |- ~scalar_plus_compact(D')
-assumed                                                       assumed    -              pytential_skie.py:129  hypersingular_Dp          the term computes what the annotations compute
-decided under jump_D                                          assumed    layer-rules    pytential_skie.py:151  laplace_dirichlet_dlp     trace(D, INTERIOR) ~> -1/2*I + D (jump relations)
-tested                                                        tested     property-test  pytential_skie.py:151  laplace_dirichlet_dlp     coefficient of I: -1/2 != 0
-decided under jump_D, compact_D                               assumed    layer-rules    pytential_skie.py:151  laplace_dirichlet_dlp     -1/2*I + D is second kind
-decided under jump_S                                          assumed    layer-rules    pytential_skie.py:157  laplace_dirichlet_slp     trace(S, INTERIOR) ~> S (jump relations)
-decided under jump_S, compact_S                               assumed    layer-rules    pytential_skie.py:157  laplace_dirichlet_slp     S is first kind: no identity term
-decided under jump_Sp                                         assumed    layer-rules    pytential_skie.py:163  laplace_neumann_slp       normal_derivative(S, INTERIOR) ~> 1/2*I + S' (jump relations)
-tested                                                        tested     property-test  pytential_skie.py:163  laplace_neumann_slp       coefficient of I: 1/2 != 0
-decided under jump_Sp, compact_Sp                             assumed    layer-rules    pytential_skie.py:163  laplace_neumann_slp       1/2*I + S' is second kind
-decided under jump_D, jump_S                                  assumed    layer-rules    pytential_skie.py:169  helmholtz_combined_field  trace(D - 1j*eta*S, EXTERIOR) ~> 1/2*I + D - 1j*eta*S (jump relations)
-tested                                                        tested     property-test  pytential_skie.py:169  helmholtz_combined_field  coefficient of I: 1/2 != 0
-decided under jump_D, jump_S, compact_D, compact_S            assumed    layer-rules    pytential_skie.py:169  helmholtz_combined_field  1/2*I + D - 1j*eta*S is second kind
-decided under jump_Dp, jump_Sp                                assumed    layer-rules    pytential_skie.py:175  helmholtz_burton_miller   normal_derivative(D - 1j*eta*S, EXTERIOR) ~> 1j/2*eta*I + D' - 1j*eta*S' (jump relations)
-decided under jump_Dp, jump_Sp, compact_Sp, hypersingular_Dp  assumed    layer-rules    pytential_skie.py:175  helmholtz_burton_miller   1j/2*eta*I + D' - 1j*eta*S' is not second kind: D' is not c*I + compact
+assumed (cited)                                               assumed    -              pytential_skie.py:100  jump_S                    gamma : C2Boundary, s : Side |- trace(S, s) == S
+assumed                                                       assumed    -              pytential_skie.py:100  jump_S                    the term computes what the annotations compute
+assumed (cited)                                               assumed    -              pytential_skie.py:105  jump_D                    gamma : C2Boundary, s : Side |- trace(D, s) == 1/2*s*I + D
+assumed                                                       assumed    -              pytential_skie.py:105  jump_D                    the term computes what the annotations compute
+assumed (cited)                                               assumed    -              pytential_skie.py:110  jump_Sp                   gamma : C2Boundary, s : Side |- normal_derivative(S, s) == -1/2*s*I + S'
+assumed                                                       assumed    -              pytential_skie.py:110  jump_Sp                   the term computes what the annotations compute
+assumed (cited)                                               assumed    -              pytential_skie.py:115  jump_Dp                   gamma : C2Boundary, s : Side |- normal_derivative(D, s) == D'
+assumed                                                       assumed    -              pytential_skie.py:115  jump_Dp                   the term computes what the annotations compute
+assumed (cited)                                               assumed    -              pytential_skie.py:124  compact_S                 gamma : C2Boundary |- compact(S)
+assumed                                                       assumed    -              pytential_skie.py:124  compact_S                 the term computes what the annotations compute
+assumed (cited)                                               assumed    -              pytential_skie.py:129  compact_D                 gamma : C2Boundary |- compact(D)
+assumed                                                       assumed    -              pytential_skie.py:129  compact_D                 the term computes what the annotations compute
+assumed (cited)                                               assumed    -              pytential_skie.py:134  compact_Sp                gamma : C2Boundary |- compact(S')
+assumed                                                       assumed    -              pytential_skie.py:134  compact_Sp                the term computes what the annotations compute
+assumed (cited)                                               assumed    -              pytential_skie.py:139  hypersingular_Dp          gamma : C2Boundary |- ~scalar_plus_compact(D')
+assumed                                                       assumed    -              pytential_skie.py:139  hypersingular_Dp          the term computes what the annotations compute
+decided under jump_D                                          assumed    layer-rules    pytential_skie.py:163  laplace_dirichlet_dlp     trace(D, INTERIOR) ~> -1/2*I + D (jump relations)
+tested                                                        tested     property-test  pytential_skie.py:163  laplace_dirichlet_dlp     coefficient of I: -1/2 != 0
+decided under jump_D, compact_D                               assumed    layer-rules    pytential_skie.py:163  laplace_dirichlet_dlp     -1/2*I + D is second kind
+decided under jump_S                                          assumed    layer-rules    pytential_skie.py:169  laplace_dirichlet_slp     trace(S, INTERIOR) ~> S (jump relations)
+decided under jump_S, compact_S                               assumed    layer-rules    pytential_skie.py:169  laplace_dirichlet_slp     S is first kind: no identity term
+decided under jump_Sp                                         assumed    layer-rules    pytential_skie.py:175  laplace_neumann_slp       normal_derivative(S, INTERIOR) ~> 1/2*I + S' (jump relations)
+tested                                                        tested     property-test  pytential_skie.py:175  laplace_neumann_slp       coefficient of I: 1/2 != 0
+decided under jump_Sp, compact_Sp                             assumed    layer-rules    pytential_skie.py:175  laplace_neumann_slp       1/2*I + S' is second kind
+decided under jump_D, jump_S                                  assumed    layer-rules    pytential_skie.py:181  helmholtz_combined_field  trace(D - 1j*eta*S, EXTERIOR) ~> 1/2*I + D - 1j*eta*S (jump relations)
+tested                                                        tested     property-test  pytential_skie.py:181  helmholtz_combined_field  coefficient of I: 1/2 != 0
+decided under jump_D, jump_S, compact_D, compact_S            assumed    layer-rules    pytential_skie.py:181  helmholtz_combined_field  1/2*I + D - 1j*eta*S is second kind
+decided under jump_Dp, jump_Sp                                assumed    layer-rules    pytential_skie.py:187  helmholtz_burton_miller   normal_derivative(D - 1j*eta*S, EXTERIOR) ~> 1j/2*eta*I + D' - 1j*eta*S' (jump relations)
+decided under jump_Dp, jump_Sp, compact_Sp, hypersingular_Dp  assumed    layer-rules    pytential_skie.py:187  helmholtz_burton_miller   1j/2*eta*I + D' - 1j*eta*S' is not second kind: D' is not c*I + compact
 
 29 facts: 16 assumed, 10 decided, 3 tested
 
 WITHOUT LEAN: laplace_dirichlet_dlp, laplace_neumann_slp and helmholtz_combined_field are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 
-CITED jump_S at pytential_skie.py:94: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6 (Laplace); D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, ch. 3 (Helmholtz)
-CITED jump_D at pytential_skie.py:99: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6 (Laplace); D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, ch. 3 (Helmholtz)
-CITED jump_Sp at pytential_skie.py:104: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6 (Laplace); D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, ch. 3 (Helmholtz)
-CITED jump_Dp at pytential_skie.py:109: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6 (Laplace); D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, ch. 3 (Helmholtz)
-CITED compact_S at pytential_skie.py:114: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6 (Laplace); D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, ch. 3 (Helmholtz)
-CITED compact_D at pytential_skie.py:119: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6 (Laplace); D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, ch. 3 (Helmholtz)
-CITED compact_Sp at pytential_skie.py:124: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6 (Laplace); D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, ch. 3 (Helmholtz)
-CITED hypersingular_Dp at pytential_skie.py:129: D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, ch. 3
+CITED jump_S at pytential_skie.py:100: For Laplace, R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, Thm. 6.15, (6.24). For Helmholtz, D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, Thm. 3.1, (3.1), §3.5 after (3.107).
+CITED jump_D at pytential_skie.py:105: For Laplace, R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, Thm. 6.18, (6.28). For Helmholtz, D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, Thm. 3.1, (3.3), §3.5 after (3.107).
+CITED jump_Sp at pytential_skie.py:110: For Laplace, R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, Thm. 6.19, (6.33). For Helmholtz, D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, Thm. 3.1, (3.2), §3.5 after (3.107).
+CITED jump_Dp at pytential_skie.py:115: For Laplace, R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, Thms. 6.20, 7.32, (7.43). For Helmholtz, D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, Thms. 3.1, 3.3, (3.4), §3.5 after (3.107).
+CITED compact_S at pytential_skie.py:124: For Laplace, R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, (6.24), Thm. 2.30 (C), Problem 4.5 and text after (6.52) (L²). For Helmholtz, D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, Thms. 3.4, 3.6, §3.5 after (3.107).
+CITED compact_D at pytential_skie.py:129: For Laplace, R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, (6.29), (6.35), Thm. 2.30 (C), Problem 4.5 and text after (6.52) (L²). For Helmholtz, D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, Thm. 3.4 (C), §3.5 (3.97)–(3.98), (3.107) and Kress Problem 4.5 (L²).
+CITED compact_Sp at pytential_skie.py:134: For Laplace, R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, (6.29), (6.36), Thm. 2.30 (C), Problem 4.5 and text after (6.52) (L²). For Helmholtz, D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, Thm. 3.4 (C), §3.5 (3.97)–(3.98), (3.107) and Kress Problem 4.5 (L²).
+CITED hypersingular_Dp at pytential_skie.py:139: For Laplace, R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, §7.6, (7.48). For Helmholtz, D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, 4th ed., Springer, 2019, §3.1, (3.11), (3.13), §3.5 after (3.107).
 ```
 
 That is the output without Lean. Each cited claim's reading is `assumed`: no

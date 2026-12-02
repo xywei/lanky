@@ -27,6 +27,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "cloudpickle>=3.1; sys_platform == 'win32'",
     "numpy>=1.26",
     "pymbolic>=2025.1",
 ]
