@@ -25,6 +25,7 @@ gives a meaning (:class:`SumType`).
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from numbers import Integral
 from typing import Any
 
 import pymbolic.primitives as prim
@@ -174,14 +175,14 @@ class FinType(LankyType):
     @property
     def is_concrete(self) -> bool:
         """Whether the bound is an integer, so the domain can be walked."""
-        return isinstance(self.bound, int)
+        return isinstance(self.bound, Integral)
 
     def __iter__(self) -> Any:
         """Walk the points, or yield the one generic point of a symbolic domain.
 
         While an annotation is rerun at concrete values
         (:func:`lanky.terms.concrete_sorts`), a bound that is a number but not
-        an ``int``, a ``Fraction`` or a numpy integer, is walked as
+        an integral value, such as a ``Fraction``, is walked as
         :meth:`points` walks it, to its integer part, which is how the
         evaluator reads the same domain. While an annotation that mixes a
         literal domain with a symbolic one is read
