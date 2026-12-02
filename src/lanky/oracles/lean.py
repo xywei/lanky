@@ -2743,6 +2743,9 @@ def tactic_ladder(
 
             ladder += identity_sum_scripts(statement, until)
             ladder += fiber_scripts(statement)
+            from lanky.radix import radix_scripts
+
+            ladder += radix_scripts(statement)
         if not refuting and _takes_parts(statement):
             ladder += part_scripts(statement)
         if statement.side_conditions and not refuting:
@@ -2889,8 +2892,20 @@ def default_proof_cache_dir() -> str | None:
     return os.path.join(base, "lanky", "proofs")
 
 
+def _side_tactics(condition: LeanStatement) -> tuple[str, ...]:
+    from lanky.radix import bounds_proof
+
+    proof = bounds_proof(condition.name)
+    return (proof,) if proof is not None else SIDE_CONDITION_TACTICS
+
+
 def _side_condition_reason(condition: Any) -> str:
     """Why a statement is declined whose side condition Lean could not prove."""
+    if condition.name.endswith(("_index_bounds_packed", "_index_bounds_unpacked")):
+        return (
+            "Lean could not prove the flattened indices stay within their declared extents: "
+            f"{condition.proposition}"
+        )
     return (
         f"Lean could not prove {condition.proposition}, so the statement "
         "may take a complex logarithm or square root on its branch cut, "
@@ -3195,7 +3210,7 @@ def _condition_sources(
             f"intros\nfirst | (right; {_WITNESS}) "
             f"| (left; intros; try norm_num; {_OFF_THE_CUT_CLOSERS}; done)"
         )
-    scripts.extend(f"intros\n{tactic}" for tactic in SIDE_CONDITION_TACTICS)
+    scripts.extend(f"intros\n{tactic}" for tactic in _side_tactics(condition))
     return [condition.source(script) for script in scripts]
 
 

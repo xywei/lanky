@@ -324,8 +324,8 @@ jobs:
           set -euo pipefail
           uv run lanky check examples/sum_factorization.py | tee ledger.txt
           proved=$(grep -cE '^proved +tested +lean ' ledger.txt)
-          if (( proved != 3 )); then
-            echo "expected three rows proved by lean, found ${proved}" >&2
+          if (( proved != 4 )); then
+            echo "expected four rows proved by lean, found ${proved}" >&2
             exit 1
           fi
           uv run lanky check examples/line_taylor.py | tee ledger.txt
