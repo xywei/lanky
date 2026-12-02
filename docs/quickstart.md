@@ -1253,15 +1253,15 @@ decided (heuristic)                    tested               cas     sumpy_recurr
                                                                                                                  | away: x**2 + y**2 > 0
                                                                                                                  |- (1 - 2*x**2 / (x**2 + y**2)) / (x**2 + y**2) + (1 - 2*y**2 / (x**2 + y**2)) / (x**2 + y**2) == 0
 tested                                 tested               python  sumpy_recurrence.py:147   harmonic           the term computes what the annotations compute
-tested                                 tested               mpmath  sumpy_recurrence.py:1026  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-decided (heuristic)                    decided (heuristic)  cas     sumpy_recurrence.py:1026  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
+tested                                 tested               mpmath  sumpy_recurrence.py:1032  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
+decided (heuristic)                    decided (heuristic)  cas     sumpy_recurrence.py:1032  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
                                                                                                                    == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-assumed                                assumed              -       sumpy_recurrence.py:1026  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
+assumed                                assumed              -       sumpy_recurrence.py:1032  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
                                                                                                                    diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b,
                                                                                                                    with G = log(sqrt(x**2 + y**2)): harmonic differentiated a times in x and b times in y
-assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:1026  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
+assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:1032  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
                                                                                                                    by reconstructed(a + 2, b) == -reconstructed(a, b + 2)
-assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:1026  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
+assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:1032  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
                                                                                                                    by reconstructed(a + 2, b) == -reconstructed(a, b + 2) inside it
 
 7 facts: 3 assumed, 2 decided, 2 tested
@@ -1499,20 +1499,20 @@ proved               tested               lean    sumpy_recurrence.py:147   harm
                                                                                                |- (1 - 2*x**2 / (x**2 + y**2)) / (x**2 + y**2) + (1 - 2*y**2 / (x**2 + y**2)) / (x**2 + y**2) == 0
                                                                                                by its proof, sumpy_recurrence.py:154-156: 2 steps
 tested               tested               python  sumpy_recurrence.py:147   harmonic           the term computes what the annotations compute
-tested               tested               mpmath  sumpy_recurrence.py:1026  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-decided (heuristic)  decided (heuristic)  cas     sumpy_recurrence.py:1026  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
+tested               tested               mpmath  sumpy_recurrence.py:1032  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
+decided (heuristic)  decided (heuristic)  cas     sumpy_recurrence.py:1032  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
                                                                                                  == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-proved               proved               lean    sumpy_recurrence.py:1026  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
+proved               proved               lean    sumpy_recurrence.py:1032  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
                                                                                                  diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b,
                                                                                                  with G = log(sqrt(x**2 + y**2)): harmonic differentiated a times in x and b times in y
-proved               proved               lean    sumpy_recurrence.py:1026  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
+proved               proved               lean    sumpy_recurrence.py:1032  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
                                                                                                  by reconstructed(a + 2, b) == -reconstructed(a, b + 2)
-proved               proved               lean    sumpy_recurrence.py:1026  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
+proved               proved               lean    sumpy_recurrence.py:1032  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
                                                                                                  by reconstructed(a + 2, b) == -reconstructed(a, b + 2) inside it
 
 7 facts: 1 decided, 4 proved, 2 tested
 
-SEMANTICS compressed_taylor at sumpy_recurrence.py:1026: no draw could decide the statement: mixed derivatives require a derivative certificate
+SEMANTICS compressed_taylor at sumpy_recurrence.py:1032: no draw could decide the statement: mixed derivatives require a derivative certificate
   a logarithm or square root of an argument that is not a positive literal: Mathlib's Real.log and Real.sqrt are total (Real.log 0 is 0, Real.log (-x) is Real.log x, and the square root of a negative number is 0) while Python's math.log and math.sqrt raise, so the sampled reading cannot answer where Lean can
 ```
 

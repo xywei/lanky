@@ -384,6 +384,19 @@ class Reconstruction:
             guards[0] if len(guards) == 1 else LogicalAnd(guards),
         )
 
+    def _derivative_names(self) -> tuple[Var, Var, list[str]]:
+        taken = set(self.parameters)
+
+        def fresh(name: str) -> str:
+            while name in taken:
+                name += "_"
+            taken.add(name)
+            return name
+
+        field, point = Var(fresh("t")), Var(fresh("z"))
+        guards = [fresh(f"positive_{key}") for key in self.parameters]
+        return field, point, [*guards, fresh("nz")]
+
     def differentiated_pde(self) -> Forall:
         """The actual PDE from the wrangler, applied to every real mixed derivative."""
         assert self.derivative_proof is not None and self.pde is not None
@@ -391,12 +404,7 @@ class Reconstruction:
 
         names = {name: Var(name) for name in self.parameters}
 
-        def fresh(name: str) -> Var:
-            while name in names:
-                name += "_"
-            return Var(name)
-
-        t, z = fresh("t"), fresh("z")
+        t, z, _ = self._derivative_names()
         a, b = Var("a"), Var("b")
         x, y = sympy.symbols("x y", real=True)
         expr = self.kernel(x, y, sympy, **self.symbols())
@@ -534,10 +542,8 @@ class Reconstruction:
                 checked = self._fact(
                     "every-derivative", self.every_derivative_statement(), self.differentiated_pde()
                 )
-                checked.provenance.update(
-                    hypothesis_names=[*(f"positive_{key}" for key in self.parameters), "nz"],
-                    label=self.label,
-                )
+                _, _, guards = self._derivative_names()
+                checked.provenance.update(hypothesis_names=guards, label=self.label)
                 facts.append(checked)
                 rests_on = (checked.id,)
             if self.cite is not None:

@@ -347,17 +347,24 @@ def test_differentiated_pde_keeps_declared_parameters_and_its_own_coordinate_nam
     from lanky.terms import free_names, render
 
     claim = demo.compressed_taylor
-    monkeypatch.setattr(claim, "parameters", ("t", "z"))
-    monkeypatch.setattr(claim, "kernel", lambda x, y, functions, *, t, z: z*x + t*y)
+    monkeypatch.setattr(claim, "parameters", ("t", "z", "nz", "positive_t"))
+
+    def field(x, y, functions, **params):
+        return params["z"] * x + params["t"] * y
+
+    monkeypatch.setattr(claim, "kernel", field)
     monkeypatch.setattr(claim, "pde", {(2, 0): claim.symbols()["z"]**2, (0, 2): 1})
     term = claim.differentiated_pde()
     assert free_names(term) == set()
-    assert [var.name for var, _ in term.binders] == ["t", "z", "z_", "a", "b"]
+    assert [var.name for var, _ in term.binders] == ["t", "z", "nz", "positive_t", "z_", "a", "b"]
+    guards = claim.facts()[2].provenance["hypothesis_names"]
+    assert "positive_t_" in guards and "nz_" in guards
+    assert not set(guards).intersection(claim.parameters)
     printed = render(term)
-    assert "t > 0 and z > 0 and z_ != 0" in printed
+    assert "t > 0 and z > 0 and nz > 0 and positive_t > 0 and z_ != 0" in printed
     assert "z**2*mixed_partial(lambda t_:" in printed
     assert "imag(t_)" in printed and "real(t_)" in printed
-    assert "iteratedFDeriv" in statement_of(term, mathlib=True).goal
+    assert "iteratedFDeriv" in statement_of(term, mathlib=True, hypotheses=guards).goal
 
 
 def test_the_ledger_records_what_each_oracle_did(cas) -> None:
