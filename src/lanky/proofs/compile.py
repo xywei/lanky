@@ -548,6 +548,13 @@ def cited_text(theorem: Any, mathlib: bool) -> str:
     found = proved_text(getattr(theorem, "fact_id", None), getattr(theorem, "term", None))
     if found is not None:
         return found.text
+    from lanky.opaque_parameters import symbols_of
+
+    if symbols_of(theorem.term):
+        raise UnsupportedTerm(
+            f"{theorem.__name__} has no proved text for every interpretation of its opaque "
+            "functions; include the cited recurrence in uses= to instantiate its own symbols"
+        )
     return statement_of(theorem.term, theorem.__name__, mathlib=mathlib).proposition
 
 
@@ -992,8 +999,16 @@ class _Compiler:
             taken |= set(proof.claim.params)
         self.names = _Names(taken | {"Lanky"})
         self.given = _given_names(theorem, self.names)
+        from lanky.opaque_parameters import shared_sources
+
+        self.local_sources = {
+            key: (name, self.names.fresh(name), term)
+            for key, name, term in shared_sources(theorem.term, theorem.opaque_premises)
+        }
         self.cited: list[tuple[str, str, Any]] = []
         for cited in proof.cited:
+            if self._local_recurrence(cited) is not None:
+                continue
             lean = self.names.fresh(cited.__name__)
             try:
                 text = cited_text(cited, mathlib)
@@ -1013,6 +1028,14 @@ class _Compiler:
         self._outlining = True
         # the cases lanky was left to close
         self.routine = 0
+
+    def _local_recurrence(self, source: Any) -> str | None:
+        from lanky.terms import structurally_equal
+
+        local = self.local_sources.get(getattr(source, "fact_id", None))
+        if local is not None and structurally_equal(local[2], source.term):
+            return local[1]
+        return None
 
     def _premises(self, theorems: list[Any]) -> None:
         """Restate the theorems the cited theorems' own proofs cited, after them (:class:`Premise`).
@@ -1054,12 +1077,16 @@ class _Compiler:
             for index, _part in enumerate(parts):
                 roles.append(("given", name, self.given[name][index]))
         roles += [("guard", None, None)] * len(goal_guards)
+        roles.extend(("given", name, lean) for name, lean, _term in self.local_sources.values())
         return roles
 
     def main_statement(self) -> tuple[LeanStatement, list[_Param]]:
         """The theorem as the ladder prints it, its hypotheses under their Python names."""
         theorem = self.theorem
-        statement = statement_of(theorem.term, theorem.__name__, mathlib=self.mathlib)
+        statement = statement_of(
+            theorem.term, theorem.__name__, mathlib=self.mathlib,
+            opaque_premises=theorem.opaque_premises,
+        )
         # its own parameters' names are its own: the claim's tactic block never sees them
         names = self.names.copy() if self.proof.claim is not None else self.names
         named, params = _classified(statement, self._roles(()), names)
@@ -1086,7 +1113,9 @@ class _Compiler:
         elif guard_terms:
             guard = LogicalAnd(tuple(guard_terms))
         term = Forall(tuple(binders), body, guard)
-        statement = statement_of(term, theorem.__name__, mathlib=self.mathlib)
+        statement = statement_of(
+            term, theorem.__name__, mathlib=self.mathlib, opaque_premises=theorem.opaque_premises
+        )
         statement = replace(statement, name=f"{statement.name}.claim")
         named, params = _classified(statement, self._roles(goal_guards), self.names)
         named, params = _with_cited(named, params, self.cited)
@@ -1890,6 +1919,9 @@ class _Compiler:
         if isinstance(source, Given):
             shapes = [shape_of(part) for part in source.parts]
             leans = self.given[source.name]
+        elif (local := self._local_recurrence(source)) is not None:
+            shapes = [shape_of(source.term)]
+            leans = [local]
         else:
             shapes = [_cited_premises(source, self.mathlib, self.names)]
             leans = [next(lean for lean, _text, theorem in self.cited if theorem is source)]
@@ -2620,7 +2652,12 @@ def compile_proof(proof: Proof, mathlib: bool, as_cited: str | None = None) -> C
             measure for the claim's calls, no single point for a fact cited by
             its name, a case split or a point Lean cannot state.
     """
-    return _Compiler(proof, mathlib, as_cited).compile()
+    from lanky.opaque_parameters import proof_symbols
+
+    with proof_symbols(proof.theorem) as symbols:
+        compiler = _Compiler(proof, mathlib, as_cited)
+        compiler.names.used.update(var.name for var in symbols.values())
+        return compiler.compile()
 
 
 def _is_zero(term: Any) -> bool:

@@ -115,6 +115,9 @@ class Status(enum.Enum):
 
     ``TESTED``
         The statement survived execution as a property test. Evidence, not proof.
+    ``CHECKED``
+        Every execution reaching the stated point has passed a runtime check.
+        This is effective evidence only within the explicitly marked scope.
     ``DECIDED``
         A decision procedure (isl, an SMT solver, Lean's ``decide``) answered
         affirmatively, trusted at that oracle's trust class.
@@ -132,6 +135,7 @@ class Status(enum.Enum):
     """
 
     TESTED = "tested"
+    CHECKED = "runtime-checked"
     DECIDED = "decided"
     PROVED = "proved"
     CERTIFIED = "certified"
@@ -144,9 +148,10 @@ STATUS_STRENGTH: dict[Status, int] = {
     Status.REFUTED: -1,
     Status.ASSUMED: 0,
     Status.TESTED: 1,
-    Status.DECIDED: 2,
-    Status.PROVED: 3,
-    Status.CERTIFIED: 4,
+    Status.CHECKED: 2,
+    Status.DECIDED: 3,
+    Status.PROVED: 4,
+    Status.CERTIFIED: 5,
 }
 
 
@@ -185,6 +190,9 @@ class Fact:
     where: str = ""
     owner: str = ""
     rests_on: tuple[str, ...] = ()
+    # Source objects are transient during file import. Keep their actual terms alongside
+    # the IDs so the prover can state a recurrence over exactly the same opaque function.
+    opaque_premises: tuple[tuple[str, str, Any], ...] = field(default=(), compare=False, repr=False)
 
     def __post_init__(self) -> None:
         """Keep ``rests_on`` a tuple of ids, and refuse anything else in it."""
@@ -485,14 +493,27 @@ class Ledger:
         """
         if isinstance(fact, str):
             fact = self._facts[fact]
+        # A compiler can identify the checks that dominate this execution point.
+        # Another claim using the same prerequisite has to supply its own scope.
+        passed = frozenset(fact.provenance.get("passed_runtime_checks", ()))
+
+        def scoped_status(entry: Fact) -> Status:
+            if (
+                entry.status is Status.ASSUMED
+                and entry.id in passed
+                and entry.provenance.get("runtime_check") is True
+            ):
+                return Status.CHECKED
+            return entry.status
+
         reached = self._reached(fact.rests_on)
         circles = self._on_circles()
         circular = {current for current in reached if current in circles}
         under: list[str] = []
-        weakest, heuristic = fact.status, fact.is_heuristic
+        weakest, heuristic = scoped_status(fact), fact.is_heuristic
         for current in reached:
             held = self._facts.get(current)
-            status = Status.ASSUMED if held is None else held.status
+            status = Status.ASSUMED if held is None else scoped_status(held)
             if held is None or status in (Status.ASSUMED, Status.REFUTED) or current in circular:
                 under.append(current)
             settled_by_heuristic = held is not None and held.is_heuristic
