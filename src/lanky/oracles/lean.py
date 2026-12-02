@@ -1678,7 +1678,9 @@ def reduction_scripts(statement: LeanStatement) -> list[str]:
     return scripts
 
 
-def sum_scripts(statement: LeanStatement, until: float | None = None) -> list[str]:
+def sum_scripts(
+    statement: LeanStatement, until: float | None = None, *, products_only: bool = False
+) -> list[str]:
     """Exchange finite sums: distribute, put the sums in one order, and compare the summands.
 
     Mathlib mode only, for a goal that is an equation, under any universals,
@@ -1716,7 +1718,7 @@ def sum_scripts(statement: LeanStatement, until: float | None = None) -> list[st
     right = sums.spread(body.right, taken)
     if left is None or right is None or not left.binders:
         return []
-    found = sums.orders(left, right, until)
+    found = sums.orders(left, right, until, products_only=products_only)
     if not found:
         return []
     used = set(names) | {name for name, _ in statement.binders}
@@ -2649,6 +2651,9 @@ def tactic_ladder(
             ladder += conjunction_scripts(statement)
             ladder += family_induction_scripts(statement, finder, until)
             ladder += sum_scripts(statement, until)
+            from lanky.identity_sums import identity_sum_scripts
+
+            ladder += identity_sum_scripts(statement, until)
             ladder += fiber_scripts(statement)
         if not refuting and _takes_parts(statement):
             ladder += part_scripts(statement)

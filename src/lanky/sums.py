@@ -183,7 +183,9 @@ def _mentions(expr: Any, names: set[str]) -> bool:
     return False
 
 
-def orders(left: Spread, right: Spread, until: float | None = None) -> list[tuple[int, ...]]:
+def orders(
+    left: Spread, right: Spread, until: float | None = None, *, products_only: bool = False
+) -> list[tuple[int, ...]]:
     """The orders of the left side's sums under which its summand is the right side's.
 
     An order lists, for each sum of the right side from the outermost, which
@@ -202,6 +204,8 @@ def orders(left: Spread, right: Spread, until: float | None = None) -> list[tupl
     is the claim's budget, which the search counts against, and what has
     been proposed by then is returned.
     """
+    # An expanded identity coefficient only rearranges product factors.
+    right_factors = sorted(_factors(right.body)) if products_only else None
     size = len(left.binders)
     if size != len(right.binders) or size == 0 or size > MAX_SUMS:
         return []
@@ -217,7 +221,11 @@ def orders(left: Spread, right: Spread, until: float | None = None) -> list[tupl
             left.binders[order[place]][0].name: right.binders[place][0]
             for place in range(size)
         }
-        verdict = _same(substitute(left.body, renaming), right.body)
+        renamed = substitute(left.body, renaming)
+        verdict = (
+            sorted(_factors(renamed)) == right_factors
+            if products_only else _same(renamed, right.body)
+        )
         if verdict is True:
             return [order]
         if verdict is None and len(unverified) < _UNVERIFIED:
