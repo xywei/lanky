@@ -98,7 +98,8 @@ its argument at a value the claim writes, or ask for a power of more than
 :data:`POWER_BITS` bits, ``2 ** 2 ** n`` there, is given up as too slow
 (``slow``) (#101): the walks and the term's reading ask for the time as they
 go, and the user's code is stopped at a call or a turn of a loop
-(:func:`_watching`). No interval timer keeps that time, so the check sets
+(:func:`_watching`). A separate process enforces the deadline even for
+a native call. No interval timer keeps that time, so the check sets
 none that would clobber one set around it (:mod:`lanky.deadline`'s, which
 the oracles keep their deadlines with), and what such a deadline raises is
 no ``Exception`` and passes through the check to its owner. Each draw has
@@ -324,7 +325,7 @@ SLOW_DRAWS = 4
 #: How many bits a power or a left shift may have that an annotation, or its
 #: term, computes at a draw, an integer's or a fraction's: one past it, ``2 **
 #: 2 ** n`` at a written ``99``, gives the draw up as too slow, since Python
-#: computes it in one step that no deadline stops.
+#: computes it in one native step.
 POWER_BITS = 1 << 20
 
 #: The small values each sort's sample starts with.
@@ -575,7 +576,7 @@ def _bits(value: Any) -> int | None:
 def _computable(name: str, left: Any, right: Any) -> None:
     """Give the draw up where a power or a left shift would have more than :data:`POWER_BITS` bits.
 
-    Python computes such a number in one step, which no deadline stops
+    Python computes such a number in one native step, ahead of the next cooperative check
     (:func:`_on_time`): ``2 ** 2 ** n`` at a written ``99`` is never
     computed. A power of a float overflows instead, and one of an integer to
     a negative integer is a float.
@@ -1445,6 +1446,7 @@ class _Copier:
         self, copied: Callable[[dict[str, Any]], bool], kept: frozenset[int] = frozenset()
     ) -> None:
         self.copied = copied
+        self.aliases: dict[int, dict] = {}
         self.kept = set(kept)
         self.worlds: dict[int, _World] = {}
         self.memo: dict[int, Any] = {}
@@ -1464,6 +1466,7 @@ class _Copier:
         """The copy of the module whose globals are ``globals_``, if it is copied."""
         if not isinstance(globals_, dict):
             return None
+        globals_ = self.aliases.get(id(globals_), globals_)
         key = id(globals_)
         if key in self.worlds:
             return self.worlds[key]
@@ -1989,6 +1992,21 @@ class Snapshot:
     worlds: frozenset[int] = frozenset()
     kept: frozenset[int] = frozenset()
     held: tuple[Any, ...] = ()
+    local_functions: tuple[Any, ...] = ()
+    aliases: dict[int, dict] = field(default_factory=dict, repr=False)
+
+    def __reduce__(self) -> Any:
+        # A spawned worker has different object addresses. Save the actual world
+        # of every captured module and closure, retaining shared cells and tables.
+        modules = [value for value in self.held if isinstance(value, types.ModuleType)
+                   and id(value.__dict__) in self.worlds]
+        worlds = [module.__dict__ for module in modules]
+        where = {id(world): i for i, world in enumerate(worlds)}
+        functions = [(fn, where[id(fn.__globals__)]) for fn in self.local_functions]
+        kept = [value for value in self.held if id(value) in self.kept]
+        state = {name: value for name, value in vars(self).items()
+                 if name not in ("worlds", "kept", "local_functions", "aliases")}
+        return _restored_snapshot, (state, worlds, modules, functions, kept)
 
     def fresh(self) -> dict[str, Any]:
         """A copy for one draw: the module's globals, with what is reached copied again."""
@@ -2003,12 +2021,26 @@ class Snapshot:
         again, and the draw would read it as it is, so it is listed.
         """
         copier = _Copier(lambda globals_: id(globals_) in self.worlds, self.kept)
+        copier.aliases = self.aliases
         world = copier.world(self.namespace, "")
         if world is None:
             return dict(self.namespace), ()
         for code in self.codes:
             copier.reach(code, world, self.skip)
         return world.target, tuple(dict.fromkeys(copier.shared))
+
+
+def _restored_snapshot(
+    state: dict, worlds: list[dict], modules: list[Any], functions: list, kept: list
+) -> Snapshot:
+    # cloudpickle reconstructs a module and a function's globals by value.
+    # Route both aliases to their single original dictionary for every fresh draw.
+    aliases = {id(module.__dict__): world for module, world in zip(modules, worlds, strict=True)}
+    aliases.update({id(fn.__globals__): worlds[i] for fn, i in functions})
+    return Snapshot(
+        **state, worlds=frozenset(map(id, worlds)), kept=frozenset(map(id, kept)),
+        local_functions=tuple(fn for fn, _ in functions), aliases=aliases,
+    )
 
 
 def _annotation_codes(fn: Any) -> tuple[Any, ...]:
@@ -2057,12 +2089,17 @@ def capture(fn: Any, bound: Iterable[str] = ()) -> Snapshot:
             shared=(f"the module, which could not be copied ({type(exc).__name__}: {exc})",),
         )
     worlds = tuple(copier.worlds.values())
+    world_ids = frozenset(id(each.target) for each in worlds)
     return Snapshot(
         world.target,
         shared=tuple(dict.fromkeys(copier.shared)),
         codes=codes,
         skip=skip,
-        worlds=frozenset(id(each.target) for each in worlds),
+        worlds=world_ids,
+        local_functions=tuple(
+            fn for fn in copier.memo.values()
+            if isinstance(fn, types.FunctionType) and id(fn.__globals__) in world_ids
+        ),
         kept=frozenset(copier.kept),
         held=(*(each.module for each in worlds), *copier.left),
         watched=frozenset(copier.codes),
@@ -3082,11 +3119,10 @@ def _watching(
     block ends. Where every such id is taken, nothing is watched, and a
     helper that loops forever at a draw stops the check there.
 
-    What Python runs in one step, a builtin's or a library's loop in C, or
-    ``2 ** 2 ** n`` in a helper, is not stopped, nor is a library's code, nor
-    a function no module of the user's holds when the draws start; the
-    annotation's own powers and its term's are kept small
-    (:func:`_computable`).
+    The supervisor terminates the worker when a native step or a library call
+    overruns the draw. The bytecode checks here can release a cooperative
+    draw within the same worker; the power budget rejects oversized operations
+    before computing them (:func:`_computable`).
     """
     monitoring = sys.monitoring
     tool = None
@@ -3189,6 +3225,10 @@ def _compare(
             term = replace(term, sums=_points_of(reading.unsummed))
             yield annotation, "differed", python, term
             continue
+        if isinstance(python.error, MemoryError) or isinstance(term.error, MemoryError):
+            exhausted = _Outcome(error=_TooSlow("the draw exceeded its memory budget"))
+            yield annotation, "slow", exhausted, term
+            return
         yield annotation, _judge(python, term), python, term
 
 
@@ -3451,8 +3491,8 @@ def faithful_fact(theorem: Any) -> Fact:
             owner=theorem.qualname,
         )
 
-    def declined(why: str) -> Fact:
-        return fact(Status.ASSUMED, declined=f"{DECIDED_BY}: {why}")
+    def declined(why: str, **counts: int) -> Fact:
+        return fact(Status.ASSUMED, declined=f"{DECIDED_BY}: {why}", **counts)
 
     tally = _Tally()
     try:
@@ -3477,14 +3517,24 @@ def faithful_fact(theorem: Any) -> Fact:
         watched = [*snapshot.watched]
         for condition in conditions:
             watched.extend(condition.snapshot.watched)
-        with _watching((*codes, *watched), snapshot.roots, snapshot.namespace):
-            refuted = _run(fact, tally, snapshot, parameters, annotations, theorem, extent)
-        if refuted is not None:
-            return refuted
+        from lanky._faithful_worker import isolated
+
+        def compare(begin: Callable[[str], None], skipped: dict[str, str]) -> Any:
+            with _watching((*codes, *watched), snapshot.roots, snapshot.namespace):
+                result = _run(
+                    fact, tally, snapshot, parameters, annotations, theorem, extent,
+                    begin=begin, skipped=skipped,
+                )
+            return vars(tally), result.provenance if result is not None else None
+
+        counts, witness = isolated(compare, DRAW_SECONDS)
+        tally = _Tally(**counts)
+        if witness is not None:
+            return fact(Status.REFUTED, **witness)
     except Exception as exc:  # noqa: BLE001 - a fact, never a crash of the check
         return declined(f"the annotations could not be run again: {type(exc).__name__}: {exc}")
     if tally.stopped is not None:
-        return declined(_too_slow(tally))
+        return declined(_too_slow(tally), **tally.counts)
     if not tally.draws:
         why = f" ({tally.skipped[0]})" if tally.skipped else ""
         return declined(
@@ -3506,7 +3556,7 @@ def faithful_fact(theorem: Any) -> Fact:
     for condition in conditions:
         shared.extend(condition.snapshot.shared)
     if shared or tally.shared:
-        return declined(_not_copied((*shared, *tally.shared)))
+        return declined(_not_copied((*shared, *tally.shared)), **tally.counts)
     return fact(
         Status.TESTED,
         draws=tally.draws,
@@ -3524,6 +3574,9 @@ def _run(
     annotations: Sequence[_Annotation],
     theorem: Any,
     extent: _Extent,
+    *,
+    begin: Callable[[str], None] | None = None,
+    skipped: dict[str, str] | None = None,
 ) -> Fact | None:
     """Compare the readings at every draw, counting in ``tally``; the refutation, if one disagrees.
 
@@ -3550,6 +3603,11 @@ def _run(
         if tally.counts.get("slow", 0) > SLOW_DRAWS:
             tally.stopped = draw.label
             return None
+        if skipped and draw.label in skipped:
+            tally.give_up("slow", f"{draw.label}: {skipped[draw.label]}")
+            continue
+        if begin is not None:
+            begin(draw.label)
         tally.draws += 1
         # both readings of the draw, and its second reading, share its time
         deadline = time.monotonic() + DRAW_SECONDS
