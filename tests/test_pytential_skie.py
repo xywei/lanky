@@ -250,7 +250,14 @@ def test_lanky_check_exits_0_and_shows_every_citation(capsys) -> None:
     cited = [line for line in out.splitlines() if line.startswith("CITED ")]
     assert [line.split()[1] for line in cited] == AXIOMS
     assert all("Colton and R. Kress" in line for line in cited)
-    assert sum("Linear Integral Equations" in line for line in cited) == 7
+    locators = [
+        ("(6.24)", "(3.1)"), ("(6.28)", "(3.3)"), ("(6.33)", "(3.2)"),
+        ("(7.43)", "(3.4)"), ("Thm. 2.30", "3.6"), ("(6.35)", "3.4"),
+        ("(6.36)", "3.4"), ("(7.48)", "(3.13)"),
+    ]
+    for line, (laplace, helmholtz) in zip(cited, locators, strict=True):
+        assert "Linear Integral Equations" in line and laplace in line
+        assert helmholtz in line.split("For Helmholtz,")[1]
     for _jumps, under in EXPECTED.values():
         assert f"decided under {', '.join(under)} " in out
 

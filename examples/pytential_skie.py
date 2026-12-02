@@ -28,8 +28,8 @@ taken to the boundary from one side, and the equation it gives there is of
 the second kind when its operator is ``c*I`` plus a compact operator with
 ``c`` not zero: Fredholm theory then applies, and a discretization of it is
 well conditioned. The normal points to the exterior, ``INTERIOR`` is -1 and
-``EXTERIOR`` is +1, and the operators are normalized as in Kress: the
-double-layer potential jumps by half the density, ``trace(D, s) = D + s/2 * I``
+``EXTERIOR`` is +1. The books double the boundary operators of the layer potentials used
+here. The double-layer potential jumps by half the density, ``trace(D, s) = D + s/2 * I``
 from the side ``s``. pytential's ``DirichletOperator`` has the same
 convention, and where pytential imports its operators are checked against the
 same rules.
@@ -76,13 +76,19 @@ from layer_potentials import (
 
 from lanky import Var, claim
 
-KRESS = "R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6"
+KRESS = "R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014"
 COLTON_KRESS = (
     "D. Colton and R. Kress, Inverse Acoustic and Electromagnetic Scattering Theory, "
-    "4th ed., Springer, 2019, ch. 3"
+    "4th ed., Springer, 2019"
 )
-#: The Laplace case is Kress's, and the Helmholtz case is Colton and Kress's.
-BOTH = f"{KRESS} (Laplace); {COLTON_KRESS} (Helmholtz)"
+def sources(laplace: str, helmholtz: str) -> str:
+    """The theorem for each kernel. Section 3.5 transfers the acoustic results to 2-D."""
+    return f"For Laplace, {KRESS}, {laplace}. For Helmholtz, {COLTON_KRESS}, {helmholtz}."
+
+
+COMPACT = "Thm. 2.30 (C), Problem 4.5 and text after (6.52) (L²)"
+ACOUSTIC_COMPACT = "Thm. 3.4 (C), §3.5 (3.97)–(3.98), (3.107) and Kress Problem 4.5 (L²)"
+
 
 #: The coupling parameter of the combined field representation.
 eta = Var("eta")
@@ -91,48 +97,54 @@ eta = Var("eta")
 # {{{ what the argument rests on
 
 
-@claim(cite=BOTH)
+@claim(cite=sources("Thm. 6.15, (6.24)", "Thm. 3.1, (3.1), §3.5 after (3.107)"))
 def jump_S(gamma: C2Boundary, s: Side) -> trace(S, s) == S:
-    """The single-layer potential is continuous across the boundary."""
+    """The two traces agree on a closed C² boundary for a continuous density."""
 
 
-@claim(cite=BOTH)
+@claim(cite=sources("Thm. 6.18, (6.28)", "Thm. 3.1, (3.3), §3.5 after (3.107)"))
 def jump_D(gamma: C2Boundary, s: Side) -> trace(D, s) == D + s / 2 * I:
-    """The double-layer potential jumps by the density: ``u± = D σ ± σ/2``."""
+    """For a continuous density σ on a closed C² boundary, the traces are Dσ ± σ/2."""
 
 
-@claim(cite=BOTH)
+@claim(cite=sources("Thm. 6.19, (6.33)", "Thm. 3.1, (3.2), §3.5 after (3.107)"))
 def jump_Sp(gamma: C2Boundary, s: Side) -> normal_derivative(S, s) == Sp - s / 2 * I:
-    """The normal derivative of the single-layer potential jumps: ``∂u±/∂ν = S' σ ∓ σ/2``."""
+    """For continuous σ on a closed C² boundary the outward normal traces are S'σ ∓ σ/2."""
 
 
-@claim(cite=BOTH)
+@claim(cite=sources("Thms. 6.20, 7.32, (7.43)", "Thms. 3.1, 3.3, (3.4), §3.5 after (3.107)"))
 def jump_Dp(gamma: C2Boundary, s: Side) -> normal_derivative(D, s) == Dp:
-    """The normal derivative of the double-layer potential is continuous, for a C^{1,α} density."""
+    """For a C¹,α density, 0 < α < 1, both normal traces exist and agree on a C² boundary.
+
+    The jump-of-the-difference formula already holds for continuous densities. Existence
+    of the two individual normal derivatives uses the stronger density regularity.
+    """
 
 
-@claim(cite=BOTH)
+@claim(cite=sources(f"(6.24), {COMPACT}", "Thms. 3.4, 3.6, §3.5 after (3.107)"))
 def compact_S(gamma: C2Boundary) -> compact(S):
-    """``S`` has a weakly singular kernel, and is compact on ``C(Γ)`` and ``L²(Γ)``."""
+    """The weakly singular single-layer operator is compact on both C(Γ) and L²(Γ)."""
 
 
-@claim(cite=BOTH)
+@claim(cite=sources(f"(6.29), (6.35), {COMPACT}", ACOUSTIC_COMPACT))
 def compact_D(gamma: C2Boundary) -> compact(D):
-    """``D`` has a weakly singular kernel on a boundary of class C², and is compact."""
+    """The C² boundary gives a weakly singular kernel and compactness on C(Γ) and L²(Γ)."""
 
 
-@claim(cite=BOTH)
+@claim(cite=sources(f"(6.29), (6.36), {COMPACT}", ACOUSTIC_COMPACT))
 def compact_Sp(gamma: C2Boundary) -> compact(Sp):
-    """``S'`` is the adjoint of ``D``, and is compact."""
+    """Swapping the two kernel variables preserves the weak-singularity bound on C(Γ) and L²(Γ)."""
 
 
-@claim(cite=COLTON_KRESS)
+@claim(cite=sources("§7.6, (7.48)", "§3.1, (3.11), (3.13), §3.5 after (3.107)"))
 def hypersingular_Dp(gamma: C2Boundary) -> ~scalar_plus_compact(Dp):
-    """``D'`` is hypersingular: of order one, and bounded on neither ``C(Γ)`` nor ``L²(Γ)``.
+    """D' has no bounded extension on C(Γ) or on L²(Γ) for the closed boundary here.
 
-    A multiple of the identity plus a compact operator is bounded, so ``D'`` is
-    not one, and that is why an equation with ``D'`` in it needs a
-    regularization before it is of the second kind.
+    In the books' doubled normalization, T S = (K')² − I. On either space S and K'
+    are compact. A bounded extension of T would make T S compact. The identity would
+    then be compact on an infinite-dimensional space. The same conclusion holds for
+    the demonstration's D' = T/2. The identity extends from smooth densities by density
+    under the putative bounded extension.
     """
 
 
