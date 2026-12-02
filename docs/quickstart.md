@@ -2136,6 +2136,9 @@ proved  tested     lean    table.py:7  compressed_taylor  D : Fn[Nat, Nat, Int],
 tested  tested     python  table.py:7  compressed_taylor  the term computes what the annotations compute
 
 2 facts: 1 proved, 1 tested
+
+WARNING compressed_taylor at table.py:7: hypotheses never satisfied in 4000 draws
+  no oracle could show them inconsistent, so the claim may be vacuous
 ```
 
 Without Lean the row reads `assumed`, since the property tester draws no
