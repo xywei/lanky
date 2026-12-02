@@ -882,8 +882,9 @@ The open issues you are most likely to meet:
   have no value, the draw is read again with Lean's values for Python's
   errors, `x // 0` as `0` and so on, but only for the operators the annotation
   itself writes: a helper's own `1 // 0`, or an overflow anywhere, still ends
-  the comparison there. Write such an operation in the annotation rather than
-  in a helper.
+  the comparison there. The faithful reading is `assumed` when no draw
+  reaches a value on both sides. An empty quantified domain alone cannot
+  settle a reading that stops at every actual point.
 - **On Windows, which CI does not run, a check of several source roots can
   leave processes behind.** `lanky check` runs one child process per source
   root. On Windows a child is not stopped when the command is killed, an
