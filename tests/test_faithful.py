@@ -2059,14 +2059,6 @@ def test_a_draw_is_given_up_in_the_users_code_the_snapshot_does_not_copy(
     import time
 
     monkeypatch.setattr(faithful, "DRAW_SECONDS", 0.5)
-    given_up: list[str] = []
-    give_up = faithful._Tally.give_up
-
-    def counted(self, verdict: str, why: str) -> None:
-        given_up.append(verdict)
-        give_up(self, verdict, why)
-
-    monkeypatch.setattr(faithful._Tally, "give_up", counted)
     (tmp_path / "faithful_spinning_101.py").write_text(SPINNING, encoding="utf-8")
     started = time.monotonic()
     try:
@@ -2074,11 +2066,11 @@ def test_a_draw_is_given_up_in_the_users_code_the_snapshot_does_not_copy(
     finally:
         sys.modules.pop("faithful_spinning_101", None)
     assert time.monotonic() - started < 60
-    assert given_up.count("slow") >= 2, given_up
     for owner, shared in (("in_a_method", "SPINNER"), ("in_an_import", "faithful_spinning_101")):
         reading = pairs[owner][1]
         assert reading.status is Status.ASSUMED, (owner, reading.provenance)
         assert shared in reading.provenance["declined"], owner
+        assert reading.provenance["slow"] >= 1, owner
     assert all(sys.monitoring.get_tool(tool) is None for tool in faithful._TOOL_IDS)
 
 
@@ -2152,14 +2144,6 @@ def test_a_claim_with_too_many_draws_too_slow_is_declined(monkeypatch, tmp_path)
     at the others, as before.
     """
     monkeypatch.setattr(faithful, "DRAW_SECONDS", 0.2)
-    given_up: list[str] = []
-    give_up = faithful._Tally.give_up
-
-    def counted(self, verdict: str, why: str) -> None:
-        given_up.append(verdict)
-        give_up(self, verdict, why)
-
-    monkeypatch.setattr(faithful._Tally, "give_up", counted)
     pairs = _pairs(check_path(_write(tmp_path, SLOW_SMALL)))
     reading = pairs["slow_small"][1]
     assert reading.status is Status.ASSUMED, reading.provenance
@@ -2170,7 +2154,7 @@ def test_a_claim_with_too_many_draws_too_slow_is_declined(monkeypatch, tmp_path)
     reading = pairs["slow_late"][1]
     assert reading.status is Status.TESTED, reading.provenance
     assert 1 <= reading.provenance["slow"] <= faithful.SLOW_DRAWS, reading.provenance
-    assert given_up.count("slow") == faithful.SLOW_DRAWS + 1 + reading.provenance["slow"]
+    assert pairs["slow_small"][1].provenance["slow"] == faithful.SLOW_DRAWS + 1
 
 
 #: A claim whose helper loops forever at a value it writes (#101).
@@ -2462,3 +2446,50 @@ def test_an_agreement_on_a_draw_given_up_later_is_not_counted(monkeypatch) -> No
     assert tally.agreed == {}
     assert tally.counts == {"slow": 3}
 
+
+
+def test_native_call_is_stopped_and_the_next_written_value_can_refute(monkeypatch, tmp_path):
+    """sleep is one native call and cannot be interrupted by a Python bytecode hook."""
+    import time
+
+    from lanky.check import import_path
+
+    monkeypatch.setattr(faithful, "DRAW_SECONDS", 0.08)
+    path = _write(tmp_path, '''
+import time
+
+def native(n):
+    if isinstance(n, int) and n == 999:
+        time.sleep(8)
+    return 1 if isinstance(n, int) and n == 1000 else n * 0
+
+@claim
+def beyond_native(n: Nat, h: n <= 1000) -> native(n) == 0: ...
+''')
+    theorem = import_path(path).beyond_native
+    started = time.monotonic()
+    fact = faithful.faithful_fact(theorem)
+    assert time.monotonic() - started < 6
+    assert fact.status is Status.REFUTED, fact.provenance
+    assert fact.provenance["counterexample"] == {"n": 1000}
+
+
+def test_spawned_worker_preserves_frozen_helper_aliases(monkeypatch, tmp_path):
+    pytest.importorskip("cloudpickle")
+    from lanky import _faithful_worker
+    from lanky.check import import_path
+
+    monkeypatch.setattr(_faithful_worker, "_forked", _faithful_worker._spawned)
+    path = _write(tmp_path, '''
+TABLE = {0: 1}
+def from_table(n):
+    return TABLE.get(n, 0) if isinstance(n, int) else n * 0
+
+@claim
+def captured(n: Nat) -> from_table(n) == 0: ...
+
+TABLE.clear()
+''')
+    fact = faithful.faithful_fact(import_path(path).captured)
+    assert fact.status is Status.REFUTED, fact.provenance
+    assert fact.provenance["counterexample"] == {"n": 0}

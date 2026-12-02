@@ -867,13 +867,14 @@ The open issues you are most likely to meet:
   size parameter, `n: Nat, a: Fn[Fin[n + 1], Nat]`, and it is drawn. A
   written proof's native run does fill such a family in, over the first
   naturals, from the hypotheses that define it, so its steps are tested.
-- **A long step in C, or in a library, holds the check up**
-  ([#108](https://github.com/xywei/lanky/issues/108)). Each draw has five
-  seconds, and a function of yours is stopped at its next call or turn of a
-  loop once they are spent. One step Python takes in C, `sum(range(10 ** n))`
-  or `2 ** 2 ** n` inside a helper, and a library's own code are not: they run
-  to their end. Keep such work out of the helpers a claim calls, or cheap at
-  the values drawn, which include each integer the claim writes.
+- **Each faithful draw has a time budget.** The checker makes the readings in
+  a separate process. If a native operation or library call exceeds the
+  five-second budget, it terminates that worker, records the draw as slow and
+  checks the later written values in a fresh worker. Too many slow draws
+  leave the reading assumed. Linux also limits the worker's additional
+  virtual memory to 256 MiB. On Windows the worker restores the captured
+  annotation namespace in a fresh interpreter. A snapshot that cannot be
+  transferred leaves the reading assumed.
 - **An installed package's state is read as it is at the check**
   ([#104](https://github.com/xywei/lanky/issues/104)). The copy holds your
   modules, the claim's and those under its source root. A helper from an
