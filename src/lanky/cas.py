@@ -60,6 +60,7 @@ import numbers
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
+from numbers import Number
 from typing import Any
 
 import pymbolic.primitives as prim
@@ -78,6 +79,7 @@ from lanky.terms import (
     Quotient,
     Sum,
     Var,
+    evaluate,
     render,
 )
 
@@ -420,7 +422,9 @@ def from_sympy(expr: Any, variables: Mapping[str, Any] | None = None) -> Any:
     ``Abs`` become lanky's, so the term reads as sympy prints it and the
     property tester and the Lean printer take it as they take one written by
     hand. An equation or an order between two expressions becomes the
-    comparison.
+    comparison. When every free symbol is given a numeric value, the result
+    is evaluated at those values, so the same helper can be used in a
+    symbolic annotation and when that annotation is run at a concrete draw.
 
     Raises:
         Untranslatable: For a float, whose value sympy holds to a precision of
@@ -428,7 +432,14 @@ def from_sympy(expr: Any, variables: Mapping[str, Any] | None = None) -> Any:
             infinity, and any function but ``exp``, ``log`` and ``Abs``.
     """
     sympy = sympy_module()
-    return _from_sympy(sympy, sympy.sympify(expr), variables or {})
+    expression = sympy.sympify(expr)
+    substitutions = variables or {}
+    term = _from_sympy(sympy, expression, substitutions)
+    if expression.free_symbols and all(
+        isinstance(substitutions.get(symbol.name), Number) for symbol in expression.free_symbols
+    ):
+        return evaluate(term, {})
+    return term
 
 
 def _product(factors: list[Any]) -> Any:

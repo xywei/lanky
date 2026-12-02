@@ -280,6 +280,35 @@ def test_what_has_no_lanky_counterpart_is_refused(cas, expression) -> None:
         from_sympy(sympy.sympify(expression, locals={"x": sympy.Symbol("x")}))
 
 
+def test_a_fully_substituted_sympy_expression_has_its_numeric_value(cas) -> None:
+    sx, sy = cas.symbols("x y", real=True)
+    expression = sx**2 / (3 * sy)
+    assert from_sympy(expression, {"x": Fraction(1, 2), "y": 2}) == Fraction(1, 24)
+    assert from_sympy(cas.Eq(sx, sy), {"x": 1, "y": 2}) is False
+    assert isinstance(from_sympy(expression, {"x": 2}), Quotient)
+
+
+def test_a_plain_claim_can_compare_cas_coefficients_through_a_literal_order(
+    cas, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
+    path = tmp_path / "coefficients.py"
+    path.write_text(
+        "from __future__ import annotations\nfrom sympy import Symbol\n"
+        "from lanky import claim\nfrom lanky.cas import from_sympy\n"
+        "from lanky.prelude import Real\n"
+        "sx = Symbol('x')\ncoefficients = (sx, sx**2 / 2)\n"
+        "def coefficient(i, x): return from_sympy(coefficients[i], {'x': x})\n"
+        "@claim\ndef series(x: Real) -> all(coefficient(i, x) == (x if i == 0 else x**2 / 2) "
+        "for i in range(2)): pass\n",
+        encoding="utf-8",
+    )
+    ledger = check_path(path)
+    (reading,) = [fact for fact in ledger if fact.is_reading]
+    assert reading.status is Status.TESTED, reading.provenance
+    assert not any(fact.status is Status.REFUTED for fact in ledger)
+
+
 def test_a_round_trip_keeps_the_expression(cas) -> None:
     """sympy to lanky and back is the same sympy expression, up to sympy's own normal form."""
     sympy = cas
