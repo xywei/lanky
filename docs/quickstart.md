@@ -1785,35 +1785,41 @@ and with Mathlib:
 
 ```console
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py
-STATUS                                    EFFECTIVE            BY      WHERE               OWNER               STATEMENT
-----------------------------------------  -------------------  ------  ------------------  ------------------  ------------------------------------------------------------------------------
-proved                                    tested               lean    line_taylor.py:116  line_ode            alpha : Complex, beta : Complex, tau : Real
-                                                                                                               | off: alpha + tau*beta != 0
-                                                                                                               |- (alpha + tau*beta)*(beta / (alpha + beta*tau)) == beta
-tested                                    tested               python  line_taylor.py:116  line_ode            the term computes what the annotations compute
-proved                                    tested               lean    line_taylor.py:132  line_taylor         alpha : Complex, beta : Complex, a : Fn[Nat, Complex]
-                                                                                                               | nonzero: alpha != 0
-                                                                                                               | first_term: alpha*a[1] == beta
-                                                                                                               | ode: forall n in Nat where n >= 1. (n + 1)*alpha*a[n + 1] + n*beta*a[n] == 0
-                                                                                                               |- forall n in Nat where n >= 1. a[n] == -(-beta / alpha)**n / n
-                                                                                                               by its proof, line_taylor.py:146-151: induction on n, 2 cases, 3 steps
-tested                                    tested               python  line_taylor.py:132  line_taylor         the term computes what the annotations compute
-decided (heuristic)                       decided (heuristic)  cas     line_taylor.py:300  qbx_expansion       a0, a1, b0, b1 : Real | a0**2 + a1**2 > 0 |- with alpha = a0 + a1*1j
-                                                                                                                 and beta = b0 + b1*1j, sumpy's coefficient(0) == log(abs(alpha))
-                                                                                                                 and coefficient(k) / k! == re(-(-beta / alpha)**k / k) for 1 <= k <= 6
-proved under faithful:line_kernel_series  assumed              lean    line_taylor.py:312  line_kernel_series  alpha : Complex, beta : Complex, tau : Real
-                                                                                                               | nonzero: alpha != 0
-                                                                                                               | disk: abs(-beta / alpha*tau) < 1
-                                                                                                               |- has_sum(sum(real(-(-beta / alpha*tau)**(n + 1) / (n + 1)) for n in Nat),
-                                                                                                                     log(abs(alpha + tau*beta)) - log(abs(alpha)))
-assumed                                   assumed              -       line_taylor.py:312  line_kernel_series  the term computes what the annotations compute
+STATUS                                    EFFECTIVE            BY      WHERE               OWNER                        STATEMENT
+----------------------------------------  -------------------  ------  ------------------  ---------------------------  --------------------------------------------------------------------------------------------------
+proved                                    tested               lean    line_taylor.py:116  line_ode                     alpha : Complex, beta : Complex, tau : Real
+                                                                                                                        | off: alpha + tau*beta != 0
+                                                                                                                        |- (alpha + tau*beta)*(beta / (alpha + beta*tau)) == beta
+tested                                    tested               python  line_taylor.py:116  line_ode                     the term computes what the annotations compute
+proved                                    tested               lean    line_taylor.py:132  line_taylor                  alpha : Complex, beta : Complex, a : Fn[Nat, Complex]
+                                                                                                                        | nonzero: alpha != 0
+                                                                                                                        | first_term: alpha*a[1] == beta
+                                                                                                                        | ode: forall n in Nat where n >= 1. (n + 1)*alpha*a[n + 1] + n*beta*a[n] == 0
+                                                                                                                        |- forall n in Nat where n >= 1. a[n] == -(-beta / alpha)**n / n
+                                                                                                                        by its proof, line_taylor.py:146-151: induction on n, 2 cases, 3 steps
+tested                                    tested               python  line_taylor.py:132  line_taylor                  the term computes what the annotations compute
+decided (heuristic)                       decided (heuristic)  cas     line_taylor.py:300  qbx_expansion                a0, a1, b0, b1 : Real | a0**2 + a1**2 > 0 |- with alpha = a0 + a1*1j
+                                                                                                                          and beta = b0 + b1*1j, sumpy's coefficient(0) == log(abs(alpha))
+                                                                                                                          and coefficient(k) / k! == re(-(-beta / alpha)**k / k) for 1 <= k <= 6
+proved under faithful:line_kernel_series  assumed              lean    line_taylor.py:317  line_kernel_series           alpha : Complex, beta : Complex, tau : Real
+                                                                                                                        | nonzero: alpha != 0
+                                                                                                                        | disk: abs(-beta / alpha*tau) < 1
+                                                                                                                        |- has_sum(sum(real(-(-beta / alpha)**(n + 1) / (n + 1)*tau**(n + 1)) for n in Nat),
+                                                                                                                              log(abs(alpha + tau*beta)) - log(abs(alpha)))
+assumed                                   assumed              -       line_taylor.py:317  line_kernel_series           the term computes what the annotations compute
+proved                                    tested               lean    line_taylor.py:361  line_coefficient_recurrence  alpha : Complex, beta : Complex
+                                                                                                                        | nonzero: alpha != 0
+                                                                                                                        |- alpha*(-(-beta / alpha)**1 / 1) == beta
+                                                                                                                            and (forall n in Nat where n >= 1.
+                                                                                                                              (n + 1)*alpha*(-(-beta / alpha)**(n + 1) / (n + 1)) + n*beta*(-(-beta / alpha)**n / n) == 0)
+tested                                    tested               python  line_taylor.py:361  line_coefficient_recurrence  the term computes what the annotations compute
 
-7 facts: 1 assumed, 1 decided, 3 proved, 2 tested
+9 facts: 1 assumed, 1 decided, 4 proved, 3 tested
 
-DECLINED line_kernel_series at line_taylor.py:312: the term computes what the annotations compute
-  python: the goal had no draw comparing a value at a point, even read as Lean reads it (as Python it raises Undecided: a finite sample cannot determine convergence of a series, and its term raises Undecided: a finite sample cannot determine convergence of a series)
+DECLINED line_kernel_series at line_taylor.py:317: the term computes what the annotations compute
+  python: the goal had no draw comparing a value at a point, even read as Lean reads it (as Python it raises ZeroDivisionError: complex division by zero, and its term raises Undecided: a finite sample cannot determine convergence of a series)
 
-SEMANTICS line_kernel_series at line_taylor.py:312: no draw could decide the statement: a finite sample cannot determine convergence of a series
+SEMANTICS line_kernel_series at line_taylor.py:317: no draw could decide the statement: a finite sample cannot determine convergence of a series
   true division by a divisor that is not a nonzero literal: division in a Mathlib field is total (x / 0 is 0) while Python raises ZeroDivisionError, so the sampled reading cannot answer where Lean can
   a logarithm or square root of an argument that is not a positive literal: Mathlib's Real.log and Real.sqrt are total (Real.log 0 is 0, Real.log (-x) is Real.log x, and the square root of a negative number is 0) while Python's math.log and math.sqrt raise, so the sampled reading cannot answer where Lean can
 ```
