@@ -1233,6 +1233,29 @@ def kill_servers() -> None:
     killed and that goes on starts it again before its next command, as it
     does after a timeout.
     """
+    if os.name == "nt":
+        # The driver can launch the REPL through a wrapper such as lake.
+        # Terminating just the wrapper leaves its child computing.
+        servers = [getattr(session.server, "_proc", None) for session in list(_OPENED)]
+        running = [server for server in servers if server is not None and server.poll() is None]
+        if running:
+            pids = [value for server in running for value in ("/PID", str(server.pid))]
+            try:
+                subprocess.run(
+                    [os.path.join(os.environ["SystemRoot"], "System32", "taskkill.exe"),
+                     "/T", "/F", *pids],
+                    timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            for server in running:
+                if server.poll() is None:
+                    try:
+                        server.kill()
+                    except OSError:
+                        pass
+        return
     for session in list(_OPENED):
         # lean-interact keeps the process it started, ``lake env repl``, there
         process = getattr(session.server, "_proc", None)
