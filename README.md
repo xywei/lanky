@@ -638,8 +638,10 @@ raises its floor to match.
   universal hypothesis at, a piecewise witness for an existential goal, case
   splits. The hints carry no trust: Lean proves each part, `omega` first and
   then with the hints, and a wrong hint leaves a goal it cannot close. The
-  parts are checked at once (`LANKY_LEAN_JOBS`, up to four sessions) within
-  the fact's budget; a fact whose parts are all proved reads `proved lean`,
+  parts are checked at once (`LANKY_LEAN_JOBS`, up to four workers by default).
+  Core and Mathlib parts run in separate batches under one proof budget.
+  Mathlib workers import the same compiled project once each and are reused.
+  Fully cached parts start no worker. A fact whose parts are all proved reads `proved lean`,
   a `LEAN` line under the table says how many of the solver's facts Lean
   proved, and how, and how many the plugin did not state for Lean, and one
   that is not proved keeps the status its solver gave it,
