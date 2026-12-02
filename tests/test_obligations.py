@@ -1025,6 +1025,33 @@ def test_a_side_condition_every_attempt_of_which_failed_declines_from_the_cache(
     assert "branch cut" in fact.provenance["lean_declined"]
 
 
+def test_a_cached_side_proof_is_selected_by_fact_and_index(no_session, fake_mathlib) -> None:
+    from lanky import sqrt
+    from lanky.oracles.lean import SIDE_CONDITION_TACTICS, claim_statement, tactic_ladder
+
+    oracle, started = no_session
+    v = Var("v")
+    both = sqrt(v + 1j) + sqrt(v + 2j)
+    fact = _claim_fact(Forall(((v, Real),), both == both))
+    statement = claim_statement(fact, True)
+    first, second = statement.side_conditions
+    pin = "right; norm_num"
+    oracle.side_tactics[fact.id] = {1: pin}
+    for source in (
+        first.source(f"intros\n{SIDE_CONDITION_TACTICS[0]}"),
+        second.source(pin),
+        statement.source(tactic_ladder(statement)[0]),
+    ):
+        oracle.proofs.put(fake_mathlib, source, True, "")
+    result = oracle.establish(fact)
+    assert started == []
+    assert result.status is Status.PROVED
+    assert second.source(pin) in result.provenance["lean_source"]
+    oracle.side_tactics[fact.id][1] = "exact False.elim (by contradiction)"
+    assert oracle.establish(fact).status is Status.ASSUMED
+    assert started
+
+
 def _slow_start(monkeypatch: pytest.MonkeyPatch, seconds: float = 0.5) -> None:
     """Sessions that take ``seconds`` to start, as importing Mathlib does, then close every part.
 
