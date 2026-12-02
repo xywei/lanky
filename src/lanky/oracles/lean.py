@@ -3170,6 +3170,7 @@ def claim_statement(fact: Fact, mathlib: bool | None) -> LeanStatement:
         fact.owner or fact.id,
         mathlib=mathlib,
         hypotheses=hypothesis_names(fact),
+        opaque_premises=tuple(p for p in fact.opaque_premises if p[0] in fact.rests_on),
         citable=True,
     )
 

@@ -209,6 +209,7 @@ from lanky.terms import (
     Exists,
     Forall,
     LankyEvaluationMapper,
+    OpaqueFunction,
     Polarity,
     Undecided,
     Var,
@@ -1589,6 +1590,9 @@ class _Copier:
         ``path`` names it in a reason, ``bare`` says whether a module is
         passed around as a value rather than read names off.
         """
+        if isinstance(value, OpaqueFunction) and value.evaluator is not None:
+            evaluator = self.copy(value.evaluator, f"{path}.evaluate")
+            return value if evaluator is value.evaluator else replace(value, evaluator=evaluator)
         if isinstance(value, types.ModuleType):
             return self.module(value, bare)
         if isinstance(value, type):

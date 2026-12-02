@@ -74,6 +74,7 @@ from lanky.terms import (
     Exists,
     Extremum,
     Forall,
+    OpaqueCall,
     Power,
     Product,
     Quotient,
@@ -259,6 +260,11 @@ def _translate(expr: Any, symbols: Mapping[str, Any], sympy: Any) -> Any:
         base = _translate(expr.base, symbols, sympy)
         exponent = _translate(expr.exponent, symbols, sympy)
         return None if sympy is None else sympy.Pow(base, exponent)
+    if isinstance(expr, OpaqueCall):
+        if expr.symbol.sympy_name is None:
+            raise Untranslatable(f"{expr.symbol.name} has no declared SymPy counterpart")
+        args = [_translate(arg, symbols, sympy) for arg in expr.arguments]
+        return None if sympy is None else getattr(sympy, expr.symbol.sympy_name)(*args)
     if isinstance(expr, Elementary):
         argument = _translate(expr.argument, symbols, sympy)
         if sympy is None:
