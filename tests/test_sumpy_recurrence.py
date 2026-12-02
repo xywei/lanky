@@ -624,8 +624,8 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
     printed = capsys.readouterr().out
     rows = [
         line
-        for line in printed.splitlines()
-        if "compressed_taylor" in line and not line.startswith("CITED ")
+        for line in printed.partition("\n\n")[0].splitlines()
+        if "compressed_taylor" in line
     ]
     assert [re.split(r"\s{2,}", row)[:3] for row in rows] == [
         ["tested", "tested", "mpmath"],

@@ -110,7 +110,7 @@ the check makes no more, and the reading is declined (#113).
 The definitional hypotheses are satisfied by construction
 (:func:`lanky.testing.satisfy_hypotheses`) so that a scan is one. A bounded
 quantifier enumerates every point of its domain anyway. A family over a sort
-with no end, ``Fn[Nat, Real]``, which the tester cannot tabulate, is drawn
+with no end, ``Fn[Nat, Real]``, is also drawn
 point by point as either reading applies it, the same value at a point for
 both. A refinement no draw satisfies is drawn from what it refines: the
 readings are compared whether or not the hypotheses hold.
@@ -227,16 +227,15 @@ from lanky.testing import (
     MAX_NAT,
     SAMPLED_SORTS,
     OpenStatement,
+    PointFamily,
     SkipSample,
     Table,
     Unsampleable,
-    apply_at,
     in_sort,
     sample_value,
     sampling_order,
     satisfy_hypotheses,
     statement_free_names,
-    totalized_value,
     walk_shape,
 )
 
@@ -2603,8 +2602,8 @@ class _Pinned(random.Random):
         return 0.0
 
 
-class DrawnFamily:
-    """A family over a domain the tester cannot tabulate, drawn at each point as it is applied.
+class DrawnFamily(PointFamily):
+    """A family drawn point by point for both readings of an annotation.
 
     The property tester draws a family over a ``Fin`` as a
     :class:`~lanky.testing.Table`, and none over a sort with no end, so a
@@ -2628,43 +2627,14 @@ class DrawnFamily:
         name: str,
         size: bool = False,
     ) -> None:
-        self.domain = domain
-        self.codomain = codomain
-        self.source = source
-        self.context = context
-        self.name = name
-        self.size = size
-        self.values: dict[Any, Any] = {}
-
-    def __call__(self, *points: Any) -> Any:
-        """The value at ``points``: ``f(i)``, or ``f(i, j)`` for ``f(i)(j)``."""
-        return apply_at(self._at, points, self.name)
-
-    def __getitem__(self, point: Any) -> Any:
-        """The same as a call: ``f[i]``, or ``f[i, j]`` for ``f[i][j]``."""
-        return apply_at(self._at, point if isinstance(point, tuple) else (point,), self.name)
-
-    def _at(self, point: Any) -> Any:
-        """The value at ``point``, drawn the first time it is asked for.
-
-        Outside the domain it has none, and inside
-        :func:`lanky.terms.totalized` it is what a table's is there
-        (:func:`lanky.testing.totalized_value`).
-        """
-        if (
-            _is_truth(point)
-            or not isinstance(point, numbers.Number)
-            or not in_sort(point, self.domain, self.context)
-        ):
-            if is_totalized():
-                return totalized_value(self.codomain)
-            raise Undecided(
-                f"{self.name} is applied at {point!r}, which is outside the domain "
-                f"{self.domain} it declares, so this draw decides nothing"
-            )
-        if point not in self.values:
-            self.values[point] = _draw(self.codomain, self.source, self.context, size=self.size)
-        return self.values[point]
+        super().__init__(
+            domain, codomain, name,
+            lambda point: (
+                not _is_truth(point) and isinstance(point, numbers.Number)
+                and in_sort(point, domain, context)
+            ),
+            lambda: _draw(codomain, source, context, size=size),
+        )
 
     def __repr__(self) -> str:
         """Print as the values drawn so far, by point."""

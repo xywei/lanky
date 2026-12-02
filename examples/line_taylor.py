@@ -13,7 +13,7 @@ Run it as ``gauss.py`` and ``sumpy_recurrence.py`` are run, where sumpy imports.
     along the line, and ``line_taylor``, the closed form of the coefficients
     for every order, are ``proved`` by Lean where Mathlib is installed (see
     :mod:`lanky.mathlib`). Without it, ``line_taylor`` reads ``assumed``,
-    since the property tester draws no family over ``Nat`` (#98). Without
+    since no sampled family met the coefficient recurrence. Without
     Mathlib, ``line_ode`` and sumpy's own coefficients through ``ORDER`` are
     ``decided (heuristic)`` by the CAS oracle (the ``cas`` extra), or
     ``tested`` by the property tester, which evaluates the same equations

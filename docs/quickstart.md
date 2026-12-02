@@ -1271,7 +1271,13 @@ WITHOUT MATHLIB: harmonic and compressed_taylor are not proved, since only Lean 
 
 CITED compressed_taylor at sumpy_recurrence.py:987: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6
 
-NOT CHECKED harmonic at sumpy_recurrence.py:160: without Lean, each step of its proof was tested at drawn points instead (line 168).
+WARNING compressed_taylor at sumpy_recurrence.py:987: hypotheses never satisfied in 4000 draws
+  no oracle could show them inconsistent, so the claim may be vacuous
+
+WARNING compressed_taylor at sumpy_recurrence.py:987: hypotheses never satisfied in 4000 draws
+  no oracle could show them inconsistent, so the claim may be vacuous
+
+NOT CHECKED harmonic at sumpy_recurrence.py:153: without Lean, each step of its proof was tested at drawn points instead (line 161).
 ```
 
 - **The harmonicity.** `harmonic` is a claim with a proof: `G_xx + G_yy == 0` away from
@@ -1518,6 +1524,12 @@ proved under harmonic at every order  assumed              lean    sumpy_recurre
 7 facts: 1 assumed, 1 decided, 3 proved, 2 tested
 
 CITED compressed_taylor at sumpy_recurrence.py:987: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6
+
+WARNING compressed_taylor at sumpy_recurrence.py:987: hypotheses never satisfied in 4000 draws
+  no oracle could show them inconsistent, so the claim may be vacuous
+
+WARNING compressed_taylor at sumpy_recurrence.py:987: hypotheses never satisfied in 4000 draws
+  no oracle could show them inconsistent, so the claim may be vacuous
 ```
 
 The claim is over two tables, `D` and `R` (see the
@@ -1805,6 +1817,9 @@ decided (heuristic)  decided (heuristic)  cas     line_taylor.py:307  qbx_expans
                                                                                        and coefficient(k) / k! == re(-(-beta / alpha)**k / k) for 1 <= k <= 6
 
 5 facts: 1 decided, 2 proved, 2 tested
+
+WARNING line_taylor at line_taylor.py:133: hypotheses never satisfied in 4000 draws
+  no oracle could show them inconsistent, so the claim may be vacuous
 ```
 
 The row's last line says the body proved it too: `by its proof`, with where
@@ -1824,7 +1839,8 @@ before it clears the denominators. Python finds the multipliers, as it does
 for every order of the sumpy recurrence, and Lean checks them. The CAS row is
 sumpy's own expansion through order 6, compared with the closed form, which
 ties the claim to the code pytential runs. Without Mathlib the claim for
-every order reads `assumed`: the property tester draws no family over `Nat`.
+every order reads `assumed`. The property tester draws a value at each index it
+visits. None of its sampled families met the coefficient recurrence in this run.
 `line_ode` reads `decided (heuristic)`, by the CAS oracle.
 
 ### The proof lanky found
