@@ -67,8 +67,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
+  mathlib:
     needs: build
+    uses: ./.github/workflows/mathlib.yml
+    permissions:
+      contents: read
+
+  publish:
+    needs: [build, mathlib]
     runs-on: ubuntu-latest
     permissions:
       # Required for PyPI Trusted Publishing (OIDC), and given to this job only.
