@@ -1642,29 +1642,29 @@ checked with Mathlib:
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sum_factorization.py
 STATUS  EFFECTIVE  BY             WHERE                     OWNER              STATEMENT
 ------  ---------  -------------  ------------------------  -----------------  --------------------------------------------------------------------------------------------------
-proved  tested     lean           sum_factorization.py:68   exchange           n : Nat, m : Nat, f : Fn[Fin(n), Fin(m), Real]
+proved  tested     lean           sum_factorization.py:64   exchange           n : Nat, m : Nat, f : Fn[Fin(n), Fin(m), Real]
                                                                                |- sum(sum(f[i, j] for j in Fin(m)) for i in Fin(n))
                                                                                    == sum(sum(f[i, j] for i in Fin(n)) for j in Fin(m))
-tested  tested     python         sum_factorization.py:68   exchange           the term computes what the annotations compute
-proved  tested     lean           sum_factorization.py:89   sum_factorization  n : Nat, F : Fn[Fin(n), Fin(n), Real], G : Fn[Fin(n), Fin(n), Real], H : Fn[Fin(n), Fin(n), Real],
+tested  tested     python         sum_factorization.py:64   exchange           the term computes what the annotations compute
+proved  tested     lean           sum_factorization.py:85   sum_factorization  n : Nat, F : Fn[Fin(n), Fin(n), Real], G : Fn[Fin(n), Fin(n), Real], H : Fn[Fin(n), Fin(n), Real],
                                                                                  u : Fn[Fin(n), Fin(n), Fin(n), Real], a : Fin(n), b : Fin(n), c : Fin(n)
                                                                                |- sum(H[c, r]*G[b, q]*F[a, p]*u[p, q, r] for p in Fin(n), q in Fin(n), r in Fin(n))
                                                                                    == sum(H[c, r]*sum(G[b, q]*sum(F[a, p]*u[p, q, r] for p in Fin(n)) for q in Fin(n))
                                                                                      for r in Fin(n))
-tested  tested     python         sum_factorization.py:89   sum_factorization  the term computes what the annotations compute
-proved  tested     lean           sum_factorization.py:113  mixed_product      n : Nat, A : Fn[Fin(n), Fin(n), Real], B : Fn[Fin(n), Fin(n), Real], C : Fn[Fin(n), Fin(n), Real],
+tested  tested     python         sum_factorization.py:85   sum_factorization  the term computes what the annotations compute
+proved  tested     lean           sum_factorization.py:109  mixed_product      n : Nat, A : Fn[Fin(n), Fin(n), Real], B : Fn[Fin(n), Fin(n), Real], C : Fn[Fin(n), Fin(n), Real],
                                                                                  D : Fn[Fin(n), Fin(n), Real], i : Fin(n), k : Fin(n), p : Fin(n), q : Fin(n)
                                                                                |- sum(A[i, j]*B[k, s]*(C[j, p]*D[s, q]) for j in Fin(n), s in Fin(n))
                                                                                    == sum(A[i, j]*C[j, p] for j in Fin(n))*sum(B[k, s]*D[s, q] for s in Fin(n))
-tested  tested     python         sum_factorization.py:113  mixed_product      the term computes what the annotations compute
-tested  tested     property-test  sum_factorization.py:143  flattening         n : Nat, F : Fn[Fin(n), Fin(n), Real], G : Fn[Fin(n), Fin(n), Real], H : Fn[Fin(n), Fin(n), Real],
+tested  tested     python         sum_factorization.py:109  mixed_product      the term computes what the annotations compute
+proved  tested     lean           sum_factorization.py:139  flattening         n : Nat, F : Fn[Fin(n), Fin(n), Real], G : Fn[Fin(n), Fin(n), Real], H : Fn[Fin(n), Fin(n), Real],
                                                                                  a : Fin(n), b : Fin(n), c : Fin(n), p : Fin(n), q : Fin(n), r : Fin(n)
                                                                                |- H[(a + n*b + n**2*c) // n**2, (p + n*q + n**2*r) // n**2]*G[(a + n*b + n**2*c) // n % n,
                                                                                      (p + n*q + n**2*r) // n % n]*F[(a + n*b + n**2*c) % n, (p + n*q + n**2*r) % n]
                                                                                    == H[c, r]*G[b, q]*F[a, p]
-tested  tested     python         sum_factorization.py:143  flattening         the term computes what the annotations compute
+tested  tested     python         sum_factorization.py:139  flattening         the term computes what the annotations compute
 
-8 facts: 3 proved, 5 tested
+8 facts: 4 proved, 4 tested
 ```
 
 Lean proves the factorization in three steps, and lanky finds the one that
@@ -1696,12 +1696,11 @@ with a product of two sums on the right. A sum with an `if`, a sum whose
 bound is another sum's binder (a triangle) and a sum over a sort are not
 exchanged this way.
 
-`flattening` stays `tested`, and Lean is not asked: it says which factor of
-modepy's dense matrix comes last, `kron(H, kron(G, F))` with the first axis
-fastest, and that takes `i // n**2` and `i % n` of a size `n` that is a
-variable. lanky shows a family's argument is in its domain by linear
-arithmetic over the binders, and does not hand Lean a statement where it
-cannot (#126).
+`flattening` proves that modepy's first axis varies fastest, so the
+dense matrix is `kron(H, kron(G, F))`. Lean checks the bound
+`0 <= a + n*b + n**2*c < n**3` and the three division and remainder
+identities that recover the coordinates. A sum over the flat cube can also
+be reindexed using this bijection (#126).
 
 ### A claim from an order on
 
