@@ -21,7 +21,7 @@ methods; importing lanky at run time is not required of it.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from importlib.metadata import entry_points
 from typing import Any, Protocol, runtime_checkable
 
@@ -33,6 +33,7 @@ __all__ = [
     "TRUST_STRENGTH",
     "VERB_GROUP",
     "Executor",
+    "ModuleFactProvider",
     "Oracle",
     "Registry",
     "Theory",
@@ -84,7 +85,10 @@ class Theory(Protocol):
     A theory turns an ordinary Python object, typically a typed function whose
     parameters are the variables and hypotheses and whose return annotation is
     the goal, into facts. It owns the reading of annotations and decides what
-    they are allowed to say.
+    they are allowed to say. A theory may additionally implement
+    ``module_facts(module)`` to yield facts of declarations owned by the
+    checked module, such as schedules the module builds for imported kernels.
+    The ordinary checker establishes them and checks for duplicate ids.
 
     The decorator is inert in the mypy sense: it records the claim and returns
     something still callable, so the body remains executable Python.
@@ -98,6 +102,15 @@ class Theory(Protocol):
 
     def facts(self, obj: Any, /) -> tuple:
         """The facts ``obj`` claims, or an empty tuple if this theory does not own it."""
+        ...
+
+
+@runtime_checkable
+class ModuleFactProvider(Protocol):
+    """Optional theory capability for declarations owned by a checked module."""
+
+    def module_facts(self, module: Any, /) -> Iterable[Any]:
+        """Yield this module's claims for the ordinary establishment and duplicate checks."""
         ...
 
 

@@ -81,6 +81,8 @@ __all__ = [
     "LogicalNot",
     "LogicalOr",
     "MixedDomains",
+    "OpaqueCall",
+    "OpaqueFunction",
     "OpenPoint",
     "Polarity",
     "Scope",
@@ -102,6 +104,7 @@ __all__ = [
     "disjoin",
     "elementary_value",
     "evaluate",
+    "opaque",
     "evaluate_annotations",
     "closed_truth",
     "exact_reading",
@@ -1607,6 +1610,98 @@ class Elementary(SymbolicMixin, prim.ExpressionNode):
     function: str
     argument: Any
 
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class OpaqueFunction:
+    """A mathematical function declared by its signature, with an optional numerical reader."""
+
+    name: str
+    signature: Any
+    evaluator: Callable[..., Any] | None
+    @property
+    def sympy_name(self) -> str | None:
+        if self.evaluator is not None and any(
+            self.evaluator is getattr(sys.modules.get(lib), "hankel1", None)
+            for lib in ("mpmath", "sympy")
+        ):
+            return "hankel1"
+        return None
+
+    def __call__(self, *arguments: Any) -> Any:
+        if len(arguments) != len(self.signature.indices):
+            raise TypeError(f"{self.name} takes {len(self.signature.indices)} arguments")
+        if any(isinstance(arg, prim.ExpressionNode) for arg in arguments) or (
+            _ANNOTATION_CODE.get() and _asked_by_annotation(sys._getframe(1))
+        ):
+            return OpaqueCall(self, arguments)
+        return self.value(arguments)
+
+    def value(self, arguments: tuple[Any, ...], *, exact: bool = False) -> Any:
+        """Read a point numerically; an approximate answer cannot refute an exact claim."""
+        if self.evaluator is None:
+            raise Undecided(f"{self.name} has no numerical evaluator")
+        if exact and self.sympy_name:
+            raise Undecided(f"{self.name} has no certified numerical enclosure")
+        try:
+            result = self.evaluator(*arguments)
+        except (ArithmeticError, TypeError, ValueError) as exc:
+            raise Undecided(f"{self.name} is undefined at these arguments: {exc}") from exc
+        if exact and not isinstance(
+            result, (numbers.Rational, _intervals().Interval, _intervals().ComplexValue)
+        ):
+            raise Undecided(f"{self.name} returned an approximation without an enclosure")
+        kind = self.signature.entries.name
+        values = {
+            "Int": numbers.Integral, "Nat": numbers.Integral,
+            "Real": (numbers.Real, _intervals().Interval),
+            "Complex": (numbers.Complex, _intervals().Interval, _intervals().ComplexValue),
+        }
+        if (isinstance(result, bool) or not isinstance(result, values[kind])
+                or (kind == "Nat" and result < 0)):
+            raise Undecided(f"{self.name} returned a value outside its declared sort {kind}")
+        return result
+
+
+@_hashed_unless_annotation
+@expr_dataclass(eq=False)
+class OpaqueCall(SymbolicMixin, prim.ExpressionNode):
+    """An application of one declared symbol; distinct declarations can share a spelling."""
+
+    symbol: OpaqueFunction
+    arguments: tuple[Any, ...]
+
+
+def opaque(
+    name: str, arity: int, *, evaluate: Callable[..., Any] | None = None, signature: Any = None
+) -> OpaqueFunction:
+    """Declare a function of complex arguments and values, or give its scalar ``Fn`` signature.
+
+    Lean quantifies the function and can use only its declared hypotheses. Python calls
+    ``evaluate`` on concrete arguments. The exact tester accepts rationals and validated
+    interval enclosures. A recognized library function also has its native SymPy meaning.
+    """
+    from lanky.prelude import Complex, Fn, FnType, Sort
+
+    if not isinstance(name, str) or not name.isidentifier():
+        raise ValueError("an opaque function needs a Python identifier")
+    if type(arity) is not int or arity < 1:
+        raise ValueError("an opaque function needs a positive integer arity")
+    if evaluate is not None and not callable(evaluate):
+        raise TypeError("evaluate must be callable")
+    if signature is None:
+        signature = Fn[(Complex,) * (arity + 1)]
+    if not isinstance(signature, FnType) or len(signature.indices) != arity:
+        raise TypeError(f"{name} needs an Fn signature with {arity} arguments")
+    if not all(
+        isinstance(sort, Sort) and sort.name in ("Nat", "Int", "Real", "Complex")
+        for sort in (*signature.indices, signature.entries)
+    ):
+        raise TypeError(f"{name} needs scalar argument and value sorts")
+    symbol = OpaqueFunction(name, signature, evaluate)
+    if symbol.sympy_name and signature.entries is not Complex:
+        raise TypeError("the Hankel function has complex values")
+    return symbol
 
 
 #: Plain pymbolic node types and the lanky subclass that replaces them.
@@ -3146,6 +3241,9 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         values = [self.rec(argument) for argument in expr.arguments]
         return getattr(builtins, expr.function)(values)
 
+    def map_opaque_call(self, expr: OpaqueCall) -> Any:
+        return expr.symbol.value(tuple(self.rec(arg) for arg in expr.arguments), exact=self.exact)
+
     def map_elementary(self, expr: Elementary) -> Any:
         """The function at the value of its argument, as :func:`elementary_value` has it.
 
@@ -3726,6 +3824,8 @@ def _render(expr: Any, outer: int) -> str:
         return f"abs({_render(expr.operand, _OR)})"
     if isinstance(expr, Extremum):
         return f"{expr.function}({', '.join(_render(arg, _OR) for arg in expr.arguments)})"
+    if isinstance(expr, OpaqueCall):
+        return f"{expr.symbol.name}({', '.join(_render(arg, _OR) for arg in expr.arguments)})"
     if isinstance(expr, Elementary):
         return f"{expr.function}({_render(expr.argument, _OR)})"
     if isinstance(expr, prim.Comparison):

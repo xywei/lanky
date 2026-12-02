@@ -259,6 +259,7 @@ from lanky.terms import (
     Forall,
     HasSum,
     MixedPartial,
+    OpaqueCall,
     Sum,
     Var,
     conjuncts,
@@ -1088,6 +1089,8 @@ def _kind(expr: Any, types: _Types) -> str:
         return "Int" if _kind(expr.operand, types) == "Int" else "Real"
     if isinstance(expr, Extremum):
         return _widest(_kind(argument, types) for argument in expr.arguments)
+    if isinstance(expr, OpaqueCall):
+        return _sort_kind(expr.symbol.signature.entries)
     if isinstance(expr, Elementary):
         argument = _kind(expr.argument, types)
         if expr.function in _PARTS:
@@ -1678,6 +1681,10 @@ def _render(expr: Any, outer: int, types: _Types) -> str:
         )
     if isinstance(expr, Extremum):
         return _render_extremum(expr, outer, types)
+    if isinstance(expr, OpaqueCall):
+        from lanky.opaque_parameters import proof_application
+
+        return _render(proof_application(expr), outer, types)
     if isinstance(expr, Elementary):
         if _in_mathlib():
             return _render_elementary(expr, outer, types)
@@ -1782,6 +1789,9 @@ def print_lean(expr: Any, mathlib: bool | None = None) -> str:
             applies a family outside the domain it declares
             (:func:`check_applications`).
     """
+    from lanky.opaque_parameters import parameterize
+
+    expr, _ = parameterize(expr)
     with dialect(mathlib), _shadowing(_shadowed_roots(expr)):
         check_applications(expr)
         return _render_prop(expr, _QUANT, _free_scope(expr))
@@ -2692,6 +2702,7 @@ def statement_of(
     mathlib: bool | None = None,
     *,
     hypotheses: Sequence[str] | None = None,
+    opaque_premises: Sequence[tuple[str, str, Any]] = (),
     citable: bool = False,
     restated: Mapping[int, str] | None = None,
 ) -> LeanStatement:
@@ -2741,6 +2752,9 @@ def statement_of(
             applies a family outside the domain it declares
             (:func:`check_applications`), or mentions a free name.
     """
+    from lanky.opaque_parameters import parameterize
+
+    term, hypotheses = parameterize(term, opaque_premises, hypotheses)
     names = tuple(hypotheses) if hypotheses is not None else None
     if names is not None and len(names) != len(conjuncts(getattr(term, "guard", None))):
         names = None
