@@ -1271,7 +1271,7 @@ WITHOUT MATHLIB: harmonic and compressed_taylor are not proved, since only Lean 
 
 CITED compressed_taylor at sumpy_recurrence.py:987: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6
 
-NOT CHECKED harmonic at sumpy_recurrence.py:160: without Lean, each step of its proof was tested at drawn points instead (line 161).
+NOT CHECKED harmonic at sumpy_recurrence.py:160: without Lean, each step of its proof was tested at drawn points instead (line 168).
 ```
 
 - **The harmonicity.** `harmonic` is a claim with a proof: `G_xx + G_yy == 0` away from
@@ -1502,7 +1502,7 @@ STATUS                                EFFECTIVE            BY      WHERE        
 proved                                tested               lean    sumpy_recurrence.py:160  harmonic           x : Real, y : Real
                                                                                                                | away: x**2 + y**2 > 0
                                                                                                                |- (1 - 2*x**2 / (x**2 + y**2)) / (x**2 + y**2) + (1 - 2*y**2 / (x**2 + y**2)) / (x**2 + y**2) == 0
-                                                                                                               by its proof, sumpy_recurrence.py:160-162: 2 steps
+                                                                                                               by its proof, sumpy_recurrence.py:167-169: 2 steps
 tested                                tested               python  sumpy_recurrence.py:160  harmonic           the term computes what the annotations compute
 tested                                tested               mpmath  sumpy_recurrence.py:987  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
 decided (heuristic)                   decided (heuristic)  cas     sumpy_recurrence.py:987  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
@@ -1798,7 +1798,7 @@ proved               tested               lean    line_taylor.py:139  line_taylo
                                                                                      | first_term: alpha*a[1] == beta
                                                                                      | ode: forall n in Nat where n >= 1. (n + 1)*alpha*a[n + 1] + n*beta*a[n] == 0
                                                                                      |- forall n in Nat where n >= 1. a[n] == -(-beta / alpha)**n / n
-                                                                                     by its proof, line_taylor.py:147-152: induction on n, 2 cases, 3 steps
+                                                                                     by its proof, line_taylor.py:153-158: induction on n, 2 cases, 3 steps
 tested               tested               python  line_taylor.py:139  line_taylor    the term computes what the annotations compute
 decided (heuristic)  decided (heuristic)  cas     line_taylor.py:307  qbx_expansion  a0, a1, b0, b1 : Real | a0**2 + a1**2 > 0 |- with alpha = a0 + a1*1j
                                                                                        and beta = b0 + b1*1j, sumpy's coefficient(0) == log(abs(alpha))
@@ -1874,9 +1874,9 @@ $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py --step
 ...
 STEPS line_taylor at line_taylor.py:139, as its proof says them:
   the claim, induction on n, 2 cases, 3 steps
-  line_taylor.py:149  if n == 1:  a[1] == -(-beta / alpha)**1 / 1               by first_term
-  line_taylor.py:151  otherwise:  a[n] == (n - 1) / n*(-beta / alpha)*a[n - 1]  by ode, at (n - 1)
-  line_taylor.py:152              a[n] == -(-beta / alpha)**n / n               by the claim at (n - 1)
+  line_taylor.py:155  if n == 1:  a[1] == -(-beta / alpha)**1 / 1               by first_term
+  line_taylor.py:157  otherwise:  a[n] == (n - 1) / n*(-beta / alpha)*a[n - 1]  by ode, at (n - 1)
+  line_taylor.py:158              a[n] == -(-beta / alpha)**n / n               by the claim at (n - 1)
 ```
 
 lanky builds both from the proof, and reads nothing back from Lean. An
