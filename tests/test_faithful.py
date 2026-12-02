@@ -2512,3 +2512,32 @@ def test_installed_normal_and_dynamic_module_reads(tmp_path, monkeypatch):
         row = pairs[name][1]
         assert row.status is Status.ASSUMED, (name, row.provenance)
         assert "dynamic module lookup" in row.provenance["declined"]
+
+
+
+def test_static_package_import_first_reached_on_a_draw_is_assumed(tmp_path, monkeypatch):
+    import sys
+
+    package = tmp_path / "external" / "faithful_late_104"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("TABLE = {0: 1}\n")
+    monkeypatch.syspath_prepend(str(package.parent))
+    path = _write(tmp_path, """
+def helper(n):
+    if not isinstance(n, int):
+        return n * 0
+    import faithful_late_104
+    return faithful_late_104.TABLE.get(n, 0)
+
+@claim
+def late(n: Nat) -> helper(n) == 0: ...
+
+import faithful_late_104
+faithful_late_104.TABLE.clear()
+""")
+    try:
+        reading = _pairs(check_path(path))["late"][1]
+    finally:
+        sys.modules.pop("faithful_late_104", None)
+    assert reading.status is Status.ASSUMED
+    assert "not loaded when the claim was read" in reading.provenance["declined"]

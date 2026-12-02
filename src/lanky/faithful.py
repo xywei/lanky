@@ -1536,6 +1536,14 @@ class _Copier:
         candidates = [name.lstrip(".")]
         if isinstance(package, str) and package:
             candidates.append(f"{package}.{name.lstrip('.')}")
+        if self.packages and not any(candidate in sys.modules for candidate in candidates):
+            root = name.lstrip(".").split(".")[0]
+            if root and root != "lanky" and root not in sys.stdlib_module_names:
+                self.shared.append(
+                    f"{world.prefix}{name}, a module imported by a helper that was not loaded "
+                    "when the claim was read"
+                )
+                return
         for candidate in candidates:
             module = sys.modules.get(candidate)
             if isinstance(module, types.ModuleType) and self.world(module.__dict__) is not None:
