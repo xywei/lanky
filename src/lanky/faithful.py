@@ -1642,7 +1642,9 @@ class _Copier:
             return self.dynamic_lookup(value, path)
         if isinstance(value, OpaqueFunction) and value.evaluator is not None:
             evaluator = self.copy(value.evaluator, f"{path}.evaluate")
-            return value if evaluator is value.evaluator else replace(value, evaluator=evaluator)
+            if evaluator is value.evaluator:
+                return value
+            return value._with_frozen_evaluator(evaluator)
         if isinstance(value, types.ModuleType):
             return self.module(value, bare)
         if isinstance(value, type):

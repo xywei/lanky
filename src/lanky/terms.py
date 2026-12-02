@@ -1594,8 +1594,18 @@ class OpaqueFunction:
     name: str
     signature: Any
     evaluator: Callable[..., Any] | None
+    _snapshot_name: str | None = dataclasses.field(default=None, init=False, repr=False)
+
+    def _with_frozen_evaluator(self, evaluator: Callable[..., Any]) -> OpaqueFunction:
+        """Preserve this declaration's interpretation when its callback is snapshotted."""
+        frozen = dataclasses.replace(self, evaluator=evaluator)
+        object.__setattr__(frozen, "_snapshot_name", self.sympy_name)
+        return frozen
+
     @property
     def sympy_name(self) -> str | None:
+        if self._snapshot_name is not None:
+            return self._snapshot_name
         if self.evaluator is not None and any(
             self.evaluator is getattr(sys.modules.get(lib), "hankel1", None)
             for lib in ("mpmath", "sympy")
