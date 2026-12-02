@@ -845,13 +845,13 @@ sort no value can be drawn of, an annotation Python evaluated when the
 function was defined (add `from __future__ import annotations`), or what the
 copy cannot hold as it was, such as an instance of a class of yours.
 
+Calling a claim at an input, such as `gauss(n=4)`, evaluates its recorded
+term at that input. `gauss.report()` and `gauss.test()` check the reading
+before sampling. A refuted reading gives its counterexample, and the
+report also explains how the annotation and its term differed.
+
 The open issues you are most likely to meet:
 
-- **Calling a claim does not check its reading**
-  ([#96](https://github.com/xywei/lanky/issues/96)). `gauss(n=4)`,
-  `gauss.report()` and `gauss.test()`, and so `python examples/gauss.py`,
-  evaluate the term, even where the reading is refuted. Use `lanky check` or
-  `pytest`, which make the check, or call `gauss.faithful_fact()`.
 - **A claim about a family over `Nat` is not tested**
   ([#98](https://github.com/xywei/lanky/issues/98)). The property tester
   cannot tabulate `Fn[Nat, Nat]`, so without Lean such a claim reads
