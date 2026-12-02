@@ -1354,6 +1354,10 @@ def attempts(part: Part, statement: LeanStatement) -> list[tuple[str, str]]:
             f"the hypotheses taken at {len(instances)} "
             f"point{'s' if len(instances) != 1 else ''}"
         )
+        if mathlib:
+            prefix = intro + "\n".join(lines) + "\n"
+            for reason, script in _absolute_value_attempts(statement, prefix):
+                out.append((f"{reason}, with {said[-1]}", script))
     split_lines: list[str] = []
     for index, split in enumerate(hints.splits):
         try:
