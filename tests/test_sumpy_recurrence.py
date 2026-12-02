@@ -313,8 +313,8 @@ def test_the_analytic_pde_has_a_term_and_the_all_order_rows_depend_on_it(cas) ->
     assert not pde.is_axiom and not pde.is_cited
     assert (pde.status, pde.decided_by) == (Status.ASSUMED, None)
     printed = render(pde.term)
-    assert "mixed_partial(lambda t: log(abs(t)), z, a + 2, b)" in printed
-    assert "mixed_partial(lambda t: log(abs(t)), z, a, b + 2)" in printed
+    assert "mixed_partial(lambda t: log(sqrt(real(t)**2 + imag(t)**2)), z, a + 2, b)" in printed
+    assert "mixed_partial(lambda t: log(sqrt(real(t)**2 + imag(t)**2)), z, a, b + 2)" in printed
     assert pde.provenance["label"] == "harmonic at every order"
     assert pde.statement.endswith(
         "diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b, with "
@@ -328,6 +328,16 @@ def test_the_analytic_pde_has_a_term_and_the_all_order_rows_depend_on_it(cas) ->
     assert ledger.support(every_order).under == (pde.id,)
     assert ledger.support(triangle).under == (pde.id,)
     assert "under harmonic at every order" in ledger.render()
+
+
+def test_the_derivative_proof_uses_the_registered_kernel_expression(demo, monkeypatch) -> None:
+    from lanky.terms import render
+
+    claim = demo.compressed_taylor
+    monkeypatch.setattr(claim, "kernel", lambda x, y, functions: x**2)
+    term = render(claim.differentiated_pde())
+    assert "mixed_partial(lambda t: real(t)**2, z, a + 2, b)" in term
+    assert "mixed_partial(lambda t: real(t)**2, z, a, b + 2)" in term
 
 
 def test_the_ledger_records_what_each_oracle_did(cas) -> None:
@@ -618,8 +628,8 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
     printed = capsys.readouterr().out
     rows = [
         line
-        for line in printed.splitlines()
-        if "compressed_taylor" in line and not line.startswith("CITED ")
+        for line in printed.partition("\n\n")[0].splitlines()
+        if "compressed_taylor" in line
     ]
     assert [re.split(r"\s{2,}", row)[:3] for row in rows] == [
         ["tested", "tested", "mpmath"],

@@ -108,9 +108,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-from harmonic_derivatives import HARMONIC_PROOF, log_norm
+from harmonic_derivatives import HARMONIC_PROOF
 
-from lanky import by, claim, mixed_partial
+from lanky import by, claim, imag, mixed_partial, real
 from lanky.cas import from_sympy
 from lanky.check import module_name
 from lanky.ledger import Fact, Status, fact_id
@@ -210,7 +210,7 @@ class Reconstruction:
         points: int,
         digits: int,
         seed: int = 0,
-        derivative_proof: tuple | None = None,
+        derivative_proof: str | None = None,
         uses: Any = (),
         cite: str | None = None,
     ) -> None:
@@ -294,7 +294,7 @@ class Reconstruction:
         return f"{text} == 0"
 
     def every_derivative_statement(self) -> str:
-        """The cited step, as the ledger says it: the PDE, differentiated, at every order."""
+        """The analytic step, as the ledger says it: the PDE, differentiated, at every order."""
         name = self.label.removesuffix(" at every order")
         return (
             f"x : Real, y : Real | x**2 + y**2 > 0 |- every order: "
@@ -362,11 +362,18 @@ class Reconstruction:
     def differentiated_pde(self) -> Forall:
         """The actual PDE from the wrangler, applied to every real mixed derivative."""
         assert self.derivative_proof is not None and self.pde is not None
-        kernel, _proof = self.derivative_proof
+        import sympy
+
+        x, y = sympy.symbols("x y", real=True)
+        expression = self.kernel(x, y, sympy)
+
+        def field(t):
+            return from_sympy(expression, {"x": real(t), "y": imag(t)})
+
         z, a, b = (Var(name) for name in ("z", "a", "b"))
         parts = []
         for (dx, dy), coefficient in self.pde.items():
-            term = mixed_partial(kernel, z, a + dx if dx else a, b + dy if dy else b)
+            term = mixed_partial(field, z, a + dx if dx else a, b + dy if dy else b)
             parts.append(term if coefficient == 1 else _number(coefficient) * term)
         return Forall(((z, Complex), (a, Nat), (b, Nat)), Comparison(Add(tuple(parts)), "==", 0),
                       Comparison(z, "!=", 0))
@@ -474,8 +481,8 @@ class Reconstruction:
         before them, the step from ``uses`` to every order taken on it
         (:meth:`every_derivative_statement`): an axiom of the claim's own,
         ``assumed`` on the citation. A ``derivative_proof`` instead supplies a
-        real scalar field on the plane and a proof of the differentiated PDE.
-        Its term is built from the coefficients read from the wrangler.
+        tactic for the differentiated PDE. Its term uses the formula from
+        the registered kernel and the coefficients read from the wrangler.
         """
         facts = [
             self._fact("sampled", str(Sampled(self)), Sampled(self)),
@@ -874,7 +881,7 @@ def reconstructs(
     cite: str | None = None,
     points: int = POINTS,
     digits: int = DIGITS,
-    derivative_proof: tuple | None = None,
+    derivative_proof: str | None = None,
 ) -> Any:
     """Claim that the wrangler the decorated function returns reconstructs ``kernel``'s derivatives.
 
@@ -886,8 +893,8 @@ def reconstructs(
     does: the kernel's harmonicity. ``cite`` is where the step from it to
     every derivative is taken from, which the claim then rests on instead
     (see :meth:`Reconstruction.facts`). For a real scalar field on the plane,
-    ``derivative_proof=(field, tactic)`` asks Lean to check the actual mixed
-    derivative equation from the wrangler's constant-coefficient PDE.
+    ``derivative_proof=tactic`` asks Lean to check the mixed derivative equation
+    of that same kernel from the wrangler's constant-coefficient PDE.
     """
 
     def decorate(fn: Any) -> Reconstruction:
@@ -903,7 +910,7 @@ def reconstructs(
         )
         try:
             if derivative_proof is not None:
-                use_tactic(claim.fact_id("every-derivative"), derivative_proof[1])
+                use_tactic(claim.fact_id("every-derivative"), derivative_proof)
             decline(claim.fact_id("symbolic"), FOR_THE_CAS)
         except LookupError:  # no Lean oracle registered, so none to keep away
             pass
@@ -915,7 +922,7 @@ def reconstructs(
 # }}}
 
 
-@reconstructs(log_r, order=ORDER, uses=harmonic, derivative_proof=(log_norm, HARMONIC_PROOF))
+@reconstructs(log_r, order=ORDER, uses=harmonic, derivative_proof=HARMONIC_PROOF)
 def compressed_taylor():
     """sumpy's compressed Taylor wrangler for the 2-D Laplace kernel."""
     from sumpy.expansion import LinearPDEBasedExpansionTermsWrangler

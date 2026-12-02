@@ -346,9 +346,12 @@ rw [factor, norm_mul, Real.log_mul (norm_ne_zero_iff.mpr nonzero) (norm_ne_zero_
 rw [add_sub_cancel_left]
 convert Complex.reCLM.hasSum final using 1
 · funext n
+  simp only [Complex.reCLM_apply]
   apply congrArg Complex.re
   dsimp only [w]
-  push_cast
+  simp only [Int.ofNat_eq_natCast, Int.cast_natCast]
+  have idx : ((n : ℤ) + 1).toNat = n + 1 := by omega
+  rw [idx]
   simp only [mul_pow, neg_one_mul]
   ring
 · simp [Complex.log_re]""",

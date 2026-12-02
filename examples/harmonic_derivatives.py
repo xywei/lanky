@@ -6,16 +6,8 @@ derivative each imaginary direction contributes a factor of i, so two more
 contribute -1. This proves the PDE at every pair of natural orders.
 """
 
-from __future__ import annotations
-
-from lanky import log
-
-
-def log_norm(t):
-    return log(abs(t))
-
-
-HARMONIC_PROOF = """obtain ⟨a, rfl⟩ := Int.eq_ofNat_of_zero_le (show 0 ≤ a by omega)
+HARMONIC_PROOF = """simp only [← Complex.norm_eq_sqrt_sq_add_sq]
+obtain ⟨a, rfl⟩ := Int.eq_ofNat_of_zero_le (show 0 ≤ a by omega)
 obtain ⟨b, rfl⟩ := Int.eq_ofNat_of_zero_le (show 0 ≤ b by omega)
 let dirs (p q : ℕ) : Fin (p+q) → ℂ :=
   Fin.append (fun _ : Fin p => (1:ℂ)) (fun _ : Fin q => Complex.I)
