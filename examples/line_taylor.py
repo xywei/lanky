@@ -104,20 +104,26 @@ def log_line(alpha: Any, beta: Any, tau: Any, functions: Any) -> Any:
     return functions.log(alpha + tau * beta)
 
 
-def tau_derivative(kernel: Any, alpha: Any, beta: Any, tau: Any) -> Any:
-    """``d/dtau`` of ``kernel(alpha, beta, tau)``, as sympy differentiates it, as a lanky term."""
+def _tau_derivative_formula(kernel: Any) -> str:
+    """Differentiate once and capture the exact expression as immutable annotation input."""
     import sympy
 
     a, b = sympy.symbols("alpha beta")
     t = sympy.Symbol("tau", real=True)
-    derivative = sympy.diff(kernel(a, b, t, sympy), t)
-    return from_sympy(derivative, {"alpha": alpha, "beta": beta, "tau": tau})
+    return sympy.srepr(sympy.diff(kernel(a, b, t, sympy), t))
+
+
+_LOG_LINE_DERIVATIVE = _tau_derivative_formula(log_line)
+
+
+def log_line_derivative(alpha: Any, beta: Any, tau: Any) -> Any:
+    return from_sympy(_LOG_LINE_DERIVATIVE, {"alpha": alpha, "beta": beta, "tau": tau})
 
 
 @claim
 def line_ode(
     alpha: Complex, beta: Complex, tau: Real, off: alpha + tau * beta != 0
-) -> (alpha + tau * beta) * tau_derivative(log_line, alpha, beta, tau) == beta:
+) -> (alpha + tau * beta) * log_line_derivative(alpha, beta, tau) == beta:
     """``f(tau) = log(alpha + tau * beta)`` solves ``(alpha + tau * beta) * f'(tau) == beta``.
 
     Wherever ``alpha + tau * beta`` is not zero, and off the logarithm's
