@@ -543,6 +543,21 @@ def test_absolute_values_are_given_to_linarith_with_their_bounds() -> None:
     ]
 
 
+def test_tolerance_proof_takes_the_recurrence_at_the_claimed_cell() -> None:
+    part = Part(
+        "tolerance", "a bound on the residual",
+        claim(
+            ((R2, TABLE), a, b),
+            [RECURRENCE, a >= 0, b >= 0],
+            Abs(R2(a + 2)(b) + R2(a)(b + 2)) <= 1e-6,
+        ),
+        Hints(instances=(Instance(0, (a + 2, b)),)),
+        mathlib=True,
+    )
+    scripts = [script for _, script in attempts(part, part_statement(part, "tolerance"))]
+    assert any("have hi0" in script and "rw [abs_le]" in script for script in scripts)
+
+
 def test_without_mathlib_a_claim_about_reals_is_declined_saying_why(
     no_session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
