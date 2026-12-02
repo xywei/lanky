@@ -145,7 +145,7 @@ from typing import Any
 import pymbolic.primitives as prim
 
 from lanky.intervals import ComplexValue, Interval
-from lanky.prelude import FinType, FnType, Refined, Sort
+from lanky.prelude import FinType, FnType, LankyType, Refined, Sort, SumType
 from lanky.terms import (
     Exists,
     Forall,
@@ -155,15 +155,19 @@ from lanky.terms import (
     UndefinedValue,
     binder_assignments,
     conjoin,
+    count_walk_points,
+    counted_points,
     evaluate,
     exact_reading,
     free_names,
     free_variables,
+    init_args,
     is_totalized,
     render,
     sort_free_names,
     truth_value,
 )
+from lanky.terms import Sum as SumTerm
 
 __all__ = [
     "OpenStatement",
@@ -188,6 +192,11 @@ __all__ = [
 
 #: Largest natural number drawn. Small on purpose: quantifiers are enumerated.
 MAX_NAT = 5
+
+#: Target combinations for size-dependent nested binders at an ordinary draw.
+SIZE_COMBINATIONS = 256
+#: Hard limit including actual binder points and finite-family entries.
+DRAW_POINTS = 8192
 
 #: How many values a quantifier over an unbounded sort draws.
 SORT_SAMPLE_POINTS = 4
@@ -442,6 +451,7 @@ def sample_value(
     rng: random.Random,
     context: dict[str, Any],
     name: str | None = None,
+    *, largest_integer: int = MAX_NAT,
 ) -> Any:
     """Draw one value of ``sort``, using ``context`` for any symbolic size.
 
@@ -455,7 +465,7 @@ def sample_value(
         if name is None:
             return sample_value(_entry_sort(sort, context, rng), rng, context)
         for _ in range(64):
-            value = sample_value(sort.base, rng, context, name)
+            value = sample_value(sort.base, rng, context, name, largest_integer=largest_integer)
             if _refinement_holds(sort, {**context, name: value}, rng):
                 return value
         raise SkipSample(f"no draw of {sort} satisfied its refinement")
@@ -479,14 +489,14 @@ def sample_value(
         # codomain's refinement is only consulted when there is an entry to draw.
         codomain = _entry_sort(sort.codomain, context, rng) if bound else sort.codomain
         return Table(
-            (sample_value(codomain, rng, context) for _ in range(bound)),
+            (sample_value(codomain, rng, context) for _ in counted_points(range(bound))),
             name=name or "a family",
         )
     if isinstance(sort, Sort) and sort.name in SAMPLED_SORTS:
         if sort.name == "Nat":
-            return rng.randrange(MAX_NAT + 1)
+            return rng.randrange(largest_integer + 1)
         if sort.name == "Int":
-            return rng.randrange(-MAX_NAT, MAX_NAT + 1)
+            return rng.randrange(-largest_integer, largest_integer + 1)
         if sort.name in ("Bool", "Prop"):
             return rng.random() < 0.5
         # Whatever the exactness class: it says how a kernel computes, and a
@@ -948,6 +958,8 @@ class TestReport:
     reason: str = ""
     skipped: list[str] = field(default_factory=list)
     goal_reached: int | None = None
+    size_limits: dict[str, int] = field(default_factory=dict)
+    sampled_sizes: dict[str, list[int]] = field(default_factory=dict)
 
 
 class _Reach:
@@ -1083,14 +1095,97 @@ def valid_draws(
         yield context
 
 
+def walk_shape(variables: Any, hypotheses: Any, goal: Any) -> tuple[set[str], int]:
+    """The free size names and the nesting depth of domains in a statement."""
+    sizes: set[str] = set()
+
+    def sort_depth(sort: Any) -> int:
+        if isinstance(sort, FinType):
+            names = sort_free_names(sort)
+            sizes.update(names)
+            return 1 if names else 0
+        if isinstance(sort, FnType):
+            return sort_depth(sort.domain) + sort_depth(sort.codomain)
+        if isinstance(sort, Refined):
+            return max(sort_depth(sort.base), *(term_depth(prop) for prop in sort.props))
+        if isinstance(sort, SumType):
+            return max((sort_depth(piece) for piece in sort.pieces), default=0)
+        return 0
+
+    def term_depth(expr: Any) -> int:
+        if isinstance(expr, Forall | Exists | SumTerm):
+            for _var, domain in expr.binders:
+                sort_depth(domain)
+            return len(expr.binders) + max(term_depth(expr.body), term_depth(expr.guard))
+        if isinstance(expr, prim.ExpressionNode):
+            return max((term_depth(child) for child in init_args(expr)), default=0)
+        if isinstance(expr, tuple | list):
+            return max((term_depth(item) for item in expr), default=0)
+        if isinstance(expr, LankyType):
+            return sort_depth(expr)
+        return 0
+
+    depth = max(
+        [
+            *(sort_depth(sort) for _, sort in variables),
+            *(term_depth(prop) for prop in hypotheses),
+            term_depth(goal),
+        ],
+        default=0,
+    )
+    return sizes, depth
+
+
+class _WalkLimit(Exception):
+    """An unfinished property draw has consumed its visit budget."""
+
+
+class _PointBudget:
+    def __init__(self) -> None:
+        self.remaining = DRAW_POINTS
+
+    def step(self) -> None:
+        if self.remaining == 0:
+            raise _WalkLimit(
+                f"the property draw exceeded {DRAW_POINTS} binder points or table entries"
+            )
+        self.remaining -= 1
+
+
 def _sample(
     variables: Any, hypotheses: Any, goal: Any, samples: int, seed: int
 ) -> TestReport:
     """The draws :func:`check` describes, made and evaluated one by one."""
+    budget = _PointBudget()
+    with count_walk_points(budget.step):
+        return _sample_draws(variables, hypotheses, goal, samples, seed, budget)
+
+
+def _sample_draws(
+    variables: Any, hypotheses: Any, goal: Any, samples: int, seed: int, budget: _PointBudget
+) -> TestReport:
     rng = random.Random(seed)
     variables = sampling_order(variables)
     sorts = dict(variables)
     report = TestReport(ok=True, goal_reached=0 if isinstance(goal, Forall) else None)
+    sizes, depth = walk_shape(variables, hypotheses, goal)
+    maximum = int(SIZE_COMBINATIONS ** (1 / depth)) if depth else MAX_NAT
+    # Only restrict input sizes that the property tester itself draws. Values
+    # computed by definitions and dependent bounds are counted as they run.
+    limited = {
+        name for name, sort in variables
+        if name in sizes and getattr(sort.base if isinstance(sort, Refined) else sort, "name", "")
+        in ("Int", "Nat") and maximum < MAX_NAT
+    }
+    report.size_limits = {name: maximum for name in sorted(limited)}
+    reached_sizes: dict[str, set[int]] = {name: set() for name in limited}
+
+    def exhausted(exc: _WalkLimit) -> TestReport:
+        report.undecided += 1
+        report.reason = str(exc) + f" after {report.valid} completed draws"
+        report.skipped.append(str(exc))
+        return report
+
     undecided_reason = ""
     unsampleable_reason = ""
     # The distinct assignments of the valid draws, and of every draw the
@@ -1101,14 +1196,20 @@ def _sample(
         if report.valid >= samples:
             break
         report.samples += 1
+        budget.remaining = DRAW_POINTS
         context: dict[str, Any] = {}
         # The sampler reads sizes from the context as it fills, so it can
         # answer a refinement of a definitional hypothesis's binder as well.
         sampler = sort_sampler(rng, context)
         try:
             for name, sort in variables:
-                context[name] = sample_value(sort, rng, context, name)
+                context[name] = sample_value(
+                    sort, rng, context, name,
+                    largest_integer=maximum if name in limited else MAX_NAT,
+                )
             satisfy_hypotheses(hypotheses, context, sorts, sampler)
+        except _WalkLimit as exc:
+            return exhausted(exc)
         except SkipSample as exc:
             if isinstance(exc, Unsampleable):
                 report.unsampleable += 1
@@ -1126,6 +1227,8 @@ def _sample(
             if not _hypotheses_hold(hypotheses, context, sampler):
                 continue
             satisfied, witness, failing = _falsify(goal, context, sampler, reach)
+        except _WalkLimit as exc:
+            return exhausted(exc)
         except (Undecided, *_GAPS) as exc:
             _count_reach(report, reach)
             report.undecided += 1
@@ -1136,6 +1239,9 @@ def _sample(
             continue
         _count_reach(report, reach)
         report.valid += 1
+        for name in limited:
+            reached_sizes[name].add(context[name])
+            report.sampled_sizes[name] = sorted(reached_sizes[name])
         reached.add(key)
         decided.setdefault(key, assignment)
         if not satisfied:
@@ -1168,6 +1274,9 @@ def _sample(
             len(reached),
             undecided_reason,
         )
+    if report.valid == 0 and limited:
+        restricted = ", ".join(f"|{name}| <= {maximum}" for name in sorted(limited))
+        report.reason += f" within the sampled size range {restricted}"
     return report
 
 

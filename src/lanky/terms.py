@@ -2834,7 +2834,7 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
                 return
             if not self.is_exhaustive(domain):
                 walk.drew(domain)
-            for point in points:
+            for point in counted_points(points):
                 self.context[var.name] = point
                 here = unsure
                 try:
@@ -3265,6 +3265,35 @@ def _decline_sampled_sum(expr: Sum, walk: _Walk) -> None:
             "rather than enumerated, and a sum over draws is not the sum over "
             "the domain, so the statement is undecided here"
         )
+
+
+# A property draw counts actual binder visits and table entries. Other readers
+# use the same domains without changing their evaluation semantics.
+_POINT_COUNTER: ContextVar[Callable[[], None] | None] = ContextVar(
+    "lanky_point_counter", default=None
+)
+
+
+@contextmanager
+def count_walk_points(counter: Callable[[], None]) -> Iterator[None]:
+    token = _POINT_COUNTER.set(counter)
+    try:
+        yield
+    finally:
+        _POINT_COUNTER.reset(token)
+
+
+def counted_points(points: Iterable[Any]) -> Iterable[Any]:
+    counter = _POINT_COUNTER.get()
+    if counter is None:
+        return points
+
+    def walk() -> Iterator[Any]:
+        for point in points:
+            counter()
+            yield point
+
+    return walk()
 
 
 def binder_assignments(
