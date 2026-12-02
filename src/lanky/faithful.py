@@ -215,10 +215,8 @@ from lanky.terms import (
     code_reads,
     concrete_sorts,
     evaluate,
-    init_args,
     is_totalized,
     render,
-    sort_free_names,
     totalized,
 )
 from lanky.terms import Sum as SumTerm
@@ -236,6 +234,7 @@ from lanky.testing import (
     satisfy_hypotheses,
     statement_free_names,
     totalized_value,
+    walk_shape,
 )
 
 __all__ = [
@@ -2816,41 +2815,8 @@ def _extent(theorem: Any, codes: Sequence[Any], namespace: dict[str, Any]) -> _E
     a size takes a written value only up to the root of :data:`SIZE_POINTS`
     by how deeply the claim nests its domains and its families.
     """
-    sizes: set[str] = set()
-
-    def sort_depth(sort: Any) -> int:
-        if isinstance(sort, FinType):
-            names = sort_free_names(sort)
-            sizes.update(names)
-            return 1 if names else 0
-        if isinstance(sort, FnType):
-            return sort_depth(sort.domain) + sort_depth(sort.codomain)
-        if isinstance(sort, Refined):
-            return max(sort_depth(sort.base), *(term_depth(prop) for prop in sort.props))
-        if isinstance(sort, SumType):
-            return max((sort_depth(piece) for piece in sort.pieces), default=0)
-        return 0
-
-    def term_depth(expr: Any) -> int:
-        if isinstance(expr, Forall | Exists | SumTerm):
-            for _var, domain in expr.binders:
-                sort_depth(domain)
-            return len(expr.binders) + max(term_depth(expr.body), term_depth(expr.guard))
-        if isinstance(expr, prim.ExpressionNode):
-            return max((term_depth(child) for child in init_args(expr)), default=0)
-        if isinstance(expr, tuple | list):
-            return max((term_depth(item) for item in expr), default=0)
-        if isinstance(expr, LankyType):
-            return sort_depth(expr)
-        return 0
-
-    depth = max(
-        [
-            *(sort_depth(sort) for _, sort in theorem.variables),
-            *(term_depth(prop) for _, prop in theorem.hypotheses),
-            term_depth(theorem.goal),
-        ],
-        default=0,
+    sizes, depth = walk_shape(
+        theorem.variables, (prop for _, prop in theorem.hypotheses), theorem.goal
     )
     largest = max(MAX_NAT + 1, int(SIZE_POINTS ** (1 / depth))) if depth else SIZE_POINTS
     return _Extent(_written(codes, namespace), frozenset(sizes), largest)

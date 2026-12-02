@@ -95,11 +95,16 @@ class TestOracle:
             return fact.with_status(
                 fact.status, reason=f"{self.name} could not run: {exc}"
             )
+        scope = (
+            {"size_limits": report.size_limits, "sampled_sizes": report.sampled_sizes}
+            if report.size_limits else {}
+        )
         if not report.ok:
             return fact.with_status(
                 Status.REFUTED,
                 self.name,
                 counterexample=report.counterexample,
+                **scope,
                 samples=report.samples,
                 valid=report.valid,
                 reason=report.reason,
@@ -128,6 +133,7 @@ class TestOracle:
                 undecided=report.undecided or None,
                 unsampleable=report.unsampleable or None,
                 skipped=report.skipped or None,
+                **scope,
                 **goal,
             )
         extra = {"undecided": report.undecided} if report.undecided else {}
@@ -141,5 +147,6 @@ class TestOracle:
             samples=report.samples,
             valid=report.valid,
             **extra,
+            **scope,
             **goal,
         )
