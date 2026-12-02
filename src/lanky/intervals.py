@@ -93,7 +93,7 @@ from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
-from lanky.terms import Undecided, UndefinedValue
+from lanky.terms import Undecided, UndefinedValue, UnorderedComplex
 
 __all__ = [
     "AGREEMENT",
@@ -898,7 +898,9 @@ def compare(op: str, left: Any, right: Any) -> bool | None:
     """
     if isinstance(left, ComplexValue | complex) or isinstance(right, ComplexValue | complex):
         if op not in ("==", "!="):
-            raise TypeError(f"'{op}' is not defined between complex numbers, which have no order")
+            raise UnorderedComplex(
+                f"'{op}' is not defined between complex numbers, which have no order"
+            )
         if left is right:
             return op == "=="
         a, b = _parts(left), _parts(right)

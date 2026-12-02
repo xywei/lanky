@@ -395,6 +395,20 @@ def test_powers_in_the_exact_reading() -> None:
     assert compare("==", root**-2, Fraction(1, 2)) is None and agree(root**-2, Fraction(1, 2))
 
 
+def test_a_complex_order_leaves_a_connective_open_until_an_operand_settles_it() -> None:
+    ordered = x ** Fraction(1, 3) > 0
+    for prop in (ordered | (x <= 0), (x <= 0) | ordered):
+        report = check([("x", Real)], [], prop, 30)
+        assert report.ok and report.valid > 0 and not report.undecided
+    with exact_reading():
+        assert evaluate(ordered & (x > 0), {"x": -8}) is False
+        with pytest.raises(TypeError, match="complex numbers"):
+            evaluate(ordered | (x > 0), {"x": -8})
+    assert evaluate(ordered | (x <= 0), {"x": -8}) is True
+    with pytest.raises(TypeError):
+        evaluate(ordered, {"x": -8})
+
+
 def test_a_negative_base_to_a_power_that_is_not_an_integer_is_pythons_complex_value() -> None:
     """#89: ``(-8) ** Fraction(1, 3)`` is ``1 + √3 i``, the principal value Python computes.
 
