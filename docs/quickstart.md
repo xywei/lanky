@@ -1692,9 +1692,10 @@ extra) where it is installed, and the script it writes exchanges them:
 Lean checks it: an order that is wrong is an attempt that fails, never a
 proof. `mixed_product` is the Kronecker product's mixed product property,
 `(A (x) B)(C (x) D) = AC (x) BD` entry by entry, which is the same two steps
-with a product of two sums on the right. A sum with an `if`, a sum whose
-bound is another sum's binder (a triangle) and a sum over a sort are not
-exchanged this way.
+with a product of two sums on the right. For a triangle or an `if` guard,
+Lean checks that swapping the two axes preserves membership of every index
+pair. Filtered sums can also merge over addition and split by a predicate
+and its complement.
 
 `flattening` stays `tested`, and Lean is not asked: it says which factor of
 modepy's dense matrix comes last, `kron(H, kron(G, F))` with the first axis
