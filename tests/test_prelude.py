@@ -39,6 +39,17 @@ def test_fin_iterates_concretely() -> None:
     assert Fin[4].is_concrete
 
 
+def test_numpy_integer_bounds_enumerate_native_finite_domains() -> None:
+    import numpy as np
+
+    for value in (np.int16(3), np.uint64(3)):
+        domain = Fin[value]
+        assert domain.is_concrete
+        assert len(domain) == 3
+        assert list(domain) == [0, 1, 2]
+        assert sum(point for point in domain) == 3
+
+
 def test_fin_yields_one_generic_point_when_symbolic() -> None:
     n = Var("n")
     domain = Fin[n * 2]
