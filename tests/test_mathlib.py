@@ -2995,3 +2995,52 @@ def test_a_digit_outside_the_base_and_an_unrelated_flat_index_are_declined():
         statement_of(Forall(binders, f[bad // n % n] == f[bad // n % n]), mathlib=True)
     with pytest.raises(UnsupportedTerm, match="outside the domain"):
         statement_of(Forall(((n, Nat), (f, family), (i, Int)), f[i // n**2] == 0), mathlib=True)
+
+def _guarded_sum(kind):
+    f, g, pred = (Var(name) for name in ("f", "g", "pred"))
+    a, b = Var("a"), Var("b")
+    cells = Fin[n]
+    matrix = Fn[cells, cells, Real]
+    params = [(n, Nat), (f, matrix), (g, matrix), (pred, Fn[cells, cells, Bool])]
+    # Use both forms of a two-axis sum that the printer accepts.
+    forward = ((a, cells), (b, cells))
+    transposed = ((b, cells), (a, cells))
+    if kind == "triangle":
+        left = Sum(((a, cells),), Sum(((b, Fin[n-a]),), f[a, b] * g[a, b]))
+        right = Sum(((b, cells), (a, Fin[n-b])), f[a, b] * g[a, b])
+    elif kind == "filtered-exchange":
+        left = Sum(forward, f[a, b], (a + b < n) & pred[a, b])
+        right = Sum(transposed, f[a, b], pred[a, b] & (b + a < n))
+    elif kind == "partition":
+        left = Sum(forward, f[a, b], pred[a, b]) + Sum(forward, f[a, b], ~pred[a, b])
+        right = Sum(forward, f[a, b])
+    else:
+        left = Sum(forward, f[a, b] + g[a, b], pred[a, b])
+        right = Sum(forward, f[a, b], pred[a, b]) + Sum(forward, g[a, b], pred[a, b])
+    return Forall(tuple(params), left == right)
+
+
+@pytest.mark.parametrize("kind", ["triangle", "filtered-exchange", "partition", "distribute"])
+def test_mathlib_exchanges_dependent_or_filtered_sums(mathlib_oracle, kind):
+    from lanky.oracles.lean import domain_sum_scripts
+
+    term = _guarded_sum(kind)
+    claim = Fact(id="guarded", kind="claim", statement="guarded", term=term)
+    assert domain_sum_scripts(statement_of(term, mathlib=True))
+    result = mathlib_oracle.establish(claim)
+    assert result.status is Status.PROVED, result.provenance
+
+
+def test_exchanging_a_triangle_rejects_a_changed_summand(mathlib_oracle):
+    from lanky.oracles.lean import domain_sum_scripts
+
+    source = _guarded_sum("triangle")
+    current = source.body.right
+    shifted = Sum(current.binders, current.body + 1)
+    term = Forall(source.binders, source.body.left == shifted)
+    statement = statement_of(term, "altered", mathlib=True)
+    scripts = domain_sum_scripts(statement)
+    assert not any("sum_comm'" in script for script in scripts)
+    for script in scripts:
+        closed, _detail = mathlib_oracle.session.run(statement.source(script))
+        assert not closed
