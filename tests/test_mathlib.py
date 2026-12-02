@@ -2557,6 +2557,37 @@ def test_mathlib_proves_a_claim_for_every_order(mathlib_oracle: LeanOracle, clai
     assert "\ntheorem Lanky." in source
 
 
+def test_lean_checks_the_discovered_centre_and_storage_cases(mathlib_oracle: LeanOracle) -> None:
+    """The search gets only every_box's statement and must supply both base certificates."""
+    from dataclasses import replace
+
+    from lanky.check import import_path
+    from lanky.outline import found_proof
+
+    pytest.importorskip("sympy")
+    example = Path(__file__).resolve().parent.parent / "examples" / "every_box.py"
+    every_box = import_path(example).every_box
+    statement = statement_of(
+        every_box.term, "every_box_discovered", mathlib=True, hypotheses=every_box.hypothesis_names
+    )
+    (script,) = family_induction_scripts(statement)
+    closed, detail = mathlib_oracle.session.run(statement.source(script))
+    assert closed, detail
+    body = found_proof(every_box.fact(), statement, script)["body"]
+    assert body[1:5] == [
+        "    if a < 2 and a + b == 0:",
+        "        yield by(centre_copy, centre)",
+        "    elif a < 2:",
+        "        yield by(copies, stored)",
+    ]
+    assert "every_box.conclusion[i, a - 2, b + 2]" in body[-1]
+    # The centre and the recurrence leave positive stored orders unconstrained without copies.
+    terms = list(statement.hypothesis_terms)
+    copies = [name for name, _ in statement.hypotheses].index("copies")
+    terms[copies] = None
+    assert family_induction_scripts(replace(statement, hypothesis_terms=tuple(terms))) == []
+
+
 def test_lean_checks_a_certificate_and_refuses_a_wrong_one(mathlib_oracle: LeanOracle) -> None:
     """Python searches and Lean checks: a certificate with one sign wrong is no proof."""
     pytest.importorskip("sympy", reason="the search for the certificate is sympy's")
