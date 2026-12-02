@@ -150,3 +150,26 @@ def test_mathlib_checks_both_hankel_consequences_and_retains_their_sources(
         assert facts[source].id in facts[name].rests_on
         assert facts[source].is_cited and facts[source].status is Status.ASSUMED
         assert "DLMF" in facts[source].provenance["cite"]
+
+
+def test_sympy_reads_back_only_an_unambiguous_recognized_declaration():
+    sympy = pytest.importorskip("sympy")
+    mpmath = pytest.importorskip("mpmath")
+    from lanky import Complex
+    from lanky.cas import Untranslatable, from_sympy
+    from lanky.terms import OpaqueCall, Var
+
+    first = opaque("H", 2, evaluate=mpmath.hankel1, signature=Fn[Int, Real, Complex])
+    other = opaque("G", 2, evaluate=mpmath.hankel1, signature=Fn[Int, Real, Complex])
+    fake = opaque("hankel1", 2, evaluate=lambda n, z: z, signature=Fn[Int, Real, Complex])
+    n, z = sympy.symbols("n z")
+    value = sympy.hankel1(n, z)
+    point = Var("t")
+    term = from_sympy(value, {"z": point}, functions=(first,))
+    assert isinstance(term, OpaqueCall) and term.symbol is first and term.arguments[1] is point
+    with pytest.raises(Untranslatable, match="multiple opaque"):
+        from_sympy(value, functions=(first, other))
+    with pytest.raises(Untranslatable, match="no known SymPy interpretation"):
+        from_sympy(value, functions=(fake,))
+    with pytest.raises(Untranslatable, match="no lanky counterpart"):
+        from_sympy(value)
