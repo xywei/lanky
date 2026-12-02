@@ -449,6 +449,15 @@ raises its floor to match.
   `rests_on` of a file that imports it. A plugin keys its facts the same way,
   with `lanky.ledger.fact_id` and `lanky.check.module_name`.
   `examples/citation.py` is the worked case.
+- `opaque(name, arity, evaluate=..., signature=Fn[...])` declares a function
+  that can appear in annotations and run numerically. The default signature
+  takes complex arguments and returns a complex value. Lean binds a fresh
+  function parameter. When a claim explicitly `uses=` a cited recurrence
+  involving the same declaration, Lean takes that recurrence as a local
+  hypothesis and the ledger retains the citation. `examples/hankel_recurrence.py`
+  derives two identities from DLMF equations 10.6.1 and 10.6.3 this way.
+  SymPy recognizes the original Hankel callback. The exact property tester
+  requires an exact rational value or an enclosure from the evaluator.
 - `@rewrite`: a transformation as a claim. A function of no arguments returns
   `(source, target)`, `obligation=` names what has to hold between them, and
   the fact reads `source ~> target (obligation)`, with a `RewriteTerm` for an
@@ -590,8 +599,8 @@ raises its floor to match.
   true division, floats as the rationals Python holds, and `exp`, `log` and
   `sqrt` (`Real.exp` and the rest, and `Complex.exp`, `Complex.log` and
   `Complex.sqrt`). A complex `log` or `sqrt` is Python's principal branch
-  off its branch cut and not on it, so Lean proves a statement that takes
-  one only after it proves that every argument stays off the cut (#59). The
+  off its branch cut. Lean checks where the branch matters. A direct
+  `exp(log(z))` requires only `z != 0` (#59, #65). The
   ladder goes on to `norm_num`, `positivity`, `ring`, `field_simp`,
   `linarith` and `nlinarith`, and to an induction for a sum whose bound a
   natural parameter sets, so Gauss's sum in `examples/gauss.py` reads
@@ -736,9 +745,7 @@ raises its floor to match.
   found, nor is a base case that holds only because the goal's own guard
   excludes it, unless that guard is a lower bound on the order by a number
   (`n >= 1`): one by another variable, or by anything else, leaves its base
-  cases with no equation to combine. A function Mathlib does not have, a
-  Bessel or Hankel function, has no form yet in which its recurrence is
-  declared and a proof rests on it (#82).
+  cases with no equation to combine.
 - The exchange of finite sums reads a sum over a `Fin` with no `if`, whose
   bound mentions no other sum's binder: a filtered sum, a triangle
   (`for i in Fin[n] for j in Fin[i]`, whose sums `Finset.sum_comm` does not
@@ -752,11 +759,10 @@ raises its floor to match.
   reject. In Mathlib mode all but the last are printed, and what is still
   declined is a sum over `Nat`, a `Fin` with a real bound, a floor division or
   a remainder of a real, an order between complex numbers, and a complex
-  logarithm or square root that Lean cannot show stays off its branch cut:
-  each would be printed with a meaning Python does not give it. Showing that
-  takes the hypotheses and guards around the argument and two cheap attempts,
-  so `exp(log(z)) == z` for a nonzero `z`, true on both sides of the cut, is
-  declined all the same.
+  logarithm or square root whose branch may change the answer. Lean can use
+  preceding conjuncts and may prove an existential with one witness whose
+  entire predicate has safe readings. `use_tactic(claim, script, side_condition=0)`
+  supplies a proof for the first side condition. The replay file keeps it.
 - Over `Real` and `Complex` the tester's enclosures decide less than Lean
   does. Two enclosures can never show two transcendental numbers equal, so an
   equality counts as holding where the statement asserts it and its two sides

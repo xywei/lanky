@@ -111,7 +111,7 @@ from fractions import Fraction
 from typing import Any
 
 from lanky import by, claim
-from lanky.cas import from_sympy
+from lanky.cas import from_sympy, simplify_difference
 from lanky.check import module_name
 from lanky.ledger import Fact, Status, fact_id
 from lanky.oracles.lean import decline
@@ -216,12 +216,23 @@ class Reconstruction:
         points: int,
         digits: int,
         seed: int = 0,
+        parameters: tuple[str, ...] = (),
+        values: Any = Real,
+        functions: tuple = (),
         uses: Any = (),
         cite: str | None = None,
     ) -> None:
         self.fn = fn
         functools.update_wrapper(self, fn)
         self.kernel, self.order = kernel, order
+        if len(set(parameters)) != len(parameters) or any(
+            not name.isidentifier()
+            or name.startswith("stored_")
+            or name in ("x", "y", "a", "b", "D", "R", "p")
+            for name in parameters
+        ):
+            raise ValueError("a kernel parameter needs a distinct, unbound name")
+        self.parameters, self.values, self.functions = parameters, values, functions
         self.points, self.digits, self.seed = points, digits, seed
         self.uses = fact_ids(uses)
         self.cite = cite
@@ -246,10 +257,21 @@ class Reconstruction:
                 f"{self.qualname} at {self.where} checks sumpy's own wrangler, and sumpy "
                 f"is not importable here ({exc}); pip install sumpy"
             ) from exc
-        self.identifiers, self.stored, self.weights = _read_recurrence(wrangler)
-        self.derivatives = _derivatives(kernel, self.identifiers)
-        found = _read_pde(wrangler, self.identifiers, self.stored, self.weights)
+        self.identifiers, self.stored, self.weights = _read_recurrence(wrangler, parameters)
+        self.derivatives = _derivatives(kernel, self.identifiers, self.symbols())
+        found = _read_pde(wrangler, self.identifiers, self.stored, self.weights, parameters)
         self.pde, self.leading = found if found is not None else (None, None)
+
+    def symbols(self) -> dict[str, Any]:
+        """The kernel parameters are independent positive real numbers."""
+        import sympy
+
+        return {name: sympy.Symbol(name, positive=True) for name in self.parameters}
+
+    def point_domain(self) -> str:
+        names = ", ".join(f"{name} : Real" for name in (*self.parameters, "x", "y"))
+        guard = " and ".join([*(f"{name} > 0" for name in self.parameters), "x**2 + y**2 > 0"])
+        return f"{names} | {guard} |- "
 
     def statement(self, prefix: str = "", scope: str | None = None) -> str:
         """``reconstructed(a, b) == diff(G, x, a, y, b) for a + b <= p``, after ``prefix``."""
@@ -267,8 +289,7 @@ class Reconstruction:
             if mi == self.leading:
                 continue
             weight = -coefficient / self.pde[self.leading]
-            size = "" if abs(weight) == 1 else f"{abs(weight)}*"
-            parts.append(f"{'-' if weight < 0 else '+'} {size}{_shifted('reconstructed', mi)}")
+            parts.append(_weighted_text(weight, _shifted("reconstructed", mi)))
         right = " ".join(parts)
         right = right[2:] if right.startswith("+ ") else "-" + right[2:]
         return f"{left} == {right}"
@@ -278,8 +299,7 @@ class Reconstruction:
         assert self.pde is not None
         parts = []
         for mi, coefficient in self.pde.items():
-            size = "" if abs(coefficient) == 1 else f"{abs(coefficient)}*"
-            parts.append(f"{'-' if coefficient < 0 else '+'} {size}{_derivative_name(mi)}")
+            parts.append(_weighted_text(coefficient, _derivative_name(mi)))
         text = " ".join(parts)
         text = text[2:] if text.startswith("+ ") else "-" + text[2:]
         return f"{text} == 0"
@@ -289,8 +309,7 @@ class Reconstruction:
         assert self.pde is not None
         parts = []
         for mi, coefficient in self.pde.items():
-            size = "" if abs(coefficient) == 1 else f"{abs(coefficient)}*"
-            parts.append(f"{'-' if coefficient < 0 else '+'} {size}{_differentiated(mi)}")
+            parts.append(_weighted_text(coefficient, _differentiated(mi)))
         text = " ".join(parts)
         text = text[2:] if text.startswith("+ ") else "-" + text[2:]
         return f"{text} == 0"
@@ -299,7 +318,7 @@ class Reconstruction:
         """The cited step, as the ledger says it: the PDE, differentiated, at every order."""
         name = self.label.removesuffix(" at every order")
         return (
-            f"x : Real, y : Real | x**2 + y**2 > 0 |- every order: "
+            f"{self.point_domain()}every order: "
             f"{self.every_derivative_text()} for every a, b, with G = {self.kernel_text}: "
             f"{name} differentiated a times in x and b times in y"
         )
@@ -310,7 +329,7 @@ class Reconstruction:
         import sympy
 
         x, y = sympy.symbols("x y", real=True)
-        return str(self.kernel(x, y, sympy))
+        return str(self.kernel(x, y, sympy, **self.symbols()))
 
     def combination(self, index: int, values: Any, number: Any = None) -> Any:
         """Coefficient ``index`` as the wrangler reconstructs it from ``values`` of the stored.
@@ -347,19 +366,23 @@ class Reconstruction:
     def term(self) -> Forall:
         """The claim as one statement over ``x`` and ``y``, an equation per coefficient."""
         x, y = Var("x"), Var("y")
-        names = {"x": x, "y": y}
-        direct = [from_sympy(derivative, names) for derivative in self.derivatives]
+        names = {name: Var(name) for name in self.parameters} | {"x": x, "y": y}
+        direct = [from_sympy(value, names, functions=self.functions) for value in self.derivatives]
         stored = [direct[self.identifiers.index(mi)] for mi in self.stored]
         equations = []
         for index in range(len(self.identifiers)):
             parts = [
-                derivative if weight == 1 else Product((weight, derivative))
+                derivative if weight == 1 else Product((from_sympy(weight, names), derivative))
                 for place, weight in self.weights[index].items()
                 for derivative in (stored[place],)
             ]
             reconstructed = parts[0] if len(parts) == 1 else Add(tuple(parts))
             equations.append(Comparison(reconstructed, "==", direct[index]))
-        return Forall(((x, Real), (y, Real)), LogicalAnd(tuple(equations)), x**2 + y**2 > 0)
+        guards = tuple(names[name] > 0 for name in self.parameters) + (x**2 + y**2 > 0,)
+        return Forall(
+            tuple((variable, Real) for variable in names.values()), LogicalAnd(tuple(equations)),
+            guards[0] if len(guards) == 1 else LogicalAnd(guards),
+        )
 
     def every_order_term(self) -> Forall:
         """The claim for every order: a table that follows the recurrence is the derivatives'.
@@ -373,14 +396,15 @@ class Reconstruction:
         assert self.pde is not None and self.leading is not None
         a, b = Var("a"), Var("b")
         derivatives, reconstructed = Var("D"), Var("R")
-        table = Fn[Nat, Fn[Nat, Real]]
+        table = Fn[Nat, Fn[Nat, self.values]]
+        names = {name: Var(name) for name in self.parameters}
         orders = ((a, Nat), (b, Nat))
 
         def at(family: Var, shift: tuple[int, int]) -> Any:
             return family(a + shift[0] if shift[0] else a)(b + shift[1] if shift[1] else b)
 
-        def weighted(weight: Fraction, term: Any) -> Any:
-            return term if weight == 1 else Product((_number(weight), term))
+        def weighted(weight: Any, term: Any) -> Any:
+            return term if weight == 1 else Product((from_sympy(weight, names), term))
 
         def total(parts: list[Any]) -> Any:
             return parts[0] if len(parts) == 1 else Add(tuple(parts))
@@ -417,8 +441,9 @@ class Reconstruction:
             ),
         )
         goal = Forall(orders, Comparison(at(reconstructed, (0, 0)), "==", at(derivatives, (0, 0))))
+        binders = tuple((var, Real) for var in names.values())
         return Forall(
-            ((derivatives, table), (reconstructed, table)),
+            (*binders, (derivatives, table), (reconstructed, table)),
             goal,
             LogicalAnd((pde, stored, recurrence)),
         )
@@ -470,7 +495,7 @@ class Reconstruction:
             self._fact("sampled", str(Sampled(self)), Sampled(self)),
             self._fact(
                 "symbolic",
-                self.statement("x : Real, y : Real | x**2 + y**2 > 0 |- "),
+                self.statement(self.point_domain()),
                 self.term(),
             ),
         ]
@@ -521,11 +546,10 @@ class Reconstruction:
 
     def simplified(self) -> list[Any]:
         """What sympy simplifies the difference of the two sides of each equation to."""
-        import sympy
 
         stored = [self.derivatives[self.identifiers.index(mi)] for mi in self.stored]
         return [
-            sympy.simplify(self.combination(index, stored) - self.derivatives[index])
+            simplify_difference(self.combination(index, stored) - self.derivatives[index])
             for index in range(len(self.identifiers))
         ]
 
@@ -573,19 +597,31 @@ class Reconstruction:
         found = None
         with mpmath.workdps(self.digits):
             tolerance = _mpf(self.tolerance)
-            for x, y in self.draws():
+            for sample, (x, y) in enumerate(self.draws()):
+                parameters = {
+                    name: Fraction(sample + place + 1, place + 2)
+                    for place, name in enumerate(self.parameters)
+                }
+                native = {name: _mpf(value) for name, value in parameters.items()}
+                substitutions = {self.symbols()[name]: value for name, value in parameters.items()}
+
+                def number(weight: Any, at: Any = substitutions) -> Any:
+                    value = weight.subs(at) if hasattr(weight, "subs") else weight
+                    return _mpf(value)
+
+                def kernel(u: Any, v: Any, at: Any = native) -> Any:
+                    return self.kernel(u, v, mpmath, **at)
+
                 point = (_mpf(x), _mpf(y))
-                values = [
-                    mpmath.diff(lambda u, v: self.kernel(u, v, mpmath), point, mi)
-                    for mi in self.identifiers
-                ]
+                values = [mpmath.diff(kernel, point, mi) for mi in self.identifiers]
                 stored = [values[self.identifiers.index(mi)] for mi in self.stored]
                 for index, mi in enumerate(self.identifiers):
-                    reconstructed = self.combination(index, stored, _mpf)
+                    reconstructed = self.combination(index, stored, number)
                     gap = difference(reconstructed, values[index])
                     largest[index] = max(largest[index], gap)
                     if found is None and gap > tolerance:
                         found = {
+                            **parameters,
                             "x": x,
                             "y": y,
                             "a": mi[0],
@@ -632,13 +668,43 @@ def _mpf(value: int | Fraction) -> Any:
     return mpmath.mpf(value.numerator) / value.denominator
 
 
-def _read_recurrence(wrangler: Any) -> tuple[list[tuple[int, int]], list[tuple[int, int]], list]:
+def _coefficient(value: Any, parameters: tuple[str, ...]) -> Any:
+    """An exact rational or polynomial in the explicitly declared real parameters."""
+    import sympy
+
+    if value.has(sympy.Float):
+        raise ValueError(f"{value} has an approximate coefficient")
+    if value.is_Rational:
+        return Fraction(int(value.p), int(value.q))
+    symbols = {name: sympy.Symbol(name, positive=True) for name in parameters}
+    if not parameters or any(s.name not in symbols for s in value.free_symbols):
+        raise ValueError(f"{value} is not a polynomial in {parameters}")
+    value = value.xreplace({s: symbols[s.name] for s in value.free_symbols})
+    try:
+        return sympy.Poly(value, *symbols.values(), domain=sympy.QQ).as_expr()
+    except (sympy.PolynomialError, sympy.CoercionFailed) as exc:
+        raise ValueError(f"{value} is not a rational polynomial in {parameters}") from exc
+
+
+def _weighted_text(weight: Any, term: str) -> str:
+    import sympy
+
+    coefficient = sympy.sympify(weight)
+    negative = coefficient.could_extract_minus_sign()
+    size = -coefficient if negative else coefficient
+    factor = "" if size == 1 else f"({size})*" if size.is_Add else f"{size}*"
+    return f"{'-' if negative else '+'} {factor}{term}"
+
+
+def _read_recurrence(
+    wrangler: Any, parameters: tuple[str, ...] = ()
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]], list]:
     """The coefficients, the stored ones, and the weights the wrangler reconstructs each by.
 
     The wrangler is handed a symbol for each stored derivative, and returns
     each coefficient as a combination of them, in sympy or SymEngine,
-    whichever sumpy uses. That combination has to be linear, with rational
-    weights and nothing else in it, which is checked rather than assumed.
+    whichever sumpy uses. The combination is linear in the stored derivatives.
+    Weights must lie in the rational polynomial ring on the named parameters.
     """
     import sumpy.symbolic as backend
     import sympy
@@ -660,20 +726,19 @@ def _read_recurrence(wrangler: Any) -> tuple[list[tuple[int, int]], list[tuple[i
             coefficient = polynomial.coeff_monomial(symbol)
             if coefficient == 0:
                 continue
-            if not isinstance(coefficient, sympy.Rational):
-                raise ValueError(f"the wrangler weighs {symbol} by {coefficient} in {mi}")
-            weight[place] = (
-                int(coefficient)
-                if coefficient.q == 1
-                else Fraction(int(coefficient.p), int(coefficient.q))
-            )
+            try:
+                value = _coefficient(coefficient, parameters)
+            except ValueError as exc:
+                raise ValueError(f"the wrangler weighs {symbol} by {coefficient} in {mi}") from exc
+            weight[place] = _number(value) if isinstance(value, Fraction) else value
         weights.append(weight)
     return identifiers, stored, weights
 
 
 def _read_pde(
-    wrangler: Any, identifiers: list[tuple[int, int]], stored: list[tuple[int, int]], weights: list
-) -> tuple[dict[tuple[int, int], Fraction], tuple[int, int]] | None:
+    wrangler: Any, identifiers: list[tuple[int, int]], stored: list[tuple[int, int]], weights: list,
+    parameters: tuple[str, ...] = (),
+) -> tuple[dict[tuple[int, int], Any], tuple[int, int]] | None:
     """The PDE the wrangler reconstructs by, and the derivative it is solved for; or ``None``.
 
     The PDE is the one sumpy declares for the wrangler's kernel
@@ -689,7 +754,7 @@ def _read_pde(
     a stored coefficient is itself, and every other is the recurrence's
     combination of the weights it names. ``None``, and no claim for every
     order, for a wrangler with no kernel to read a PDE off, a PDE with a
-    coefficient that is not a rational number (Helmholtz's ``k``), a stored
+    coefficient outside the declared polynomial ring, a stored
     set no derivative of the PDE gives, a recurrence that reaches past the
     order for some coefficient, where the wrangler cannot follow it, or
     weights that do not follow the recurrence: the rows at points and as
@@ -707,16 +772,23 @@ def _read_pde(
         return None
     if len(operator.eqs) != 1:
         return None
-    pde: dict[tuple[int, int], Fraction] = {}
+    pde: dict[tuple[int, int], Any] = {}
     for derivative, coefficient in operator.eqs[0].items():
         value = sympy.sympify(coefficient)
-        if getattr(derivative, "vec_idx", 0) != 0 or not value.is_Rational:
+        if getattr(derivative, "vec_idx", 0) != 0:
             return None
-        pde[tuple(derivative.mi)] = Fraction(int(value.p), int(value.q))
+        try:
+            coefficient = _coefficient(value, parameters)
+        except ValueError:
+            return None
+        if coefficient != 0:
+            pde[tuple(derivative.mi)] = coefficient
     # in a fixed order, x's before y's, whatever order sumpy keeps them in
     pde = dict(sorted(pde.items(), reverse=True))
     kept = set(stored)
     for leading in pde:
+        if not isinstance(pde[leading], Fraction):
+            continue  # solving for this row would require dividing by a parameter polynomial
         shifts = {mi for mi in identifiers if all(m >= n for m, n in zip(mi, leading, strict=True))}
         if set(identifiers) - shifts == kept:
             break
@@ -739,8 +811,11 @@ def _read_pde(
                 for stored_place, weight in weights[place[source]].items():
                     share = -coefficient / pde[leading] * weight
                     expected[stored_place] = expected.get(stored_place, 0) + share
-        actual = {key: Fraction(value) for key, value in weights[index].items() if value != 0}
-        if {key: value for key, value in expected.items() if value != 0} != actual:
+        actual = weights[index]
+        if any(
+            sympy.expand(expected.get(i, 0) - actual.get(i, 0)) != 0
+            for i in expected.keys() | actual.keys()
+        ):
             return None
     return pde, leading
 
@@ -767,14 +842,16 @@ def _number(value: Fraction) -> int | Fraction:
     return int(value) if value.denominator == 1 else value
 
 
-def _derivatives(kernel: Any, identifiers: list[tuple[int, int]]) -> list[Any]:
+def _derivatives(
+    kernel: Any, identifiers: list[tuple[int, int]], parameters: dict[str, Any] | None = None
+) -> list[Any]:
     """sympy's derivative of the kernel for each multi-index, over real ``x`` and ``y``."""
     import sympy
 
     x, y = sympy.symbols("x y", real=True)
     out = []
     for a, b in identifiers:
-        derivative = kernel(x, y, sympy)
+        derivative = kernel(x, y, sympy, **(parameters or {}))
         if a:
             derivative = derivative.diff(x, a)
         if b:
@@ -856,6 +933,9 @@ def reconstructs(
     cite: str | None = None,
     points: int = POINTS,
     digits: int = DIGITS,
+    parameters: tuple[str, ...] = (),
+    values: Any = Real,
+    functions: tuple = (),
 ) -> Any:
     """Claim that the wrangler the decorated function returns reconstructs ``kernel``'s derivatives.
 
@@ -866,7 +946,10 @@ def reconstructs(
     names what the claim for every order rests on, as ``@claim(uses=...)``
     does: the kernel's harmonicity. ``cite`` is where the step from it to
     every derivative is taken from, which the claim then rests on instead
-    (see :meth:`Reconstruction.facts`).
+    (see :meth:`Reconstruction.facts`). Named ``parameters`` are positive real
+    kernel arguments and may occur polynomially in the PDE and weights.
+    ``values`` is the scalar type of both tables and ``functions`` identifies
+    opaque declarations in the kernel's SymPy derivatives.
     """
 
     def decorate(fn: Any) -> Reconstruction:
@@ -874,6 +957,9 @@ def reconstructs(
             fn,
             kernel=kernel,
             order=order,
+            parameters=parameters,
+            values=values,
+            functions=functions,
             points=points,
             digits=digits,
             uses=uses,
@@ -922,9 +1008,7 @@ def _combination_text(claim: Reconstruction, index: int) -> str:
         return "stored"
     parts = []
     for place, weight in weights.items():
-        sign = "-" if weight < 0 else "+"
-        size = "" if abs(weight) == 1 else f"{abs(weight)}*"
-        parts.append(f"{sign} {size}{claim.stored[place]}")
+        parts.append(_weighted_text(weight, str(claim.stored[place])))
     text = " ".join(parts)
     return text[2:] if text.startswith("+ ") else "-" + text[2:]
 

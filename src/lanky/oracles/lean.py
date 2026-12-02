@@ -323,6 +323,22 @@ _NONZERO_CLOSERS = (
     "| (intro; linarith) | (intro; nlinarith) | (intro; positivity)"
 )
 
+# A shifted complex number cannot vanish when substituting its only possible
+# zero contradicts a norm bound on the original number.
+_SHIFT_NONZERO = "intro h; rw [_root_.add_eq_zero_iff_eq_neg] at h; subst_vars; norm_num at *"
+_WITNESS = "first " + " ".join(
+    f"| (refine ⟨{point}, ?_⟩ <;> norm_num <;> done)" for point in ("1", "0", "-1", "2")
+)
+
+
+def _nonzero(statement: LeanStatement) -> str:
+    ext = statement.qualified("Complex.ext_iff")
+    return (
+        f"first | assumption | ({_SHIFT_NONZERO}; done) "
+        f"| (simp [{ext}] <;> {_NONZERO_CLOSERS}; done)"
+    )
+
+
 #: :data:`_CLOSERS`, with Mathlib's closing tactics after the core ones.
 _MATHLIB_CLOSERS = (
     f"{_CLOSERS} | linarith | nlinarith | positivity | (ring_nf; done) "
@@ -2706,6 +2722,22 @@ def tactic_ladder(
             ladder += fiber_scripts(statement)
         if not refuting and _takes_parts(statement):
             ladder += part_scripts(statement)
+        if statement.side_conditions and not refuting:
+            goal = statement.goal_term
+            if isinstance(goal, Exists):
+                ladder.append(_WITNESS)
+            if isinstance(goal, prim.Comparison) and goal.operator == "==":
+                left = goal.left
+                if isinstance(left, Elementary) and left.function == "exp":
+                    exp_log = statement.qualified("Complex.exp_log")
+                    ladder.append(f"apply {exp_log}\n{_nonzero(statement)}")
+                if isinstance(left, prim.Product) and any(
+                    isinstance(child, Elementary) and child.function == "sqrt"
+                    for child in left.children
+                ):
+                    sqrt = statement.qualified("Complex.sqrt")
+                    lemma = statement.qualified("Complex.cpow_nat_inv_pow")
+                    ladder.append(f"rw [← _root_.sq, {sqrt}]\nexact {lemma} _ (n := 2) (by decide)")
         lemmas = tuple(map(statement.qualified, _ELEMENTARY_LEMMAS))
         ladder += _mathlib_tactics(lemmas, refuting)
         if statement.side_conditions and not refuting:
@@ -3120,16 +3152,38 @@ class _Unkept(Exception):
     """An answer the cache does not hold, and no stop record passes over: Lean has to be asked."""
 
 
-def _claim_questions(statement: LeanStatement, ladder: list[str]) -> list[str]:
-    """Every declaration a claim may send, in order: its side conditions', then its ladder's.
+def _condition_sources(
+    condition: LeanStatement, index: int, pins: dict[int, str]
+) -> list[str]:
+    if index in pins:
+        return [condition.source(pins[index])]
+    scripts = []
+    body = condition.goal_term
+    while isinstance(body, Forall):
+        body = body.body
+    if isinstance(body, prim.Comparison) and body.operator == "!=":
+        scripts.append(_nonzero(condition))
+    if isinstance(body, prim.LogicalOr) and any(
+        isinstance(child, Exists) for child in body.children
+    ):
+        # A pointwise proof on the first arm also works when no witness is
+        # readily computed. On the other arm Lean checks the complete witness.
+        scripts.append(
+            f"intros\nfirst | (right; {_WITNESS}) "
+            f"| (left; intros; try norm_num; {_OFF_THE_CUT_CLOSERS}; done)"
+        )
+    scripts.extend(f"intros\n{tactic}" for tactic in SIDE_CONDITION_TACTICS)
+    return [condition.source(script) for script in scripts]
 
-    What a stop record of the claim is kept under (:meth:`ProofCache.stop`),
-    so that another ladder, of another lanky, finds none.
-    """
+
+def _claim_questions(
+    statement: LeanStatement, ladder: list[str], pins: dict[int, str]
+) -> list[str]:
+    """The declarations Lean may receive, including individually pinned conditions."""
     sources = [
-        condition.source(f"intros\n{tactic}")
-        for condition in statement.side_conditions
-        for tactic in SIDE_CONDITION_TACTICS
+        source
+        for index, condition in enumerate(statement.side_conditions)
+        for source in _condition_sources(condition, index, pins)
     ]
     return sources + [statement.source(tactic) for tactic in ladder]
 
@@ -3175,6 +3229,7 @@ def claim_statement(fact: Fact, mathlib: bool | None) -> LeanStatement:
         fact.owner or fact.id,
         mathlib=mathlib,
         hypotheses=hypothesis_names(fact),
+        opaque_premises=tuple(p for p in fact.opaque_premises if p[0] in fact.rests_on),
         citable=True,
     )
 
@@ -3228,6 +3283,7 @@ class LeanOracle:
         self._sessions: dict[str | None, LeanSession] = {}
         #: ``fact id -> tactic script``, consulted before the ladder.
         self.tactics: dict[str, str] = {}
+        self.side_tactics: dict[str, dict[int, str]] = {}
         #: ``fact id -> certificate hook``, asked by the family induction in
         #: place of lanky's search (see :func:`use_certificate`).
         self.certificates: dict[str, Finder] = {}
@@ -3601,6 +3657,20 @@ class LeanOracle:
         if self.proofs is None:
             self.proofs = ProofCache(default_proof_cache_dir())
         # the ladder is Python's, and the same whether Lean is asked or the cache
+        pins = self.side_tactics.get(fact.id, {})
+        for index, script in pins.items():
+            said = refused_account(script)
+            if said is not None:
+                return fact.with_status(
+                    fact.status, lean_declined=said["reason"],
+                    declined=f"{self.name}: {said['reason']}", tactic_refused=said,
+                )
+            if index >= len(statement.side_conditions):
+                count = len(statement.side_conditions)
+                reason = f"pinned side condition {index} exceeds the statement's {count} conditions"
+                return fact.with_status(
+                    fact.status, lean_declined=reason, declined=f"{self.name}: {reason}"
+                )
         override = self.tactics.get(fact.id)
         library = False
         if override is None:
@@ -3653,7 +3723,7 @@ class LeanOracle:
         short: list[str] = []
         proved: str | None = None
         outcome: dict[str, Any] | None
-        conditions, declined = self._side_conditions(statement, until, short)
+        conditions, declined = self._side_conditions(statement, pins, until, short)
         if declined is not None:
             if session.error is not None:
                 return fact.with_status(fact.status, lean_tried=0, lean_reason=session.error)
@@ -3782,7 +3852,7 @@ class LeanOracle:
             if key is not None:
                 self.proofs.stop(
                     key,
-                    _claim_questions(statement, ladder),
+                    _claim_questions(statement, ladder, self.side_tactics.get(fact.id, {})),
                     budget,
                     session.timeout,
                     {"fields": outcome},
@@ -3874,7 +3944,7 @@ class LeanOracle:
         cache = self.proofs
         if cache is None:
             return None
-        questions = _claim_questions(statement, ladder)
+        questions = _claim_questions(statement, ladder, self.side_tactics.get(fact.id, {}))
         stop: dict | None | bool = False
 
         def read(source: str) -> tuple[bool, str] | None:
@@ -3899,10 +3969,10 @@ class LeanOracle:
 
         try:
             conditions: list[str] = []
-            for condition in statement.side_conditions:
+            pins = self.side_tactics.get(fact.id, {})
+            for index, condition in enumerate(statement.side_conditions):
                 closing = None
-                for tactic in SIDE_CONDITION_TACTICS:
-                    source = condition.source(f"intros\n{tactic}")
+                for source in _condition_sources(condition, index, pins):
                     kept = read(source)
                     if kept is not None and kept[0]:
                         closing = source
@@ -3941,6 +4011,7 @@ class LeanOracle:
     def _side_conditions(
         self,
         statement: LeanStatement,
+        pins: dict[int, str],
         until: float | None = None,
         short: list[str] | None = None,
     ) -> tuple[list[str], str | None]:
@@ -3959,10 +4030,9 @@ class LeanOracle:
         """
         session = self.session
         proved: list[str] = []
-        for condition in statement.side_conditions:
+        for index, condition in enumerate(statement.side_conditions):
             closing = None
-            for tactic in SIDE_CONDITION_TACTICS:
-                source = condition.source(f"intros\n{tactic}")
+            for source in _condition_sources(condition, index, pins):
                 closed, detail, _cached, answered = self._ask(session, source, until)
                 if closed:
                     closing = source
@@ -4722,8 +4792,11 @@ class LeanOracle:
 # }}}
 
 
-def use_tactic(claim: Any, script: str) -> None:
+def use_tactic(claim: Any, script: str, *, side_condition: int | None = None) -> None:
     """Pin the tactic script for one claim, bypassing the ladder.
+
+    Set ``side_condition`` to a zero-based index to pin that condition's
+    script. Every other condition and the main theorem use their own proofs.
 
     The escape hatch for a statement the ladder cannot find a proof of. It takes
     a :class:`~lanky.theory.Theorem`, a :class:`~lanky.ledger.Fact` or a fact id,
@@ -4758,8 +4831,13 @@ def use_tactic(claim: Any, script: str) -> None:
           Fix: take #exit out; lanky writes every command around the script, and
           lanky check --show-lean prints them.
     """
+    if side_condition is not None and (type(side_condition) is not int or side_condition < 0):
+        raise ValueError("side_condition must be a zero-based index")
     fact_id = _claim_id(claim)
     for oracle in _lean_oracles():
+        if side_condition is not None:
+            oracle.side_tactics.setdefault(fact_id, {})[side_condition] = script
+            continue
         # screened where it is used: lanky check says why in the ledger, and
         # forgets a refused script after the check (refused_scripts)
         oracle.tactics[fact_id] = script
@@ -4802,6 +4880,11 @@ def refused_scripts() -> dict[str, dict[str, str]]:
             said = refused_account(script)
             if said is not None:
                 found.setdefault(fact_id, said)
+        for fact_id, pins in oracle.side_tactics.items():
+            for script in pins.values():
+                said = refused_account(script)
+                if said is not None:
+                    found.setdefault(fact_id, said)
     return found
 
 
@@ -4813,6 +4896,7 @@ def forget_scripts(fact_ids: Any) -> None:
         if isinstance(oracle, LeanOracle):
             for fact_id in fact_ids:
                 oracle.tactics.pop(fact_id, None)
+                oracle.side_tactics.pop(fact_id, None)
 
 
 def use_certificate(claim: Any, finder: Finder) -> None:

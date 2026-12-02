@@ -1253,15 +1253,15 @@ decided (heuristic)                    tested               cas     sumpy_recurr
                                                                                                                 | away: x**2 + y**2 > 0
                                                                                                                 |- (1 - 2*x**2 / (x**2 + y**2)) / (x**2 + y**2) + (1 - 2*y**2 / (x**2 + y**2)) / (x**2 + y**2) == 0
 tested                                 tested               python  sumpy_recurrence.py:153  harmonic           the term computes what the annotations compute
-tested                                 tested               mpmath  sumpy_recurrence.py:894  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-decided (heuristic)                    decided (heuristic)  cas     sumpy_recurrence.py:894  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
+tested                                 tested               mpmath  sumpy_recurrence.py:980  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
+decided (heuristic)                    decided (heuristic)  cas     sumpy_recurrence.py:980  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
                                                                                                                   == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-assumed (cited)                        assumed              -       sumpy_recurrence.py:894  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
+assumed (cited)                        assumed              -       sumpy_recurrence.py:980  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
                                                                                                                   diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b,
                                                                                                                   with G = log(sqrt(x**2 + y**2)): harmonic differentiated a times in x and b times in y
-assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:894  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
+assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:980  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
                                                                                                                   by reconstructed(a + 2, b) == -reconstructed(a, b + 2)
-assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:894  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
+assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:980  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
                                                                                                                   by reconstructed(a + 2, b) == -reconstructed(a, b + 2) inside it
 
 7 facts: 3 assumed, 2 decided, 2 tested
@@ -1269,12 +1269,12 @@ assumed under harmonic at every order  assumed              -       sumpy_recurr
 WITHOUT LEAN: harmonic and compressed_taylor are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
 WITHOUT MATHLIB: harmonic and compressed_taylor are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 
-CITED compressed_taylor at sumpy_recurrence.py:894: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6
+CITED compressed_taylor at sumpy_recurrence.py:980: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6
 
-WARNING compressed_taylor at sumpy_recurrence.py:894: hypotheses never satisfied in 4000 draws
+WARNING compressed_taylor at sumpy_recurrence.py:980: hypotheses never satisfied in 4000 draws
   no oracle could show them inconsistent, so the claim may be vacuous
 
-WARNING compressed_taylor at sumpy_recurrence.py:894: hypotheses never satisfied in 4000 draws
+WARNING compressed_taylor at sumpy_recurrence.py:980: hypotheses never satisfied in 4000 draws
   no oracle could show them inconsistent, so the claim may be vacuous
 
 NOT CHECKED harmonic at sumpy_recurrence.py:153: without Lean, each step of its proof was tested at drawn points instead (line 161).
@@ -1450,12 +1450,13 @@ account):
   complex `log` and `sqrt` are `cmath`'s principal branches off the branch
   cut, the non-positive real axis, and not on it: `cmath` picks a side of the
   cut by the sign of a zero imaginary part, and Lean's `ℂ` has no signed
-  zero. So a statement that takes one comes with side conditions, that every
-  argument stays off the cut, which Lean proves from the hypotheses and
-  guards around it before it tries the statement; when it cannot, the
-  statement is declined, and the reason names the side condition. With
-  `y != 0` among the hypotheses, `sqrt(x + y * 1j) ** 2 == x + y * 1j` is
-  proved, and `exp(log(z)) == z` over every nonzero `z` is declined. The
+  zero. The replay file contains the conditions under which the readings
+  agree. A raw logarithm needs an off-cut argument. A direct `exp(log(z))`
+  needs only `z != 0` because the two logarithm branches have the same
+  exponential. A preceding conjunct can supply a guard, and an existential
+  can exhibit a point where both the conditions and the full predicate hold.
+  `use_tactic(claim, script, side_condition=0)` pins the first condition's proof.
+  With `y != 0`, `sqrt(x + y * 1j) ** 2 == x + y * 1j` is proved. The
   tester reads them as `cmath`'s principal branches too, enclosed off the cut
   and undecided on it. At a number they are Python's `math` and `cmath`
   functions, so the file still runs.
@@ -1509,25 +1510,25 @@ proved                                tested               lean    sumpy_recurre
                                                                                                                |- (1 - 2*x**2 / (x**2 + y**2)) / (x**2 + y**2) + (1 - 2*y**2 / (x**2 + y**2)) / (x**2 + y**2) == 0
                                                                                                                by its proof, sumpy_recurrence.py:160-162: 2 steps
 tested                                tested               python  sumpy_recurrence.py:153  harmonic           the term computes what the annotations compute
-tested                                tested               mpmath  sumpy_recurrence.py:894  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-decided (heuristic)                   decided (heuristic)  cas     sumpy_recurrence.py:894  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
+tested                                tested               mpmath  sumpy_recurrence.py:980  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
+decided (heuristic)                   decided (heuristic)  cas     sumpy_recurrence.py:980  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
                                                                                                                  == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-assumed (cited)                       assumed              -       sumpy_recurrence.py:894  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
+assumed (cited)                       assumed              -       sumpy_recurrence.py:980  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
                                                                                                                  diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b,
                                                                                                                  with G = log(sqrt(x**2 + y**2)): harmonic differentiated a times in x and b times in y
-proved under harmonic at every order  assumed              lean    sumpy_recurrence.py:894  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
+proved under harmonic at every order  assumed              lean    sumpy_recurrence.py:980  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
                                                                                                                  by reconstructed(a + 2, b) == -reconstructed(a, b + 2)
-proved under harmonic at every order  assumed              lean    sumpy_recurrence.py:894  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
+proved under harmonic at every order  assumed              lean    sumpy_recurrence.py:980  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
                                                                                                                  by reconstructed(a + 2, b) == -reconstructed(a, b + 2) inside it
 
 7 facts: 1 assumed, 1 decided, 3 proved, 2 tested
 
-CITED compressed_taylor at sumpy_recurrence.py:894: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6
+CITED compressed_taylor at sumpy_recurrence.py:980: R. Kress, Linear Integral Equations, 3rd ed., Springer, 2014, ch. 6
 
-WARNING compressed_taylor at sumpy_recurrence.py:894: hypotheses never satisfied in 4000 draws
+WARNING compressed_taylor at sumpy_recurrence.py:980: hypotheses never satisfied in 4000 draws
   no oracle could show them inconsistent, so the claim may be vacuous
 
-WARNING compressed_taylor at sumpy_recurrence.py:894: hypotheses never satisfied in 4000 draws
+WARNING compressed_taylor at sumpy_recurrence.py:980: hypotheses never satisfied in 4000 draws
   no oracle could show them inconsistent, so the claim may be vacuous
 ```
 
