@@ -1010,9 +1010,15 @@ def test_the_mathlib_ladder_follows_the_core_one() -> None:
     assert "Finset.insert_Ico_right_eq_Ico_add_one" in script
     assert "first | (have hih := ih (by omega)) | (have hih := ih) | skip" in script
     assert tactic_ladder(statement_of(gauss.term, "gauss", mathlib=True))[-1] == script
-    # a complex logarithm or square root gets two more whole-goal attempts (#59),
-    # the second with a discharger that reads the hypotheses
+    # The composition uses exp_log directly, then retains the general Mathlib attempts.
     ladder = tactic_ladder(statement_of(exp_log_off_the_cut.term, "e", mathlib=True))
+    special = ladder.pop(len(BASE_TACTICS))
+    assert special.startswith("apply Complex.exp_log\n")
+    assert ladder[: len(BASE_TACTICS) + len(MATHLIB_TACTICS)] == [*BASE_TACTICS, *MATHLIB_TACTICS]
+    # A raw logarithm retains its branch condition and the two whole-goal attempts (#59).
+    z = Var("z")
+    raw = Forall(((z, Complex),), log(z) == z)
+    ladder = tactic_ladder(statement_of(raw, "raw", mathlib=True))
     assert ladder[: len(BASE_TACTICS) + len(MATHLIB_TACTICS)] == [*BASE_TACTICS, *MATHLIB_TACTICS]
     plain, discharged = ladder[len(BASE_TACTICS) + len(MATHLIB_TACTICS) :]
     assert plain.startswith("simp [Real.exp_add, ") and plain.endswith(", Complex.ext_iff]")
