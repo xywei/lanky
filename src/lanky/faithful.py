@@ -659,11 +659,11 @@ _LSHIFT = _arithmetic("lshift")
 #: The name the rerun calls each of the annotation's operators by, that
 #: :func:`_arithmetic` reads (see :meth:`_Rerun.visit_BinOp`).
 _ARITHMETIC: dict[type, str] = {
-    ast.Div: "__lanky_truediv__",
-    ast.FloorDiv: "__lanky_floordiv__",
-    ast.Mod: "__lanky_mod__",
-    ast.Pow: "__lanky_pow__",
-    ast.LShift: "__lanky_lshift__",
+    ast.Div: ".lanky.truediv",
+    ast.FloorDiv: ".lanky.floordiv",
+    ast.Mod: ".lanky.mod",
+    ast.Pow: ".lanky.pow",
+    ast.LShift: ".lanky.lshift",
 }
 
 
@@ -821,20 +821,22 @@ def _bind(scope: dict[str, Any], variable: Callable[[], Any], name: str, value: 
     return value
 
 
-#: The names the rerun calls its own functions by (see :class:`_Rerun`).
+#: These names appear only in the compiled AST. The dots cannot occur in a
+#: Python identifier, so a parameter, comprehension, or module variable can
+#: never shadow an injected helper; the AST still loads each as a single name.
 _RERUN_NAMES: dict[str, Any] = {
-    "__lanky_not__": _not,
-    "__lanky_and__": _connective(False),
-    "__lanky_or__": _connective(True),
-    "__lanky_both__": _both,
-    "__lanky_domain__": _domain,
-    "__lanky_quantify__": _quantify,
-    "__lanky_live__": True,
-    "__lanky_truediv__": _TRUEDIV,
-    "__lanky_floordiv__": _FLOORDIV,
-    "__lanky_mod__": _MOD,
-    "__lanky_pow__": _POW,
-    "__lanky_lshift__": _LSHIFT,
+    ".lanky.not": _not,
+    ".lanky.and": _connective(False),
+    ".lanky.or": _connective(True),
+    ".lanky.both": _both,
+    ".lanky.domain": _domain,
+    ".lanky.quantify": _quantify,
+    ".lanky.live": True,
+    ".lanky.truediv": _TRUEDIV,
+    ".lanky.floordiv": _FLOORDIV,
+    ".lanky.mod": _MOD,
+    ".lanky.pow": _POW,
+    ".lanky.lshift": _LSHIFT,
 }
 
 #: Stands for a binder that had no value before the walk bound it.
@@ -930,7 +932,7 @@ class _Rerun(ast.NodeTransformer):
         self.generic_visit(node)
         if not isinstance(node.op, ast.Invert):
             return node
-        return ast.copy_location(_call("__lanky_not__", node.operand), node)
+        return ast.copy_location(_call(".lanky.not", node.operand), node)
 
     def visit_BinOp(self, node: ast.BinOp) -> Any:
         """``&`` and ``|`` as calls on thunks, ``/``, ``//``, ``%``, ``**`` and ``<<`` as calls.
@@ -941,7 +943,7 @@ class _Rerun(ast.NodeTransformer):
         :func:`_arithmetic` says; any other operator is as it is.
         """
         self.generic_visit(node)
-        name = {ast.BitAnd: "__lanky_and__", ast.BitOr: "__lanky_or__"}.get(type(node.op))
+        name = {ast.BitAnd: ".lanky.and", ast.BitOr: ".lanky.or"}.get(type(node.op))
         if name is not None:
             return ast.copy_location(_call(name, _thunk(node.left), _thunk(node.right)), node)
         name = _ARITHMETIC.get(type(node.op))
@@ -970,7 +972,7 @@ class _Rerun(ast.NodeTransformer):
                 [ast.NamedExpr(ast.Name(name, ast.Store()), ast.Constant(None)) for name in bound],
                 ast.Load(),
             )
-            node.body = ast.IfExp(ast.Name("__lanky_live__", ast.Load()), node.body, never)
+            node.body = ast.IfExp(ast.Name(".lanky.live", ast.Load()), node.body, never)
         return node
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> Any:
@@ -986,7 +988,7 @@ class _Rerun(ast.NodeTransformer):
         if self.lambdas:
             self.lambdas[-1][name] = None
         variable = _thunk(ast.Name(name, ast.Load()))
-        call = _call("__lanky_walrus__", variable, ast.Constant(name), node.value)
+        call = _call(".lanky.walrus", variable, ast.Constant(name), node.value)
         return ast.copy_location(call, node)
 
     def visit_Call(self, node: ast.Call) -> Any:
@@ -1006,8 +1008,8 @@ class _Rerun(ast.NodeTransformer):
             ast.comprehension(
                 target=clause.target,
                 iter=_call(
-                    "__lanky_domain__",
-                    ast.Name("__lanky_opened__", ast.Load()),
+                    ".lanky.domain",
+                    ast.Name(".lanky.opened", ast.Load()),
                     _thunk(clause.iter),
                 ),
                 ifs=[],
@@ -1021,16 +1023,16 @@ class _Rerun(ast.NodeTransformer):
         )
         arguments = ast.arguments(
             posonlyargs=[],
-            args=[ast.arg("__lanky_opened__")],
+            args=[ast.arg(".lanky.opened")],
             kwonlyargs=[],
             kw_defaults=[],
             defaults=[],
         )
         make = ast.Lambda(arguments, ast.GeneratorExp(point, clauses))
         if kind == "sum":
-            return ast.copy_location(_call("__lanky_sum__", make), node)
+            return ast.copy_location(_call(".lanky.sum", make), node)
         settles = ast.Constant(kind == "any")
-        return ast.copy_location(_call("__lanky_quantify__", settles, make), node)
+        return ast.copy_location(_call(".lanky.quantify", settles, make), node)
 
 
 def _guard(test: ast.expr) -> ast.expr:
@@ -1040,7 +1042,7 @@ def _guard(test: ast.expr) -> ast.expr:
     left as Python's.
     """
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
-        return _call("__lanky_both__", *(_thunk(_guard(value)) for value in test.values))
+        return _call(".lanky.both", *(_thunk(_guard(value)) for value in test.values))
     return test
 
 
@@ -1819,10 +1821,15 @@ class _Copier:
         What the check sets on a cache it makes (:data:`_CALLS`, the counts of
         :func:`_counted`) is its own, and not copied from a copy.
         """
-        own = {"__wrapped__", _CALLS, "cache_info", "cache_clear", *functools.WRAPPER_ASSIGNMENTS}
+        own = {"__wrapped__", _CALLS, "cache_info", "cache_clear"}
         for name, item in vars(value).items():
-            if name not in own:
-                setattr(out, name, self.copy(item, f"{path}.{name}"))
+            if name in own:
+                continue
+            if name in functools.WRAPPER_ASSIGNMENTS and item is getattr(
+                value.__wrapped__, name, _ABSENT
+            ):
+                continue
+            setattr(out, name, self.copy(item, f"{path}.{name}"))
 
     def array(self, value: numpy.ndarray, path: str) -> Any:
         """A numpy array as the copy has it: copied, a view made again over the copy it views.
@@ -3155,14 +3162,14 @@ def _compare(
         scope = _scope(globals_)
         for name in names:
             scope[name] = draw.context[name] if name in draw.context else Var(name)
-        scope["__lanky_walrus__"] = functools.partial(_bind, scope)
+        scope[".lanky.walrus"] = functools.partial(_bind, scope)
         scopes.append(scope)
     if deadline is None:
         deadline = time.monotonic() + DRAW_SECONDS
     for annotation in annotations:
         unsummed: list[list[tuple[str, Any]]] = []
         scope = scopes[annotation.world]
-        scope["__lanky_sum__"] = functools.partial(_add, unsummed)
+        scope[".lanky.sum"] = functools.partial(_add, unsummed)
         reading = _Reading(dict(draw.context), draw.samples)
         try:
             python, term = _both_readings(
@@ -3630,8 +3637,8 @@ def rerun_condition(condition: Any, values: dict[str, Any]) -> bool:
     scope = _scope(namespace)
     for name in parameters:
         scope[name] = values[name] if name in values else Var(name)
-    scope["__lanky_walrus__"] = functools.partial(_bind, scope)
-    scope["__lanky_sum__"] = functools.partial(_add, [])
+    scope[".lanky.walrus"] = functools.partial(_bind, scope)
+    scope[".lanky.sum"] = functools.partial(_add, [])
     raw = inspect.get_annotations(condition.fn, eval_str=False)
     names = _reduction_names(condition.snapshot.namespace, parameters)
     operands: list[Callable[[], Any]] = []

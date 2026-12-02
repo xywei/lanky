@@ -1660,6 +1660,55 @@ def test_a_walrus_in_a_lambda_binds_the_lambdas_name(prover, tmp_path) -> None:
     assert "misread_in_a_lambda" not in prover.shown
 
 
+def test_generated_helpers_leave_identically_named_user_bindings_alone(prover, tmp_path) -> None:
+    path = _write(tmp_path, """
+__lanky_pow__ = 2
+
+@claim
+def quotient(__lanky_floordiv__: Nat) -> __lanky_floordiv__ // 2 <= __lanky_floordiv__:
+    pass
+
+@claim
+def powers(n: Nat) -> n**__lanky_pow__ == n * n:
+    pass
+
+@claim
+def quantified(__lanky_opened__: Nat) -> all(
+    __lanky_opened__ + i >= i for i in Fin[2]
+):
+    pass
+""")
+    for owner, (_claim, reading) in _pairs(check_path(path)).items():
+        assert reading.status is Status.TESTED, (owner, reading.provenance)
+
+
+def test_snapshot_keeps_metadata_reassigned_on_a_cached_helper(prover, tmp_path) -> None:
+    path = _write(tmp_path, """
+from functools import lru_cache
+
+@lru_cache
+def cached(n: int) -> int:
+    return n
+
+cached.__name__ = "renamed"
+cached.__doc__ = "wrapper's own text"
+cached.__annotations__ = {"return": "wrapper's own result"}
+
+@claim
+def metadata(n: Nat) -> (
+    (cached.__name__ == "renamed")
+    & (cached.__doc__ == "wrapper's own text")
+    & (cached.__annotations__["return"] == "wrapper's own result")
+    & (cached.__wrapped__.__name__ == "cached")
+    & (cached(1) == 1)
+    & (n == n)
+):
+    pass
+""")
+    _, reading = _pairs(check_path(path))["metadata"]
+    assert reading.status is Status.TESTED, reading.provenance
+
+
 def test_a_parameter_named_like_a_builtin_the_module_binds_is_the_parameter(tmp_path) -> None:
     """A parameter named ``abs`` or ``all`` is the parameter, whatever the module binds (#105).
 
