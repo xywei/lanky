@@ -13,7 +13,7 @@ Run it as ``gauss.py`` and ``sumpy_recurrence.py`` are run, where sumpy imports.
     along the line, and ``line_taylor``, the closed form of the coefficients
     for every order, are ``proved`` by Lean where Mathlib is installed (see
     :mod:`lanky.mathlib`). Without it, ``line_taylor`` reads ``assumed``,
-    since the property tester draws no family over ``Nat`` (#98). Without
+    since no sampled family met the coefficient recurrence. Without
     Mathlib, ``line_ode`` and sumpy's own coefficients through ``ORDER`` are
     ``decided (heuristic)`` by the CAS oracle (the ``cas`` extra), or
     ``tested`` by the property tester, which evaluates the same equations
@@ -42,12 +42,11 @@ of ``tau`` on the two sides: ``alpha * a[1] == beta`` at ``tau ** 0``, and
 >= 1``. ``line_taylor`` takes these two as hypotheses about any table ``a`` of
 complex numbers, and concludes the closed form for every ``n``.
 
-Comparing the coefficients of the series is the one step no row states, so it
-is taken on Ahlfors' word, as differentiating the PDE at every order is in
-``sumpy_recurrence.py``: lanky has no power series to state it with (#174).
-No row claims more than it proves for that. ``line_taylor``'s statement is
-about any table that satisfies the two hypotheses, and the third row checks
-sumpy's own coefficients against the closed form, order by order.
+The ``line_kernel_series`` theorem identifies the convergent series for
+the real kernel on ``abs(tau * beta / alpha) < 1``, including centers on
+the logarithm's branch cut. ``line_coefficient_recurrence`` proves that
+those same coefficients satisfy both hypotheses above. The finite row
+checks sumpy's own coefficients one order at a time.
 
 The claim's body is its proof, read aloud: "For each n, in order: at n = 1,
 by the first term. Otherwise the ODE at n - 1 gives a[n] from a[n - 1], and
@@ -78,11 +77,11 @@ import math
 import os
 from typing import Any
 
-from lanky import by, claim, log
+from lanky import by, claim, has_sum, log, real
 from lanky.cas import from_sympy
 from lanky.check import module_name
 from lanky.ledger import Fact, fact_id
-from lanky.oracles.lean import decline
+from lanky.oracles.lean import decline, use_tactic
 from lanky.plugins import registry
 from lanky.prelude import Complex, Fn, Nat, Real
 from lanky.terms import Comparison, Forall, LogicalAnd, Var
@@ -104,20 +103,26 @@ def log_line(alpha: Any, beta: Any, tau: Any, functions: Any) -> Any:
     return functions.log(alpha + tau * beta)
 
 
-def tau_derivative(kernel: Any, alpha: Any, beta: Any, tau: Any) -> Any:
-    """``d/dtau`` of ``kernel(alpha, beta, tau)``, as sympy differentiates it, as a lanky term."""
+def _tau_derivative_formula(kernel: Any) -> str:
+    """Differentiate once and capture the exact expression as immutable annotation input."""
     import sympy
 
     a, b = sympy.symbols("alpha beta")
     t = sympy.Symbol("tau", real=True)
-    derivative = sympy.diff(kernel(a, b, t, sympy), t)
-    return from_sympy(derivative, {"alpha": alpha, "beta": beta, "tau": tau})
+    return sympy.srepr(sympy.diff(kernel(a, b, t, sympy), t))
+
+
+_LOG_LINE_DERIVATIVE = _tau_derivative_formula(log_line)
+
+
+def log_line_derivative(alpha: Any, beta: Any, tau: Any) -> Any:
+    return from_sympy(_LOG_LINE_DERIVATIVE, {"alpha": alpha, "beta": beta, "tau": tau})
 
 
 @claim
 def line_ode(
     alpha: Complex, beta: Complex, tau: Real, off: alpha + tau * beta != 0
-) -> (alpha + tau * beta) * tau_derivative(log_line, alpha, beta, tau) == beta:
+) -> (alpha + tau * beta) * log_line_derivative(alpha, beta, tau) == beta:
     """``f(tau) = log(alpha + tau * beta)`` solves ``(alpha + tau * beta) * f'(tau) == beta``.
 
     Wherever ``alpha + tau * beta`` is not zero, and off the logarithm's
@@ -125,8 +130,8 @@ def line_ode(
     (alpha + tau * beta)``, and what is left is algebra, which lanky proves
     alone. Its series in ``tau`` about ``0``, for ``alpha`` not zero, has
     coefficients that the equation relates by comparing powers of ``tau``
-    (Ahlfors, :data:`AHLFORS`): that is what :func:`line_taylor` takes as
-    its hypotheses.
+    (Ahlfors, :data:`AHLFORS`): those are the hypotheses of
+    :func:`line_taylor`. :func:`line_kernel_series` checks convergence directly.
     """
 
 
@@ -308,6 +313,84 @@ def qbx_expansion():
 
 
 # }}}
+
+
+def _line_coefficient(alpha, beta, n):
+    """The normalized complex Taylor coefficient at positive order n."""
+    return -((-beta / alpha) ** n) / n
+
+
+@claim
+def line_kernel_series(
+    alpha: Complex, beta: Complex, tau: Real, nonzero: alpha != 0,
+    disk: abs((-beta / alpha) * tau) < 1,
+) -> has_sum(
+    sum(real(_line_coefficient(alpha, beta, n + 1) * tau ** (n + 1)) for n in Nat),
+    log(abs(alpha + tau * beta)) - log(abs(alpha)),
+):
+    """Every coefficient is part of a convergent expansion throughout the open disk."""
+
+
+use_tactic(
+    line_kernel_series,
+    """let w : ℂ := (-beta / alpha) * tau
+have hw : ‖w‖ < 1 := by simpa [w] using disk
+have hs : HasSum (fun n : ℕ => -(w^n / n)) (Complex.log (1-w)) := by
+  simpa using (Complex.hasSum_taylorSeries_neg_log hw).neg
+have shifted := (hasSum_nat_add_iff' (f := fun n : ℕ => -(w^n / n)) 1).2 hs
+have final : HasSum (fun n : ℕ => -(w^(n+1) / (n+1))) (Complex.log (1-w)) := by
+  simpa using shifted
+have wn : 1 - w ≠ 0 := by
+  intro he
+  have eq : w = 1 := (sub_eq_zero.mp he).symm
+  simp [eq] at hw
+have factor : alpha + (tau : ℂ) * beta = alpha * (1-w) := by
+  dsimp [w]
+  field_simp
+  ring
+rw [factor, norm_mul, Real.log_mul (norm_ne_zero_iff.mpr nonzero) (norm_ne_zero_iff.mpr wn)]
+rw [add_sub_cancel_left]
+convert Complex.reCLM.hasSum final using 1
+· funext n
+  simp only [Complex.reCLM_apply]
+  apply congrArg Complex.re
+  dsimp only [w]
+  simp only [Int.ofNat_eq_natCast, Int.cast_natCast]
+  have idx : ((n : ℤ) + 1).toNat = n + 1 := by omega
+  rw [idx]
+  simp only [mul_pow, neg_one_mul]
+  ring
+· simp [Complex.log_re]""",
+)
+
+
+@claim
+def line_coefficient_recurrence(alpha: Complex, beta: Complex, nonzero: alpha != 0) -> (
+    (alpha * _line_coefficient(alpha, beta, 1) == beta)
+    & all(
+        (n + 1) * alpha * _line_coefficient(alpha, beta, n + 1)
+        + n * beta * _line_coefficient(alpha, beta, n) == 0
+        for n in Nat if n >= 1
+    )
+):
+    """The coefficients in the convergent kernel series satisfy both hypotheses of line_taylor."""
+
+
+use_tactic(
+    line_coefficient_recurrence,
+    """constructor
+· field_simp
+· intro n hn hpos
+  obtain ⟨k, rfl⟩ := Int.eq_ofNat_of_zero_le hn
+  have hk : (k : ℂ) ≠ 0 := by exact_mod_cast (show k ≠ 0 by omega)
+  have hsucc : (k : ℂ) + 1 ≠ 0 := by exact_mod_cast (Nat.succ_ne_zero k)
+  have idx : ((k : ℤ) + 1).toNat = k + 1 := by omega
+  simp only [Int.toNat_natCast, idx]
+  push_cast
+  rw [pow_succ]
+  field_simp
+  ring""",
+)
 
 
 # {{{ running it

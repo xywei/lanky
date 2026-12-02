@@ -746,14 +746,13 @@ raises its floor to match.
   excludes it, unless that guard is a lower bound on the order by a number
   (`n >= 1`): one by another variable, or by anything else, leaves its base
   cases with no equation to combine.
-- The exchange of finite sums reads a sum over a `Fin` with no `if`, whose
-  bound mentions no other sum's binder: a filtered sum, a triangle
-  (`for i in Fin[n] for j in Fin[i]`, whose sums `Finset.sum_comm` does not
-  exchange) and a sum inside anything but a product, a quotient's numerator or
-  another sum are left to the rest of the ladder, and so is a side with more
-  than six sums. The order of the sums after distributing is the one Lean's
-  `simp` was seen to leave, the right factor's sums outside the left's; a
-  `simp` that leaves another costs the attempt, not a wrong proof (#128).
+- For two dependent or guarded finite axes, the prover checks that the
+  exchanged domains contain the same index pairs. This proves triangular
+  sums and filtered sums over an affine guard. A sum over a filtered set
+  can also distribute an addition or partition contributions under a
+  predicate and its complement. A scatter grouped by a map uses its
+  finite fibers. For products of independent sums the prover searches for
+  an ordering of up to six axes and Lean checks their summands (#128).
 - The Lean printer covers core Lean: `Sum`, `Abs`, `Real`, true division and
   an exponent that could be negative raise rather than emit source Lean would
   reject. In Mathlib mode all but the last are printed, and what is still
@@ -875,14 +874,11 @@ The open issues you are most likely to meet:
   virtual memory to 256 MiB. On Windows the worker restores the captured
   annotation namespace in a fresh interpreter. A snapshot that cannot be
   transferred leaves the reading assumed.
-- **An installed package's state is read as it is at the check**
-  ([#104](https://github.com/xywei/lanky/issues/104)). The copy holds your
-  modules, the claim's and those under its source root. A helper from an
-  installed package, one installed editable from elsewhere included, reads
-  its package's tables as they are when the check runs, and so does code that
-  reaches a module through `sys.modules` or `importlib`, so a table changed
-  after the claim can hide a misreading. Keep the data a claim's helpers read
-  in a module beside the claim.
+- The faithful reading takes reached Python package helpers and their data
+  into its snapshot, including packages installed editable outside the file's
+  source root. A helper using `sys.modules`, `importlib.import_module` or
+  `__import__` to find its inputs leaves the reading assumed. The ledger
+  identifies the dynamic lookup.
 - **After a helper's operation with no value, the rest of that annotation is
   not compared at that draw**
   ([#107](https://github.com/xywei/lanky/issues/107)). Where both readings

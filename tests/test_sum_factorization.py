@@ -1,7 +1,7 @@
 """The sum-factorization demonstration: a tensor-product operator as three one-axis passes.
 
 The program needs numpy only. The ledger's claims are ``tested`` without Lean
-and, but for the flattening, ``proved`` with Mathlib; the tests that read the
+and ``proved`` with Mathlib; the tests that read the
 proved rows skip without a Mathlib project, as those in ``test_mathlib.py``
 do.
 """
@@ -106,13 +106,13 @@ def test_without_lean_every_claim_is_tested() -> None:
         assert fact.provenance["valid"] > 0
 
 
-def test_lean_is_not_handed_the_flattening(demo) -> None:
-    """``i // n**2`` of a size that is a variable is not linear: the printer declines it."""
-    from lanky.lean import UnsupportedTerm, statement_of
+def test_flattening_carries_the_polynomial_extent_and_digit_certificate(demo) -> None:
+    from lanky.lean import statement_of
 
-    with pytest.raises(UnsupportedTerm, match="outside the domain it declares"):
-        statement_of(demo.flattening.term, "flattening", mathlib=True)
-    statement_of(demo.sum_factorization.term, "sum_factorization", mathlib=True)
+    (bounds,) = statement_of(demo.flattening.term, "flattening", mathlib=True).side_conditions
+    assert "a + n * b + n ^ 2 * c < n ^ 3" in bounds.proposition
+    assert "Int.fdiv (a + n * b + n ^ 2 * c) (n ^ 2) = c" in bounds.proposition
+    assert not statement_of(demo.sum_factorization.term, mathlib=True).side_conditions
 
 
 def test_the_factors_in_the_wrong_order_are_refuted(tmp_path, demo) -> None:
@@ -131,7 +131,7 @@ def test_the_factors_in_the_wrong_order_are_refuted(tmp_path, demo) -> None:
 def test_with_mathlib_the_sums_are_proved_and_the_quickstart_shows_it(
     mathlib_project, monkeypatch, capsys
 ) -> None:
-    """Three claims ``proved`` for every size; the flattening ``tested``."""
+    """The rearrangements and the flattened coordinates are proved for every size."""
     pytest.importorskip("lean_interact", reason="the Lean oracle needs lean-interact")
     if mathlib_project is None:
         if os.environ.get("LANKY_LEAN_MATHLIB_TEST_REQUIRED"):
@@ -146,7 +146,8 @@ def test_with_mathlib_the_sums_are_proved_and_the_quickstart_shows_it(
             "lean_reason"
         )
         assert "rw [Finset.sum_comm]" in fact.provenance["tactic"]
-    assert (flattening.status, flattening.decided_by) == (Status.TESTED, "property-test")
+    assert (flattening.status, flattening.decided_by) == (Status.PROVED, "lean")
+    assert flattening.provenance["lean_side_conditions"]
     assert cli.main(["check", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     shown = _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sum_factorization.py")

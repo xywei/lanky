@@ -14,8 +14,8 @@ Run it as ``gauss.py`` is run; numpy is all it needs.
 ``uv run lanky check examples/sum_factorization.py``
     The ledger. With Mathlib (see :mod:`lanky.mathlib`), the exchange of two
     sums, the factorization and the mixed product are ``proved`` by Lean for
-    every size ``n``; without it they are ``tested``. The flattening reads
-    ``tested`` either way: Lean is not asked about it (see below).
+    every size ``n``. Lean also proves the mixed-radix flattening. The property
+    tester checks all four claims where Mathlib is unavailable.
 
 The mathematics. A tensor-product element of order ``p`` has ``n = p + 1``
 nodes along each of its three axes, and an operator on it that is built from
@@ -39,15 +39,11 @@ grudge's tests run. The same two steps prove the Kronecker product's mixed
 product property, ``(A (x) B)(C (x) D) = AC (x) BD``, entry by entry, which is
 what lets an operator such as ``M^-1 S^T`` be formed one axis at a time.
 
-What is left as ``tested`` is the order of the factors in the dense matrix:
-which axis of the field is the fastest in its flattening, and so which factor
-comes last in numpy's ``kron``. modepy flattens with the first axis fastest,
-``a + n*b + n**2*c``, and so the dense matrix is ``kron(H, kron(G, F))``, with
-``F`` last. Stating that for every ``n`` takes ``i // n**2`` and ``i % n`` of
-a variable ``n``, which is not linear arithmetic, and lanky does not hand Lean
-a family applied at an index it cannot show is in the family's domain by
-linear arithmetic: the claim is left to the property tester, which checks it
-at drawn sizes and entries (#126).
+Modepy flattens with the first axis fastest, ``a + n*b + n**2*c``. Its dense
+matrix is therefore ``kron(H, kron(G, F))``, with ``F`` last. Before Lean
+checks the entries it proves that the packed index stays below ``n**3`` and
+that division and remainder recover each original coordinate. The same
+bijection lets a sum walk the three coordinates of a flattened field (#126).
 
 The rows and columns are parameters of the theorems rather than quantifiers
 in their goals. That is the same statement, since a theorem's parameters are

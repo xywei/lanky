@@ -136,7 +136,7 @@ where its domain was empty, it passed a claim on those draws alone.
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -446,6 +446,52 @@ class Table:
         return f"Table({self.values!r})"
 
 
+class PointFamily:
+    """A function sampled once at each argument its consumer reaches."""
+
+    def __init__(
+        self, domain: Any, codomain: Any, name: str,
+        contains: Callable[[Any], bool], draw: Callable[[], Any],
+    ) -> None:
+        self.domain = domain
+        self.codomain = codomain
+        self.name = name
+        self.contains = contains
+        self.draw = draw
+        self.values: dict[Any, Any] = {}
+
+    def __call__(self, *points: Any) -> Any:
+        return apply_at(self._at, points, self.name)
+
+    def __getitem__(self, point: Any) -> Any:
+        return apply_at(self._at, point if isinstance(point, tuple) else (point,), self.name)
+
+    def _at(self, point: Any) -> Any:
+        if not self.contains(point):
+            if is_totalized():
+                return totalized_value(self.codomain)
+            raise Undecided(
+                f"{self.name} is applied at {point!r}, which is outside the domain "
+                f"{self.domain} it declares, so this draw decides nothing"
+            )
+        key = _point_key(point)
+        if key not in self.values:
+            self.values[key] = self.draw()
+        return self.values[key]
+
+
+def _point_key(point: Any) -> Any:
+    """Name an exact argument of a sampled function using numerical equality."""
+    if isinstance(point, Interval):
+        if point.lo != point.hi:
+            raise Undecided(f"the enclosure {point} does not identify an exact family argument")
+        return point.lo
+    if isinstance(point, ComplexValue | complex):
+        real, imag = _point_key(point.real), _point_key(point.imag)
+        return real if imag == 0 else (real, imag)
+    return point
+
+
 def sample_value(
     sort: Any,
     rng: random.Random,
@@ -482,6 +528,20 @@ def sample_value(
             # nowhere else it made a test of the empty draws alone (#74).
             raise Unsampleable(missing)
         domain = sort.domain
+        if not isinstance(domain, FinType):
+            # Every admitted scalar domain is inhabited. Establish that its
+            # codomain has a value even if the statement never calls the family.
+            captured = dict(context)
+            codomain = _entry_sort(sort.codomain, captured, rng)
+            first = [sample_value(codomain, rng, captured)]
+
+            def draw_entry() -> Any:
+                return first.pop() if first else sample_value(codomain, rng, captured)
+
+            return PointFamily(
+                domain, codomain, name or "a family",
+                lambda point: in_sort(point, domain, captured), draw_entry,
+            )
         bound = int(evaluate(domain.bound, context))
         if bound < 0:
             raise SkipSample(f"{domain} has a negative size")
@@ -518,9 +578,8 @@ def no_sampler(sort: Any) -> str | None:
     """Why no value of ``sort`` can be drawn at any size, or ``None`` when one can.
 
     :func:`sample_value` draws a value of a sort in :data:`SAMPLED_SORTS`, a
-    point of a ``Fin``, a refinement of either, and a family over a ``Fin``
-    into any of them. A family over a sort, ``Fn[Nat, Nat]``, cannot be
-    tabulated, and a sort nothing here knows has no sampler. That does not
+    point of a ``Fin``, a refinement of either, and a family over a ``Fin`` or
+    sampled scalar sort into any of them. Other sorts have no sampler. That does not
     depend on the values drawn, so a family whose values cannot be drawn is
     refused at every size, its empty domain included (#74).
     """
@@ -529,7 +588,9 @@ def no_sampler(sort: Any) -> str | None:
     if isinstance(sort, FinType):
         return None
     if isinstance(sort, FnType):
-        if not isinstance(sort.domain, FinType):
+        if not isinstance(sort.domain, FinType) and not (
+            isinstance(sort.domain, Sort) and sort.domain.name in SAMPLED_SORTS
+        ):
             return f"cannot tabulate a family over {sort.domain}"
         missing = no_sampler(sort.codomain)
         if missing is None:
@@ -1221,8 +1282,6 @@ def _sample_draws(
                 report.skipped.append(str(exc))
             continue
         reach = _Reach()
-        assignment = {name: _describe(context[name]) for name, _ in variables}
-        key = repr(assignment)
         try:
             if not _hypotheses_hold(hypotheses, context, sampler):
                 continue
@@ -1232,7 +1291,7 @@ def _sample_draws(
         except (Undecided, *_GAPS) as exc:
             _count_reach(report, reach)
             report.undecided += 1
-            reached.add(key)
+            reached.add(repr({name: _describe(context[name]) for name, _ in variables}))
             undecided_reason = undecided_reason or _undecided_reason(exc)
             if len(report.skipped) < 3:
                 report.skipped.append(_undecided_reason(exc))
@@ -1242,6 +1301,8 @@ def _sample_draws(
         for name in limited:
             reached_sizes[name].add(context[name])
             report.sampled_sizes[name] = sorted(reached_sizes[name])
+        assignment = {name: _describe(context[name]) for name, _ in variables}
+        key = repr(assignment)
         reached.add(key)
         decided.setdefault(key, assignment)
         if not satisfied:
@@ -1572,4 +1633,9 @@ def _describe(value: Any) -> Any:
     """
     if isinstance(value, Table):
         return [_describe(item) for item in value.values]
+    if isinstance(value, PointFamily):
+        return {
+            point if type(point) is int else str(point): _describe(entry)
+            for point, entry in value.values.items()
+        }
     return value

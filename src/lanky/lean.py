@@ -259,6 +259,8 @@ from lanky.terms import (
     Exists,
     Extremum,
     Forall,
+    HasSum,
+    MixedPartial,
     OpaqueCall,
     Sum,
     Var,
@@ -1073,6 +1075,10 @@ def _kind(expr: Any, types: _Types) -> str:
         return "Prop"
     if isinstance(expr, Forall | Exists | _OffTheCut):
         return "Prop"
+    if isinstance(expr, MixedPartial):
+        return "Real"
+    if isinstance(expr, HasSum):
+        return "Prop"
     if isinstance(expr, prim.Sum | prim.Product):
         return _widest(_kind(child, types) for child in expr.children)
     if isinstance(expr, prim.Power):
@@ -1657,6 +1663,52 @@ def _render(expr: Any, outer: int, types: _Types) -> str:
         raise UnsupportedTerm("cannot print an empty term in Lean")
     if isinstance(expr, Forall | Exists):
         return _render_quantifier(expr, outer, types)
+    if isinstance(expr, MixedPartial):
+        from lanky.prelude import Complex
+
+        if not _in_mathlib():
+            raise UnsupportedTerm("mixed partial derivatives need Mathlib's iteratedFDeriv")
+        inner = dict(types, **{expr.variable.name: Complex})
+        if _kind(expr.body, inner) not in ("Real", "Int") or _kind(expr.point, types) == "Prop":
+            raise UnsupportedTerm("mixed_partial expects a real-valued scalar field on the plane")
+        if _kind(expr.x_order, types) != "Int" or _kind(expr.y_order, types) != "Int":
+            raise UnsupportedTerm("mixed_partial needs nonnegative integer orders")
+        x = _render_exponent(expr.x_order, types)
+        y = _render_exponent(expr.y_order, types)
+        body = _render(expr.body, _QUANT, inner)
+        field = f"(fun {lean_identifier(expr.variable.name)} : ℂ => ({body} : ℝ))"
+        directions = (
+            f"{global_name('Fin.append')} (fun _ : {global_name('Fin')} ({x}) => (1 : ℂ)) "
+            f"(fun _ : {global_name('Fin')} ({y}) => {global_name('Complex.I')})"
+        )
+        return _parens(
+            f"{global_name('iteratedFDeriv')} ℝ ({x} + {y}) {field} "
+            f"({_render(expr.point, _QUANT, types)} : ℂ) ({directions})", _APP, outer,
+        )
+    if isinstance(expr, HasSum):
+        from lanky.prelude import Nat
+
+        series = expr.series
+        if not _in_mathlib():
+            raise UnsupportedTerm("series convergence needs Mathlib's HasSum")
+        if (not isinstance(series, Sum) or len(series.binders) != 1
+                or series.binders[0][1] is not Nat or series.guard is not None):
+            raise UnsupportedTerm("HasSum requires an unguarded series over Nat")
+        var, domain = series.binders[0]
+        name = lean_identifier(var.name)
+        inner = dict(types, **{var.name: domain})
+        kinds = (_kind(series.body, inner), _kind(expr.limit, types))
+        if "Prop" in kinds:
+            raise UnsupportedTerm("a series and its limit must have numeric values")
+        scalar = "ℂ" if "Complex" in kinds else "ℝ"
+        body = _render(series.body, _QUANT, inner)
+        limit = _render(expr.limit, _QUANT, types)
+        # Lanky's nonnegative indices use integer arithmetic, including subtraction.
+        return _parens(
+            f"{global_name('HasSum')} (fun {name} : {global_name('Nat')} => "
+            f"let {name} : {global_name('Int')} := {global_name('Int.ofNat')} {name}; "
+            f"({body} : {scalar})) ({limit} : {scalar})", _APP, outer,
+        )
     if isinstance(expr, Sum):
         if _in_mathlib():
             return _render_reduction(expr, outer, types)
@@ -1953,6 +2005,8 @@ class _Scope:
     seen: dict[str, dict[str, int]] = field(default_factory=dict)
     integers: set[str] = field(default_factory=set)
     guards: list[dict[str, int]] = field(default_factory=list)
+    finite: dict[str, FinType] = field(default_factory=dict)
+    radix_bounds: set[str] | None = None
 
     def extended(self, binders: Any) -> _Scope:
         """This scope with the binders of one quantifier added."""
@@ -1963,8 +2017,10 @@ class _Scope:
             set(self.bounded),
             dict(self.bindings),
             dict(self.seen),
-            set(self.integers),
-            list(self.guards),
+            integers=set(self.integers),
+            guards=list(self.guards),
+            finite=dict(self.finite),
+            radix_bounds=self.radix_bounds,
         )
         for var, domain in binders:
             out.bind(var.name, domain)
@@ -1992,16 +2048,19 @@ class _Scope:
         self.lower.pop(name, None)
         self.upper.pop(name, None)
         self.families.pop(name, None)
+        self.finite.pop(name, None)
         self.bounded.discard(name)
         self.seen.pop(name, None)
         self.bindings[name] = self.bindings.pop(name, 0) + 1
-        if isinstance(base, FnType):
-            self.families[name] = base
+        if isinstance(base, FnType | FinType):
             self.seen[name] = {
                 mentioned: self.bindings.get(mentioned, 0)
                 for mentioned in _type_names(base)
             }
-            return
+            if isinstance(base, FnType):
+                self.families[name] = base
+                return
+            self.finite[name] = base
         low, high = _scalar_bounds(domain)
         for bound, table in ((low, self.lower), (high, self.upper)):
             form = None if bound is None else _affine(bound)
@@ -2062,6 +2121,42 @@ def _fits(argument: Any, domain: FinType, scope: _Scope) -> bool:
         return False
     remaining = _add(_add(limit, _scale(arg, -1)), {_CONSTANT: -1})
     return _at_least_zero(remaining, scope) and _at_least_zero(arg, scope)
+
+
+def _radix_fits(argument: Any, domain: FinType, scope: _Scope) -> bool:
+    """Require the digits and the family's extent to refer to the same lexical base."""
+    from lanky.radix import decoded, packed, power_base
+
+    if scope.radix_bounds is None:
+        return False
+
+    def declared(value: Any, bound: Any) -> bool:
+        if not isinstance(value, Var) or _shadowed_in(value.name, scope) is not None:
+            return False
+        actual = scope.finite.get(value.name)
+        return actual is not None and structurally_equal(actual.bound, bound)
+
+    base = power_base(domain.bound, 3)
+    if base is not None:
+        digits = packed(argument, base)
+        if digits is not None and all(declared(digit, base) for digit in digits):
+            scope.radix_bounds.add("packed")
+            return True
+        return declared(argument, domain.bound)
+    view = decoded(argument)
+    if view is None:
+        return False
+    index, base, _axis = view
+    if not structurally_equal(base, domain.bound) or not _nonnegative(base, scope):
+        return False
+    digits = packed(index, base)
+    if digits is not None and all(declared(digit, base) for digit in digits):
+        scope.radix_bounds.add("packed")
+        return True
+    if declared(index, base**3):
+        scope.radix_bounds.add("unpacked")
+        return True
+    return False
 
 
 def _nonnegative(argument: Any, scope: _Scope) -> bool:
@@ -2252,6 +2347,7 @@ def _check_chain(
         natural_domain = isinstance(domain, Sort) and domain.name == "Nat"
         fits = isinstance(domain, FinType) and (
             _fits(argument, domain, scope) or _fin_value(argument, domain, scope)
+            or _radix_fits(argument, domain, scope)
         )
         if (isinstance(domain, FinType) and not fits) or (
             natural_domain
@@ -2410,7 +2506,9 @@ def _bound_scope(binders: Any, scope: _Scope) -> _Scope:
     return inner
 
 
-def check_applications(term: Any, codomain_bounds: bool = False) -> None:
+def check_applications(
+    term: Any, codomain_bounds: bool = False, *, radix_bounds: set[str] | None = None
+) -> None:
     """Refuse a statement that applies a family outside the domain it declares.
 
     This is what makes the erasure of ``Fn[Fin[n], B]`` to ``Int → B`` sound
@@ -2438,12 +2536,13 @@ def check_applications(term: Any, codomain_bounds: bool = False) -> None:
             a family more times than its type has arguments, or if a binder
             captures a name its own domain mentions.
     """
+    scope = _Scope(radix_bounds=radix_bounds)
     if not (codomain_bounds and isinstance(term, Forall)):
-        _check(term, _Scope())
+        _check(term, scope)
         return
     # the statement's own parameters, then the families among them whose
     # bound it takes; a binder of the same name inside drops the name again
-    inner = _bound_scope(term.binders, _Scope())
+    inner = _bound_scope(term.binders, scope)
     last = {var.name: (var, domain) for var, domain in term.binders}
     inner.bounded = {
         name for name, (var, domain) in last.items() if codomain_bound(var, domain) is not None
@@ -2752,7 +2851,10 @@ def statement_of(
         names = None
     roots = _shadowed_roots(term) | (frozenset(names or ()) & ROOT_NAMES)
     with dialect(mathlib), _shadowing(roots):
-        statement = _statement_of(term, name, names, dict(restated or {}))
+        indices: set[str] = set()
+        statement = _statement_of(
+            term, name, names, dict(restated or {}), indices if _in_mathlib() else None
+        )
         statement.citable = citable
         if not statement.mathlib:
             return statement
@@ -2760,6 +2862,13 @@ def statement_of(
             _statement_of(condition, f"{name}_branch_cut_{index}")
             for index, condition in enumerate(_side_conditions(term))
         )
+        if indices:
+            from lanky.radix import bounds_term
+
+            statement.side_conditions += tuple(
+                _statement_of(bounds_term(kind), f"{name}_index_bounds_{kind}")
+                for kind in sorted(indices)
+            )
         return statement
 
 
@@ -2786,6 +2895,7 @@ def _statement_of(
     name: str,
     names: tuple[str, ...] | None = None,
     restated: Mapping[int, str] | None = None,
+    radix_bounds: set[str] | None = None,
 ) -> LeanStatement:
     """:func:`statement_of`, in the dialect in effect, with no side condition.
 
@@ -2796,7 +2906,7 @@ def _statement_of(
     mathlib = _in_mathlib()
     shadowed = _SHADOWED.get()
     _refuse_free_names(term)
-    check_applications(term, codomain_bounds=True)
+    check_applications(term, codomain_bounds=True, radix_bounds=radix_bounds)
     if not isinstance(term, Forall):
         return LeanStatement(
             lean_name, (), (), print_lean(term), term, mathlib=mathlib, shadowed=shadowed

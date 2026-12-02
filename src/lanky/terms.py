@@ -75,6 +75,8 @@ __all__ = [
     "Exists",
     "Extremum",
     "Forall",
+    "HasSum",
+    "MixedPartial",
     "LogicalAnd",
     "LogicalNot",
     "LogicalOr",
@@ -109,6 +111,8 @@ __all__ = [
     "exists",
     "exp",
     "forall",
+    "has_sum",
+    "mixed_partial",
     "free_names",
     "free_variables",
     "imag",
@@ -1515,6 +1519,27 @@ class Sum(SymbolicMixin, prim.ExpressionNode):
 
 @_hashed_unless_annotation
 @expr_dataclass(eq=False)
+class MixedPartial(SymbolicMixin, prim.ExpressionNode):
+    """A real mixed partial of a scalar field on the complex plane, along 1 and i."""
+
+    variable: Var
+    body: Any
+    point: Any
+    x_order: Any
+    y_order: Any
+
+
+@_hashed_unless_annotation
+@expr_dataclass(eq=False)
+class HasSum(PropositionMixin, prim.ExpressionNode):
+    """Convergence of a numeric series indexed by the naturals to its specified limit."""
+
+    series: Sum
+    limit: Any
+
+
+@_hashed_unless_annotation
+@expr_dataclass(eq=False)
 class Abs(SymbolicMixin, prim.ExpressionNode):
     """Absolute value."""
 
@@ -1594,8 +1619,18 @@ class OpaqueFunction:
     name: str
     signature: Any
     evaluator: Callable[..., Any] | None
+    _snapshot_name: str | None = dataclasses.field(default=None, init=False, repr=False)
+
+    def _with_frozen_evaluator(self, evaluator: Callable[..., Any]) -> OpaqueFunction:
+        """Preserve this declaration's interpretation when its callback is snapshotted."""
+        frozen = dataclasses.replace(self, evaluator=evaluator)
+        object.__setattr__(frozen, "_snapshot_name", self.sympy_name)
+        return frozen
+
     @property
     def sympy_name(self) -> str | None:
+        if self._snapshot_name is not None:
+            return self._snapshot_name
         if self.evaluator is not None and any(
             self.evaluator is getattr(sys.modules.get(lib), "hankel1", None)
             for lib in ("mpmath", "sympy")
@@ -2089,6 +2124,49 @@ def sum_(gen: Iterable[Any]) -> Any:
         _refuse_a_dropped_guard(driven, "sum")
         return builtins.sum(driven.values)
     return Sum(driven.binders, driven.body, driven.guard)
+
+
+def mixed_partial(function: Any, point: Any, x_order: Any, y_order: Any) -> MixedPartial:
+    """Read the real mixed derivative of a scalar field on the plane at a symbolic order.
+
+    The two orders count derivatives in the real and imaginary coordinate
+    directions. Finite differences provide no exact reading of this operation.
+    """
+    if not any(isinstance(arg, prim.ExpressionNode) for arg in (point, x_order, y_order)) and not (
+        _ANNOTATION_CODE.get() and _asked_by_annotation(sys._getframe(1))
+    ):
+        raise Undecided("mixed derivatives require a derivative certificate")
+    signature = inspect.signature(function)
+    if len(signature.parameters) != 1:
+        raise ValueError("mixed_partial expects a scalar field of one complex variable")
+    variable = Var(next(iter(signature.parameters)))
+    body = function(variable)
+
+    def shadowed(node: Any) -> bool:
+        if isinstance(node, prim.Variable):
+            return node is not variable and node.name == variable.name
+        if isinstance(node, prim.ExpressionNode):
+            return shadowed(init_args(node))
+        return isinstance(node, tuple | list) and any(shadowed(item) for item in node)
+
+    if shadowed(body):
+        raise ValueError(f"{variable.name} also names a captured value; rename the field argument")
+    return MixedPartial(variable, body, point, x_order, y_order)
+
+
+def has_sum(series: Any, limit: Any) -> HasSum:
+    """State that an infinite sum indexed by Nat converges to the given limit.
+
+    A finite evaluation cannot determine convergence. In an annotation, write
+    ``has_sum(sum(a[n] for n in Nat), limit)``.
+    """
+    from lanky.prelude import Nat
+
+    if not isinstance(series, Sum):
+        raise Undecided("a finite sample cannot determine convergence of a series")
+    if len(series.binders) != 1 or series.binders[0][1] is not Nat or series.guard is not None:
+        raise ValueError("has_sum expects an unguarded series over Nat")
+    return HasSum(series, limit)
 
 
 def abs_(value: Any) -> Any:
@@ -3131,6 +3209,12 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
             raise pending
         return not settles
 
+    def map_mixed_partial(self, expr: MixedPartial) -> Any:
+        raise Undecided("mixed derivatives require a derivative certificate")
+
+    def map_has_sum(self, expr: HasSum) -> Any:
+        raise Undecided("a finite sample cannot determine convergence of a series")
+
     def map_lanky_sum(self, expr: Sum) -> Any:
         """Add the body over the guarded domain.
 
@@ -3513,6 +3597,10 @@ def free_variables(expr: Any) -> frozenset[str]:
     """
     if isinstance(expr, Var):
         return frozenset({expr.name})
+    if isinstance(expr, MixedPartial):
+        return (free_variables(expr.body) - {expr.variable.name}) | free_variables(
+            (expr.point, expr.x_order, expr.y_order)
+        )
     if isinstance(expr, Forall | Exists | Sum):
         bound: set[str] = set()
         domains: frozenset[str] = frozenset()
@@ -3552,6 +3640,10 @@ def free_names(expr: Any) -> frozenset[str]:
     """
     if isinstance(expr, prim.Variable):
         return frozenset({expr.name})
+    if isinstance(expr, MixedPartial):
+        return (free_names(expr.body) - {expr.variable.name}) | free_names(
+            (expr.point, expr.x_order, expr.y_order)
+        )
     if isinstance(expr, Forall | Exists | Sum):
         bound: set[str] = set()
         found: set[str] = set()
@@ -3730,6 +3822,11 @@ def _render(expr: Any, outer: int) -> str:
         guard = f" where {_render(expr.guard, _OR)}" if expr.guard is not None else ""
         text = f"{word} {_binders_text(expr)}{guard}. {_render(expr.body, _OR)}"
         return _parens(text, _OR, outer)
+    if isinstance(expr, MixedPartial):
+        args = ", ".join(_render(arg, _OR) for arg in (expr.point, expr.x_order, expr.y_order))
+        return f"mixed_partial(lambda {expr.variable.name}: {_render(expr.body, _OR)}, {args})"
+    if isinstance(expr, HasSum):
+        return f"has_sum({_render(expr.series, _OR)}, {_render(expr.limit, _OR)})"
     if isinstance(expr, Sum):
         guard = f" if {_render(expr.guard, _OR)}" if expr.guard is not None else ""
         return f"sum({_render(expr.body, _OR)} for {_binders_text(expr)}{guard})"

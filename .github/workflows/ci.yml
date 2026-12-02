@@ -298,7 +298,7 @@ jobs:
 
       # The ledger #3 asks for: the claim tested by mpmath, decided by the CAS
       # oracle through the order, and proved by Lean for every order, under the
-      # kernel's harmonicity at every order, the one step taken on a citation,
+      # kernel's harmonicity at every order, itself proved by complex analyticity,
       # and on the triangle of every order p (#86's corollary, which a kernel
       # of order p cites). The harmonicity itself is proved by its body.
       - name: Check the sumpy demonstration with Mathlib
@@ -308,9 +308,9 @@ jobs:
           grep -q '^tested  *tested  *mpmath ' ledger.txt
           grep -q '^decided (heuristic)  *decided (heuristic)  *cas ' ledger.txt
           grep -qE '^proved +tested +lean +sumpy_recurrence.py:[0-9]+ +harmonic ' ledger.txt
-          proved=$(grep -cE '^proved under harmonic at every order +assumed +lean ' ledger.txt)
-          if (( proved != 2 )); then
-            echo "expected the claim for every order and on the triangle proved, found ${proved}" >&2
+          proved=$(grep -cE '^proved +proved +lean +sumpy_recurrence.py:[0-9]+ +compressed_taylor ' ledger.txt)
+          if (( proved != 3 )); then
+            echo "expected the analytic PDE and both reconstruction theorems proved, found ${proved}" >&2
             exit 1
           fi
 
@@ -324,11 +324,13 @@ jobs:
           set -euo pipefail
           uv run lanky check examples/sum_factorization.py | tee ledger.txt
           proved=$(grep -cE '^proved +tested +lean ' ledger.txt)
-          if (( proved != 3 )); then
-            echo "expected three rows proved by lean, found ${proved}" >&2
+          if (( proved != 4 )); then
+            echo "expected four rows proved by lean, found ${proved}" >&2
             exit 1
           fi
           uv run lanky check examples/line_taylor.py | tee ledger.txt
+          grep -qE '^proved.*lean +line_taylor.py:[0-9]+ +line_kernel_series ' ledger.txt
+          grep -qE '^proved.*lean +line_taylor.py:[0-9]+ +line_coefficient_recurrence ' ledger.txt
           proved=$(grep -cE '^proved +tested +lean +line_taylor.py:[0-9]+ +line_(ode|taylor) ' ledger.txt)
           if (( proved != 2 )); then
             echo "expected line_ode and line_taylor proved by lean, found ${proved}" >&2

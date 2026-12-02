@@ -2956,3 +2956,91 @@ def test_a_single_identity_row_needs_both_entry_hypotheses(mathlib_oracle):
     assert not identity_sum_scripts(statement_of(Forall(binders, left == f[k], diag), mathlib=True))
     altered = Forall(binders, left == 2 * f[k], diag & off)
     assert not identity_sum_scripts(statement_of(altered, mathlib=True))
+
+
+def _dense_matrix_action():
+    H, G, F, u = (Var(name) for name in ("H", "G", "F", "u"))
+    a, b, c, p, q, r, i = (Var(name) for name in "abcpqri")
+    rows = (a, b, c)
+    cells, cube = Fin[n], Fin[n**3]
+    table = Fn[cells, cells, Real]
+    row = a + n*b + n**2*c
+    decode_row = (row % n, row // n % n, row // n**2)
+    decode_col = (i % n, i // n % n, i // n**2)
+    dense = H[decode_row[2], decode_col[2]] * G[decode_row[1], decode_col[1]]
+    dense *= F[decode_row[0], decode_col[0]] * u[i]
+    evaluated = H[c, r] * G[b, q] * F[a, p] * u[p + n*q + n**2*r]
+    params = ((n, Nat), (H, table), (G, table), (F, table), (u, Fn[cube, Real]))
+    return Forall(
+        (*params, *((v, cells) for v in rows)),
+        Sum(((i, cube),), dense) == Sum(((p, cells), (q, cells), (r, cells)), evaluated),
+    )
+
+
+def test_mathlib_reindexes_the_complete_dense_matrix_action(mathlib_oracle):
+    term = _dense_matrix_action()
+    claim = Fact(id="dense_action", kind="claim", statement="dense_action", term=term)
+    result = mathlib_oracle.establish(claim)
+    assert result.status is Status.PROVED, result.provenance
+    assert len(result.provenance["lean_side_conditions"]) == 2
+    assert "Finset.sum_nbij'" in result.provenance["lean_source"]
+
+
+def test_a_digit_outside_the_base_and_an_unrelated_flat_index_are_declined():
+    a, b, c, f = (Var(k) for k in "abcf")
+    family = Fn[Fin[n], Real]
+    bad = a + n*b + n**2*c
+    binders = ((n, Nat), (f, family), (a, Fin[n]), (b, Fin[n + 1]), (c, Fin[n]))
+    with pytest.raises(UnsupportedTerm, match="outside the domain"):
+        statement_of(Forall(binders, f[bad // n % n] == f[bad // n % n]), mathlib=True)
+    with pytest.raises(UnsupportedTerm, match="outside the domain"):
+        statement_of(Forall(((n, Nat), (f, family), (i, Int)), f[i // n**2] == 0), mathlib=True)
+
+def _guarded_sum(kind):
+    f, g, pred = (Var(name) for name in ("f", "g", "pred"))
+    a, b = Var("a"), Var("b")
+    cells = Fin[n]
+    matrix = Fn[cells, cells, Real]
+    params = [(n, Nat), (f, matrix), (g, matrix), (pred, Fn[cells, cells, Bool])]
+    # Use both forms of a two-axis sum that the printer accepts.
+    forward = ((a, cells), (b, cells))
+    transposed = ((b, cells), (a, cells))
+    if kind == "triangle":
+        left = Sum(((a, cells),), Sum(((b, Fin[n-a]),), f[a, b] * g[a, b]))
+        right = Sum(((b, cells), (a, Fin[n-b])), f[a, b] * g[a, b])
+    elif kind == "filtered-exchange":
+        left = Sum(forward, f[a, b], (a + b < n) & pred[a, b])
+        right = Sum(transposed, f[a, b], pred[a, b] & (b + a < n))
+    elif kind == "partition":
+        left = Sum(forward, f[a, b], pred[a, b]) + Sum(forward, f[a, b], ~pred[a, b])
+        right = Sum(forward, f[a, b])
+    else:
+        left = Sum(forward, f[a, b] + g[a, b], pred[a, b])
+        right = Sum(forward, f[a, b], pred[a, b]) + Sum(forward, g[a, b], pred[a, b])
+    return Forall(tuple(params), left == right)
+
+
+@pytest.mark.parametrize("kind", ["triangle", "filtered-exchange", "partition", "distribute"])
+def test_mathlib_exchanges_dependent_or_filtered_sums(mathlib_oracle, kind):
+    from lanky.oracles.lean import domain_sum_scripts
+
+    term = _guarded_sum(kind)
+    claim = Fact(id="guarded", kind="claim", statement="guarded", term=term)
+    assert domain_sum_scripts(statement_of(term, mathlib=True))
+    result = mathlib_oracle.establish(claim)
+    assert result.status is Status.PROVED, result.provenance
+
+
+def test_exchanging_a_triangle_rejects_a_changed_summand(mathlib_oracle):
+    from lanky.oracles.lean import domain_sum_scripts
+
+    source = _guarded_sum("triangle")
+    current = source.body.right
+    shifted = Sum(current.binders, current.body + 1)
+    term = Forall(source.binders, source.body.left == shifted)
+    statement = statement_of(term, "altered", mathlib=True)
+    scripts = domain_sum_scripts(statement)
+    assert not any("sum_comm'" in script for script in scripts)
+    for script in scripts:
+        closed, _detail = mathlib_oracle.session.run(statement.source(script))
+        assert not closed

@@ -173,3 +173,16 @@ def test_sympy_reads_back_only_an_unambiguous_recognized_declaration():
         from_sympy(value, functions=(fake,))
     with pytest.raises(Untranslatable, match="no lanky counterpart"):
         from_sympy(value)
+
+
+
+def test_copied_evaluator_preserves_its_declared_special_function():
+    from dataclasses import replace
+
+    from lanky import Complex
+
+    mp = pytest.importorskip("mpmath")
+    symbol = opaque("H", 2, evaluate=mp.hankel1, signature=Fn[Int, Real, Complex])
+    frozen = symbol._with_frozen_evaluator(lambda n, z: mp.hankel1(n, z))
+    assert frozen.sympy_name == "hankel1"
+    assert replace(frozen, evaluator=lambda n, z: 0).sympy_name is None

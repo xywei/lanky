@@ -143,6 +143,7 @@ from lanky.terms import (
     conjuncts,
     free_variables,
     init_args,
+    structurally_equal,
 )
 
 __all__ = [
@@ -1798,6 +1799,80 @@ def sum_scripts(
     return scripts
 
 
+def _sum_domain(term: Any) -> tuple[list[tuple[Var, Any]], Any, bool]:
+    """Nested finite binders, their summand, and whether an extent or guard ties the axes."""
+    binders = []
+    previous: set[str] = set()
+    dependent = False
+    while isinstance(term, Sum):
+        dependent |= term.guard is not None
+        for var, domain in term.binders:
+            if isinstance(domain, Refined):
+                dependent = True
+                domain = domain.base
+            if not isinstance(domain, FinType):
+                return [], None, False
+            dependent |= bool(free_variables(domain.bound) & previous)
+            binders.append((var, domain))
+            previous.add(var.name)
+        term = term.body
+    return binders, term, dependent
+
+
+def domain_sum_scripts(statement: LeanStatement) -> list[str]:
+    """Exchange dependent or filtered axes and distribute additions over finite sets."""
+    if not statement.mathlib:
+        return []
+    goal = statement.goal_term
+    body = goal.body if isinstance(goal, Forall) else goal
+    if not isinstance(body, prim.Comparison) or body.operator != "==":
+        return []
+    with dialect(statement.mathlib):
+        names, _, _, _, _ = _goal_intro(statement)
+    intro = f"intro {' '.join(names)}\n" if names else ""
+    left, lbody, ld = _sum_domain(body.left)
+    right, rbody, rd = _sum_domain(body.right)
+    scripts = []
+    if len(left) == len(right) == 2 and (ld or rd):
+        # sum_comm' checks that the two index pairs constitute the same set.
+        # Its function is shared, so the proposed exchange must preserve the
+        # summand when the bound variables trade places.
+        rename = {left[0][0].name: right[1][0], left[1][0].name: right[0][0]}
+        if structurally_equal(substitute(lbody, rename), rbody):
+            comm = statement.qualified("Finset.sum_comm'")
+            membership = ", ".join(
+                statement.qualified(name) for name in (
+                    "Finset.mem_filter", "Finset.mem_Ico", "add_comm",
+                    "and_assoc", "and_left_comm", "and_comm",
+                )
+            )
+            scripts.append(Script(
+                f"{intro}refine {comm} fun _ _ => ?_\nsimp only [{membership}]\n"
+                "all_goals first | omega | tauto | (simp_all; done)",
+                "by checking membership after exchanging the two finite axes",
+            ))
+    additive = any(
+        isinstance(side, prim.Sum) and any(isinstance(child, Sum) for child in side.children)
+        for side in (body.left, body.right)
+    )
+    if not (ld or rd or additive):
+        return scripts
+    filtered = statement.qualified("Finset.sum_filter")
+    add = statement.qualified("Finset.sum_add_distrib")
+    congr = statement.qualified("Finset.sum_congr")
+    close = (
+        f"all_goals repeat' refine {congr} rfl fun _ _ => ?_\n"
+        "all_goals try split_ifs\nall_goals first | rfl | (simp_all; done) | omega | ring"
+    )
+    linear = ", ".join(statement.qualified(name) for name in (
+        "Finset.mul_sum", "Finset.sum_mul", "mul_ite", "ite_mul", "mul_zero", "zero_mul",
+    ))
+    for lemmas in (f"{filtered}, {add}, {linear}", f"{filtered}, ← {add}"):
+        scripts.append(Script(f"{intro}try simp only [{lemmas}]\n{close}",
+                              "by comparing the contributions of each guarded summand"))
+    return scripts
+
+
 def _application(term: Any) -> tuple[str, tuple[Any, ...]] | None:
     """``term`` as one application of a variable, ``(name, arguments)``; or ``None``."""
     if not isinstance(term, prim.Call | prim.Subscript):
@@ -2743,6 +2818,10 @@ def tactic_ladder(
 
             ladder += identity_sum_scripts(statement, until)
             ladder += fiber_scripts(statement)
+            from lanky.radix import radix_scripts
+
+            ladder += radix_scripts(statement)
+            ladder += domain_sum_scripts(statement)
         if not refuting and _takes_parts(statement):
             ladder += part_scripts(statement)
         if statement.side_conditions and not refuting:
@@ -2889,8 +2968,20 @@ def default_proof_cache_dir() -> str | None:
     return os.path.join(base, "lanky", "proofs")
 
 
+def _side_tactics(condition: LeanStatement) -> tuple[str, ...]:
+    from lanky.radix import bounds_proof
+
+    proof = bounds_proof(condition.name)
+    return (proof,) if proof is not None else SIDE_CONDITION_TACTICS
+
+
 def _side_condition_reason(condition: Any) -> str:
     """Why a statement is declined whose side condition Lean could not prove."""
+    if condition.name.endswith(("_index_bounds_packed", "_index_bounds_unpacked")):
+        return (
+            "Lean could not prove the flattened indices stay within their declared extents: "
+            f"{condition.proposition}"
+        )
     return (
         f"Lean could not prove {condition.proposition}, so the statement "
         "may take a complex logarithm or square root on its branch cut, "
@@ -3195,7 +3286,7 @@ def _condition_sources(
             f"intros\nfirst | (right; {_WITNESS}) "
             f"| (left; intros; try norm_num; {_OFF_THE_CUT_CLOSERS}; done)"
         )
-    scripts.extend(f"intros\n{tactic}" for tactic in SIDE_CONDITION_TACTICS)
+    scripts.extend(f"intros\n{tactic}" for tactic in _side_tactics(condition))
     return [condition.source(script) for script in scripts]
 
 

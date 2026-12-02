@@ -590,7 +590,11 @@ def _lean_side_only(monkeypatch) -> None:
     is that Lean's side refuses the proofs on its own.
     """
     import lanky.proofs.native as native
+    from lanky.oracles.test import TestOracle
 
+    # Scalar-indexed families also let the independent property oracle
+    # refute these claims before Lean sees their citations.
+    monkeypatch.setattr(TestOracle, "can_establish", lambda self, fact: False)
     monkeypatch.setattr(native, "native_run", lambda theorem, *args, **kwargs: (None, 0))
 
 
