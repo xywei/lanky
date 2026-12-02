@@ -39,7 +39,7 @@ from typing import Any
 
 from lanky import semantics
 from lanky.ledger import STATUS_STRENGTH, Fact, Ledger, Status
-from lanky.plugins import TRUST_STRENGTH, oracle_availability, registry
+from lanky.plugins import TRUST_STRENGTH, ModuleFactProvider, oracle_availability, registry
 from lanky.prelude import FinType, FnType, Refined
 from lanky.terms import Forall
 from lanky.testing import goal_unreached_reason
@@ -1353,6 +1353,26 @@ def _check_imported(
     ledger = Ledger()
     collected: set[int] = set()
     claimed: list[Any] = []
+    def record(fact: Fact) -> None:
+        if fact.id in ledger:
+            if fact.is_reading:
+                # the claim it reads is the one recorded as refused
+                return
+            if verbose:
+                print(
+                    f"{fact.where} {fact.owner}: {fact.statement} (not checked: "
+                    f"an earlier claim has the id {fact.id})"
+                )
+            ledger.add(_with_duplicate(ledger[fact.id], fact))
+            return
+        if verbose:
+            print(f"{fact.where} {fact.owner}: {fact.statement}")
+        established = establish(fact, verbose=verbose)
+        said = refused.get(fact.id)
+        if said is not None and "tactic_refused" not in established.provenance:
+            established = established.with_status(established.status, tactic_refused=said)
+        ledger.add(established)
+
     for obj in decorated:
         if id(obj) in collected:
             continue
@@ -1365,24 +1385,11 @@ def _check_imported(
             for fact in theory.facts(obj):
                 if owned is None and not _recorded_in(fact, path):
                     continue
-                if fact.id in ledger:
-                    if fact.is_reading:
-                        # the claim it reads is the one recorded as refused
-                        continue
-                    if verbose:
-                        print(
-                            f"{fact.where} {fact.owner}: {fact.statement} (not checked: "
-                            f"an earlier claim has the id {fact.id})"
-                        )
-                    ledger.add(_with_duplicate(ledger[fact.id], fact))
-                    continue
-                if verbose:
-                    print(f"{fact.where} {fact.owner}: {fact.statement}")
-                established = establish(fact, verbose=verbose)
-                said = refused.get(fact.id)
-                if said is not None and "tactic_refused" not in established.provenance:
-                    established = established.with_status(established.status, tactic_refused=said)
-                ledger.add(established)
+                record(fact)
+    for theory in registry.theories:
+        if isinstance(theory, ModuleFactProvider):
+            for fact in theory.module_facts(module):
+                record(fact)
     return ledger, claimed
 
 

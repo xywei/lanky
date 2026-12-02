@@ -740,14 +740,27 @@ def report_proved(ledger: Ledger) -> None:
     """
     settled = (Status.PROVED, Status.CERTIFIED, Status.REFUTED)
     by_decider: dict[str, list[Fact]] = {}
+    direct: list[Fact] = []
     for fact in ledger:
-        if fact.provenance.get("lean_parts") and fact.provenance.get("lean_decider"):
-            by_decider.setdefault(str(fact.provenance["lean_decider"]), []).append(fact)
+        if fact.provenance.get("lean_parts"):
+            decider = fact.provenance.get("lean_decider")
+            if decider:
+                by_decider.setdefault(str(decider), []).append(fact)
+            elif callable(getattr(fact.term, "lean_obligation", None)):
+                direct.append(fact)
     reals = sum(
         1
         for fact in ledger
         if fact.provenance.get("lean_needs_mathlib") and fact.status not in settled
     )
+    if direct:
+        proved = sum(fact.status is Status.PROVED for fact in direct)
+        print()
+        print(
+            f"LEAN checked {_count(len(direct), 'directly stated plugin obligation')}. "
+            f"Proofs succeeded for {proved} of {len(direct)}. "
+            "--show-lean prints the checked statements."
+        )
     if not by_decider:
         # the claims about real numbers are named under WITHOUT MATHLIB
         return

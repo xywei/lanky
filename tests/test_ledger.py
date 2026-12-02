@@ -13,6 +13,7 @@ from lanky.terms import Var
 def test_statuses_include_refuted() -> None:
     assert {s.value for s in Status} == {
         "tested",
+        "runtime-checked",
         "decided",
         "proved",
         "certified",
@@ -579,3 +580,26 @@ def test_the_json_carries_what_each_fact_is_worth_and_under_what() -> None:
 
 
 # }}}
+
+
+def test_effective_runtime_evidence_is_specific_to_the_point_after_the_check():
+    gate = make_fact("bounds", provenance={"runtime_check": True})
+    after = make_fact(
+        "read", Status.DECIDED, rests_on=("bounds",),
+        provenance={"passed_runtime_checks": ("bounds",)},
+    )
+    elsewhere = make_fact("another-read", Status.DECIDED, rests_on=("read",))
+    axiom = make_fact("input")
+    both = make_fact(
+        "condition", Status.PROVED, rests_on=("bounds", "input"),
+        provenance={"passed_runtime_checks": ("bounds", "input")},
+    )
+    ledger = Ledger([gate, after, elsewhere, axiom, both])
+    assert ledger.support(gate).effective is Status.ASSUMED
+    assert ledger.support(after).effective is Status.CHECKED
+    assert ledger.support(after).under == ()
+    assert ledger.support(elsewhere).effective is Status.ASSUMED
+    assert ledger.support(both).effective is Status.ASSUMED
+    assert ledger.support(both).under == ("input",)
+    assert "runtime-checked" in ledger.render()
+    assert ledger.to_dicts()[1]["effective"] == "runtime-checked"
