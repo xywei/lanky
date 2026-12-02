@@ -141,24 +141,31 @@ def log_r(x: Any, y: Any, functions: Any) -> Any:
     return functions.log(functions.sqrt(x**2 + y**2))
 
 
-def laplacian(kernel: Any, x: Var, y: Var) -> Any:
-    """``G_xx + G_yy`` of ``kernel``, as sympy differentiates it, over lanky's ``x`` and ``y``."""
+def _laplacian_formula(kernel: Any) -> str:
+    """Differentiate once and capture the exact expression as immutable annotation input."""
     import sympy
 
     sx, sy = sympy.symbols("x y", real=True)
-    kernel_term = kernel(sx, sy, sympy)
-    return from_sympy(kernel_term.diff(sx, 2) + kernel_term.diff(sy, 2), {"x": x, "y": y})
+    value = kernel(sx, sy, sympy)
+    return sympy.srepr(value.diff(sx, 2) + value.diff(sy, 2))
+
+
+_LOG_R_LAPLACIAN = _laplacian_formula(log_r)
+
+
+def log_r_laplacian(x: Any, y: Any) -> Any:
+    return from_sympy(_LOG_R_LAPLACIAN, {"x": x, "y": y})
 
 
 @claim
-def harmonic(x: Real, y: Real, away: x**2 + y**2 > 0) -> laplacian(log_r, x, y) == 0:
+def harmonic(x: Real, y: Real, away: x**2 + y**2 > 0) -> log_r_laplacian(x, y) == 0:
     """The 2-D Laplace kernel is harmonic away from the origin: ``G_xx + G_yy == 0``.
 
     The PDE the wrangler reconstructs by. The Laplacian is sympy's, the sum
     of ``G_xx = 1 / r2 - 2 x**2 / r2**2`` and ``G_yy``, the same in ``y``.
     """
     r2 = x**2 + y**2
-    assert laplacian(log_r, x, y) == 2 / r2 - 2 * (x**2 + y**2) / r2**2 == 0
+    assert log_r_laplacian(x, y) == 2 / r2 - 2 * (x**2 + y**2) / r2**2 == 0
     return by()
 
 

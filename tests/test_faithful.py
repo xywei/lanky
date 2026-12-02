@@ -2448,6 +2448,85 @@ def test_an_agreement_on_a_draw_given_up_later_is_not_counted(monkeypatch) -> No
 
 
 
+def test_installed_normal_and_dynamic_module_reads(tmp_path, monkeypatch):
+    import sys
+
+    library = tmp_path / "installed"
+    project = tmp_path / "project"
+    library.mkdir()
+    project.mkdir()
+    (library / "faithful_external_104.py").write_text(
+        "TABLE = {0: 1}\n"
+        "def lookup(i): return TABLE.get(i, 0) if isinstance(i, int) else i * 0\n"
+        "def wrapper(i): return lookup(i)\n"
+        "def twice(i): return i * 2\n"
+    )
+    monkeypatch.syspath_prepend(str(library))
+    path = project / "claims.py"
+    path.write_text(
+        "from __future__ import annotations\n"
+        "import sys\n"
+        "from importlib import import_module as resolve\n"
+        "import faithful_external_104 as lib\n"
+        "from faithful_external_104 import wrapper\n"
+        "from lanky import Int, claim\n"
+        "@claim\n"
+        "def by_name(n: Int) -> lib.wrapper(n) == n * 0: ...\n"
+        "@claim\n"
+        "def by_import(n: Int) -> wrapper(n) == n * 0: ...\n"
+        "@claim\n"
+        "def pure(n: Int) -> lib.twice(n) == n + n: ...\n"
+        "@claim\n"
+        "def modules(n: Int) -> sys.modules['faithful_external_104'].wrapper(n) == n * 0: ...\n"
+        "@claim\n"
+        "def dynamic(n: Int) -> resolve('faithful_external_104').wrapper(n) == n * 0: ...\n"
+        "@claim\n"
+        "def builtin(n: Int) -> __import__('faithful_external_104').wrapper(n) == n * 0: ...\n"
+        "lib.TABLE.clear()\n"
+    )
+    try:
+        pairs = _pairs(check_path(path))
+    finally:
+        sys.modules.pop("faithful_external_104", None)
+    for name in ("by_name", "by_import"):
+        assert pairs[name][1].status is Status.REFUTED, pairs[name][1].provenance
+        assert pairs[name][1].provenance["counterexample"]["n"] == 0
+    assert pairs["pure"][1].status is Status.TESTED
+    for name in ("modules", "dynamic", "builtin"):
+        row = pairs[name][1]
+        assert row.status is Status.ASSUMED, (name, row.provenance)
+        assert "dynamic module lookup" in row.provenance["declined"]
+
+
+
+def test_static_package_import_first_reached_on_a_draw_is_assumed(tmp_path, monkeypatch):
+    import sys
+
+    package = tmp_path / "external" / "faithful_late_104"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("TABLE = {0: 1}\n")
+    monkeypatch.syspath_prepend(str(package.parent))
+    path = _write(tmp_path, """
+def helper(n):
+    if not isinstance(n, int):
+        return n * 0
+    import faithful_late_104
+    return faithful_late_104.TABLE.get(n, 0)
+
+@claim
+def late(n: Nat) -> helper(n) == 0: ...
+
+import faithful_late_104
+faithful_late_104.TABLE.clear()
+""")
+    try:
+        reading = _pairs(check_path(path))["late"][1]
+    finally:
+        sys.modules.pop("faithful_late_104", None)
+    assert reading.status is Status.ASSUMED
+    assert "not loaded when the claim was read" in reading.provenance["declined"]
+
+
 def test_native_call_is_stopped_and_the_next_written_value_can_refute(monkeypatch, tmp_path):
     """sleep is one native call and cannot be interrupted by a Python bytecode hook."""
     import time

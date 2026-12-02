@@ -177,6 +177,7 @@ import collections
 import enum
 import functools
 import gc
+import importlib
 import inspect
 import itertools
 import math
@@ -1388,6 +1389,28 @@ def _cache_call(key: Any, typed: bool) -> tuple[tuple[Any, ...], dict[str, Any]]
     return call
 
 
+def _package_code(globals_: dict[str, Any]) -> bool:
+    """An installed or editable Python package whose reached globals can be copied."""
+    name, file = globals_.get("__name__"), globals_.get("__file__")
+    return (
+        isinstance(name, str) and name.split(".")[0] not in sys.stdlib_module_names
+        and isinstance(file, str) and file.endswith((".py", ".pyc"))
+    )
+
+
+@functools.cache
+def _reading_functions() -> frozenset[Any]:
+    """Language operations whose context (symbolic or concrete) must be the active reading."""
+    from lanky.cas import from_sympy
+    from lanky.terms import conj, exp, imag, log, real, sqrt
+
+    return frozenset((*BUILTIN_OVERRIDES.values(), conj, exp, imag, log, real, sqrt, from_sympy))
+
+
+def _module_lookup(value: Any) -> bool:
+    return value is sys.modules or value is importlib.import_module or value is builtins.__import__
+
+
 class _Copier:
     """One copy of the part of the user's modules that a claim's annotations reach.
 
@@ -1454,6 +1477,10 @@ class _Copier:
         # object takes an id of theirs while the copy is made
         self.originals: list[Any] = []
         self.left: list[Any] = []
+        # Only the initial capture discovers packages. Subsequent draws copy its saved worlds.
+        self.packages = False
+        self.lookups: set[str] = set()
+        self.library_modules: set[str] = set()
         self.items = 0
         self.elements = 0
         self.shared: list[str] = []
@@ -1471,7 +1498,9 @@ class _Copier:
         if key in self.worlds:
             return self.worlds[key]
         if not self.copied(globals_):
-            return None
+            if not (self.packages and _package_code(globals_)):
+                return None
+            self.library_modules.add(globals_["__name__"])
         name = globals_.get("__name__")
         name = name if isinstance(name, str) else "module"
         module = types.ModuleType(name)
@@ -1489,6 +1518,8 @@ class _Copier:
         chained = {chain[0] for chain in reads.chains}
         for name in reads.names:
             if name not in skip:
+                if name == "__import__" and name not in world.source:
+                    self.dynamic_lookup(builtins.__import__, f"{world.prefix}{name}")
                 self.name(world, name, bare=name in reads.bare or name not in chained)
         for root, *attributes in reads.chains:
             if root not in skip and root in world.source:
@@ -1508,6 +1539,14 @@ class _Copier:
         candidates = [name.lstrip(".")]
         if isinstance(package, str) and package:
             candidates.append(f"{package}.{name.lstrip('.')}")
+        if self.packages and not any(candidate in sys.modules for candidate in candidates):
+            root = name.lstrip(".").split(".")[0]
+            if root and root != "lanky" and root not in sys.stdlib_module_names:
+                self.shared.append(
+                    f"{world.prefix}{name}, a module imported by a helper that was not loaded "
+                    "when the claim was read"
+                )
+                return
         for candidate in candidates:
             module = sys.modules.get(candidate)
             if isinstance(module, types.ModuleType) and self.world(module.__dict__) is not None:
@@ -1536,12 +1575,16 @@ class _Copier:
         if world.everything:
             return
         world.everything = True
+        if world.module.__name__ in self.library_modules and not self.spend(
+            world.module, world.module.__name__, items=len(world.source)
+        ):
+            return
         for name in list(world.source):
             if not (name.startswith("__") and name.endswith("__")):
                 self.name(world, name)
 
     def module(self, value: types.ModuleType, bare: bool) -> Any:
-        """A module as the copy has it: its copy, if it is one of the user's."""
+        """A module as the copy has it, following the reached names in Python packages."""
         world = self.world(value.__dict__)
         if world is None:
             return value
@@ -1588,15 +1631,23 @@ class _Copier:
 
     # {{{ values
 
+    def dynamic_lookup(self, value: Any, path: str) -> Any:
+        self.lookups.add(path)
+        return self.share(value, path, "a dynamic module lookup which can read live module state")
+
     def copy(self, value: Any, path: str, bare: bool = True) -> Any:
         """``value`` as the copy has it: copied, made again around copies, or as it is.
 
         ``path`` names it in a reason, ``bare`` says whether a module is
         passed around as a value rather than read names off.
         """
+        if _module_lookup(value):
+            return self.dynamic_lookup(value, path)
         if isinstance(value, OpaqueFunction) and value.evaluator is not None:
             evaluator = self.copy(value.evaluator, f"{path}.evaluate")
-            return value if evaluator is value.evaluator else replace(value, evaluator=evaluator)
+            if evaluator is value.evaluator:
+                return value
+            return value._with_frozen_evaluator(evaluator)
         if isinstance(value, types.ModuleType):
             return self.module(value, bare)
         if isinstance(value, type):
@@ -1650,12 +1701,15 @@ class _Copier:
     def users_class(self, klass: type) -> bool:
         """Whether ``klass`` was defined in a copied module, the claim's or one beside it."""
         name = getattr(klass, "__module__", None)
-        if not isinstance(name, str):
+        if not isinstance(name, str) or name in self.library_modules:
             return False
-        if any(world.source.get("__name__") == name for world in self.worlds.values()):
-            return True
         module = sys.modules.get(name)
-        return isinstance(module, types.ModuleType) and self.world(module.__dict__) is not None
+        if isinstance(module, types.ModuleType) and self.copied(module.__dict__):
+            return True
+        return any(
+            world.source.get("__name__") == name and self.copied(world.source)
+            for world in self.worlds.values()
+        )
 
     def remember(self, original: Any, copy: Any) -> Any:
         """Record ``copy`` as the copy of ``original``, and return it."""
@@ -1886,10 +1940,11 @@ class _Copier:
         """A function as the copy has it.
 
         One of a copied module is bound to the copy of its globals, and what
-        it reads is copied there. A library's function reads its module as
-        it is, and is made again only where it closes over a function of the
-        user's, as a decorator's wrapper does, so that it calls the copy.
+        it reads is copied there. Reached Python package functions are copied too; a wrapper in an
+        uncopied module is rebound when it closes over a function of the user's.
         """
+        if value in _reading_functions():
+            return value
         world = self.world(value.__globals__)
         closure = value.__closure__ or ()
         if world is None and not any(self._closes_over_ours(cell) for cell in closure):
@@ -1991,6 +2046,8 @@ class Snapshot:
     codes: tuple[Any, ...] = ()
     watched: frozenset[Any] = frozenset()
     roots: tuple[Path, ...] = ()
+    library_modules: frozenset[str] = frozenset()
+    lookups: tuple[str, ...] = ()
     skip: frozenset[str] = frozenset()
     worlds: frozenset[int] = frozenset()
     kept: frozenset[int] = frozenset()
@@ -2024,6 +2081,7 @@ class Snapshot:
         again, and the draw would read it as it is, so it is listed.
         """
         copier = _Copier(lambda globals_: id(globals_) in self.worlds, self.kept)
+        copier.library_modules.update(self.library_modules)
         copier.aliases = self.aliases
         world = copier.world(self.namespace, "")
         if world is None:
@@ -2080,6 +2138,7 @@ def capture(fn: Any, bound: Iterable[str] = ()) -> Snapshot:
         code = getattr(fn, "__code__", None)
         roots = _roots(code.co_filename) if code is not None else ()
         copier = _Copier(lambda globals_: globals_ is live or _users(globals_, roots))
+        copier.packages = True
         world = copier.world(live, "")
         assert world is not None
         codes = _annotation_codes(fn)
@@ -2103,6 +2162,8 @@ def capture(fn: Any, bound: Iterable[str] = ()) -> Snapshot:
             fn for fn in copier.memo.values()
             if isinstance(fn, types.FunctionType) and id(fn.__globals__) in world_ids
         ),
+        library_modules=frozenset(copier.library_modules),
+        lookups=tuple(sorted(copier.lookups)),
         kept=frozenset(copier.kept),
         held=(*(each.module for each in worlds), *copier.left),
         watched=frozenset(copier.codes),
@@ -3482,6 +3543,11 @@ def faithful_fact(theorem: Any) -> Fact:
         parameters = _read_names(theorem)
         snapshot = theorem.snapshot
         conditions = _held_under(theorem)
+        lookups = [*snapshot.lookups, *(p for c in conditions for p in c.snapshot.lookups)]
+        if lookups:
+            return declined(
+                f"dynamic module lookup through {', '.join(lookups)} can read live module state"
+            )
         codes = [annotation.code for annotation in annotations if annotation.code is not None]
         extent = _extent(theorem, codes, snapshot.namespace)
         watched = [*snapshot.watched]
