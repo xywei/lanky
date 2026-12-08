@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import math
 import random
+import sys
 from contextlib import closing
 
 import pymbolic.primitives as prim
 import pytest
 
+import lanky
 from lanky.prelude import Complex, Fin, Fn, Int, Nat, Real, Refined
 from lanky.terms import (
     Abs,
@@ -22,6 +24,7 @@ from lanky.terms import (
     Polarity,
     Power,
     Product,
+    PropositionMixin,
     Scope,
     Sum,
     SymbolicBoolError,
@@ -29,8 +32,10 @@ from lanky.terms import (
     UndefinedValue,
     Var,
     abs_,
+    asked_by_if_clause,
     binder_assignments,
     binders,
+    current_trace,
     evaluate,
     evaluate_annotations,
     exists,
@@ -538,6 +543,205 @@ def test_all_and_any_over_a_concrete_domain_join_the_terms_they_are_given() -> N
     # the body can carry a condition the guard could not
     carried = forall(~(n > 100) | (i >= 0) for i in Fin[2])
     assert evaluate(carried, {"n": 3}) is True
+
+
+# }}}
+
+
+# {{{ a host that answers the truth values lanky does not
+
+
+#: lanky's refusals of a truth value asked inside a traced generator, word for
+#: word: a host's question changes none of them.
+_REFUSED = {
+    "boolop": (
+        "the proposition {prop!r} was used as an operand of Python's ``and``, "
+        "``or`` or ``not``, which short-circuits on a truth value and would "
+        "silently drop part of what you wrote; build the connective instead: "
+        "``&`` for and, ``|`` for or, ``~`` for not (mind the precedence: "
+        "``(a < b) & (b < c)``)"
+    ),
+    "foreign": (
+        "the truth value of {prop!r} was asked for outside the ``if`` clause of "
+        "the generator being traced, most likely by an ``if`` or a ``while`` "
+        "statement inside a function the annotation calls; a proposition becomes "
+        "a bool only when it is evaluated at concrete values"
+    ),
+    "call": (
+        "the truth value of {prop!r} was asked for by a function the generator "
+        "being traced calls, or by an ``in`` test, and not by its ``if`` clause: "
+        "Python's ``min``, ``max`` and ``sorted`` compare their arguments, and "
+        "``x in range(3)`` compares ``x`` with each number in turn, so reading "
+        "the answer as a guard would keep one comparison of many and say "
+        "something else; a proposition becomes a bool only when it is evaluated "
+        "at concrete values"
+    ),
+    "value": (
+        "the truth value of {prop!r} was asked for by the generator being "
+        "traced, and not by its ``if`` clause: a conditional expression ``a if "
+        "c else b`` picks one branch by it, Python's ``not`` negates it, and a "
+        "comparison of two tuples or lists compares their items one by one, "
+        "so reading the answer as a guard would keep one branch or one "
+        "comparison and say something else; write the condition with the "
+        "connectives ``&``, ``|`` and ``~``, in the generator's ``if`` clause "
+        "where it is one, and compare items rather than tuples"
+    ),
+}
+
+
+def _below_three(x):
+    """A helper with an ``if`` of its own, which a term may call."""
+    if x < 3:
+        return 1
+    return 0
+
+
+@pytest.fixture
+def host(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    """A host tracer's answer to a proposition's truth value, for one test.
+
+    It asks :func:`asked_by_if_clause` from the frame that asked, as a host's
+    ``__bool__`` does, and keeps each question with its answer. The
+    generator's ``if`` clause is lanky's, and the stand-in records it as the
+    guard, as lanky does; every other question it answers ``True``, as one
+    run of a host that follows each branch would.
+    """
+    asked: list[tuple[str, bool]] = []
+
+    def answer(prop: PropositionMixin) -> bool:
+        clause = asked_by_if_clause(sys._getframe(1), prop)
+        asked.append((render(prop), clause))
+        if clause:
+            current_trace().add_guard(prop)
+        return True
+
+    monkeypatch.setattr(PropositionMixin, "__bool__", answer)
+    return asked
+
+
+def test_the_if_clause_is_the_generators_question(host) -> None:
+    """lanky keeps the ``if`` clause, and ``if a and b`` is two questions, both the clause's."""
+    f, n = Var("f"), Var("n")
+    kept = sum_(f(i) for i in Fin[n] if i < 3)
+    assert host == [("i < 3", True)]
+    assert render(kept) == "sum(f(i) for i in Fin(n) if i < 3)"
+    host.clear()
+    both = sum_(f(i) for i in Fin[n] if (i > 0) and (i < 3))
+    assert host == [("i > 0", True), ("i < 3", True)]
+    assert render(both) == "sum(f(i) for i in Fin(n) if i > 0 and i < 3)"
+    host.clear()
+    # two tuples compared with == in the clause ask its question item by item
+    forall(i == k for i in Fin[n] for k in Fin[n] if (i, 0) == (k, 0))
+    assert host == [("i == k", True)]
+
+
+def test_a_question_in_the_term_is_the_hosts(host) -> None:
+    """A conditional expression, ``not``, tuples compared and ``min`` ask in the term.
+
+    None of them is the ``if`` clause, so the host answers each, and asking
+    records no guard: the sum the host's answer gives has none.
+    """
+    f, n = Var("f"), Var("n")
+    chosen = sum_((f(i) if i < 3 else 0) for i in Fin[n])
+    assert host == [("i < 3", False)]
+    assert render(chosen) == "sum(f(i) for i in Fin(n))"
+    host.clear()
+    exists(not (i < k) for i in Fin[n] for k in Fin[n])
+    assert host == [("i < k", False)]
+    host.clear()
+    forall((i, 0) == (k, 0) for i in Fin[n] for k in Fin[n])
+    assert host == [("i == k", False)]
+    host.clear()
+    sum_(min(i, j) for i in Fin[n] for j in Fin[n])
+    assert host == [("j < i", False)]
+
+
+def test_a_helpers_if_is_the_hosts(host) -> None:
+    """An ``if`` in a function the term calls asks from the helper's frame."""
+    n = Var("n")
+    sum_(_below_three(i) for i in Fin[n])
+    assert host == [("i < 3", False)]
+
+
+def test_the_question_is_about_the_innermost_generator(host) -> None:
+    """In a sum inside a sum's term, the inner generator's clause and term are the inner's."""
+    f, n = Var("f"), Var("n")
+    sum_(sum_((f(j) if i < j else 0) for j in Fin[n]) for i in Fin[n] if i > 0)
+    assert host == [("i > 0", True), ("i < j", False)]
+    host.clear()
+    sum_(sum_(f(j) for j in Fin[n] if j < i) for i in Fin[n])
+    assert host == [("j < i", True)]
+
+
+def test_a_question_the_clause_asks_in_a_way_lanky_refuses_is_not_the_clauses(host) -> None:
+    """``if a or b`` asks about ``a`` as an operand, and ``if (i, 0) <= (k, 0)`` about the items.
+
+    Neither is the clause's question, and the host that answers it decides
+    which points the clause keeps, which is why a host compares the guards
+    of its runs.
+    """
+    n = Var("n")
+    forall(i >= 0 for i in Fin[n] if (i > 0) or (i < 3))
+    assert host == [("i > 0", False)]
+    host.clear()
+    forall(i == k for i in Fin[n] for k in Fin[n] if (i, 0) <= (k, 0))
+    assert host == [("i == k", False)]
+
+
+def test_outside_a_binder_trace_no_question_is_an_if_clause(host) -> None:
+    n = Var("n")
+    assert current_trace() is None
+    assert asked_by_if_clause(sys._getframe(), n < 1) is False
+    assert bool(n < 1) is True
+    assert host == [("n < 1", False)]
+
+
+def test_a_host_reads_the_binders_and_names_of_the_innermost_trace() -> None:
+    """``current_trace()``, and its ``binders`` and ``names``, are what a host's domain reads."""
+    f, n = Var("f"), Var("n")
+    seen = []
+
+    def look(*points):
+        trace = current_trace()
+        seen.append(([var.name for var, _domain in trace.binders], list(trace.names)))
+        return f(*points)
+
+    sum_(look(i, j) for i in Fin[n] for j in Fin[n])
+    assert seen == [(["i", "j"], ["i", "j"])]
+    assert current_trace() is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "prop", "traced"),
+    [
+        ("value", "i < 3", lambda f, n: sum_((f(i) if i < 3 else 0) for i in Fin[n])),
+        ("value", "i < k", lambda f, n: exists(not (i < k) for i in Fin[n] for k in Fin[n])),
+        ("value", "i == k", lambda f, n: forall((i, 0) == (k, 0) for i in Fin[n] for k in Fin[n])),
+        ("boolop", "i > 0", lambda f, n: sum_(f(i) for i in Fin[n] if (i > 0) or (i < 3))),
+        ("call", "j < i", lambda f, n: sum_(min(i, j) for i in Fin[n] for j in Fin[n])),
+        ("foreign", "i < 3", lambda f, n: sum_(_below_three(i) for i in Fin[n])),
+    ],
+    ids=["conditional", "not", "tuples", "or", "min", "helper"],
+)
+def test_with_no_host_every_refusal_reads_as_it_did(kind, prop, traced) -> None:
+    """Without a host, lanky refuses each question but the clause's, in the words it used."""
+    with pytest.raises(SymbolicBoolError) as raised:
+        traced(Var("f"), Var("n"))
+    assert str(raised.value) == _REFUSED[kind].format(prop=prop)
+
+
+def _branch(n: Nat, f: Fn[Fin[n], Nat]) -> all((f(i) if i < 3 else -1) >= 0 for i in Fin[n]):
+    """False wherever ``n > 3``: a conditional expression in a claim."""
+
+
+def test_a_claim_and_an_annotation_still_refuse_a_conditional_expression() -> None:
+    expected = _REFUSED["value"].format(prop="i < 3")
+    with pytest.raises(SymbolicBoolError) as raised:
+        evaluate_annotations(_branch)
+    assert str(raised.value) == expected
+    with pytest.raises(SymbolicBoolError) as raised:
+        lanky.claim(_branch)
+    assert str(raised.value) == expected
 
 
 # }}}

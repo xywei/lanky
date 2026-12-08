@@ -33,6 +33,14 @@ request as the signal that a guard was written, and raises outside binder
 tracing. A concrete domain (``Fin[3]``) binds no binder: it is walked, and
 the builtin answers over what the generator yielded, so a symbolic guard there
 has nowhere to go and is refused rather than dropped.
+
+A host that traces code of its own, as loopty traces a kernel's body, may
+answer the other truth values that code asks for, in a generator's term too:
+a conditional expression ``a if c else b``, ``not``, ``min(a, b)``. It reads
+the innermost trace with :func:`current_trace`, and :func:`asked_by_if_clause`
+tells it which question is the generator's ``if`` clause, which lanky keeps
+answering. With no host answering, lanky refuses every truth value but the
+``if`` clause's.
 """
 
 from __future__ import annotations
@@ -93,6 +101,7 @@ __all__ = [
     "UndefinedValue",
     "UnorderedComplex",
     "Var",
+    "asked_by_if_clause",
     "asking_proof_questions",
     "binder_assignments",
     "binders",
@@ -101,6 +110,7 @@ __all__ = [
     "conj",
     "conjoin",
     "conjuncts",
+    "current_trace",
     "disjoin",
     "elementary_value",
     "evaluate",
@@ -1767,7 +1777,22 @@ _FRESH = itertools.count()
 
 
 class _Trace:
-    """One binder-tracing context: the binders and guards of one generator."""
+    """One binder-tracing context: the binders and guards of one generator.
+
+    :func:`current_trace` hands the innermost one to a domain being iterated
+    and to a host that traces code of its own. These parts are public:
+
+    - ``binders``: the ``(variable, domain)`` pairs bound so far, outermost
+      first, one per ``for`` clause the generator has reached.
+    - ``names``: the names the generator's ``for`` clauses give their
+      targets, read off its code, in order. The next binder is named after
+      the next of them, so a host may give a binder another name by
+      replacing its entry before the binder is bound.
+    - :meth:`bind`, which binds the next binder over a domain.
+
+    The guards are lanky's: only the generator's ``if`` clause records one
+    (:func:`asked_by_if_clause`).
+    """
 
     def __init__(self, names: Sequence[str] = (), code: Any = None) -> None:
         self.names = list(names)
@@ -1807,9 +1832,49 @@ def current_trace() -> _Trace | None:
     """The innermost binder trace, or ``None`` outside tracing.
 
     Index types call this from ``__iter__`` to decide whether to yield one
-    generic point or to enumerate concretely.
+    generic point or to enumerate concretely. It is public, as are the
+    trace's ``binders`` and ``names`` and its ``bind`` (:class:`_Trace`): a
+    host that traces code of its own, such as loopty, binds its domains'
+    points with them.
     """
     return _TRACE_STACK[-1] if _TRACE_STACK else None
+
+
+def asked_by_if_clause(frame: Any, prop: Any) -> bool:
+    """Whether a truth value asked for now is the ``if`` clause of the generator being traced.
+
+    Inside a generator that lanky traces for binders, as the one of
+    ``lanky.sum(t for k in Fin[n] if c)``, lanky answers one truth question
+    itself: the ``if`` clause's, which it records as the guard. It refuses
+    every other (:class:`SymbolicBoolError`), since a guard recorded there
+    would say something else than what was written: a conditional expression
+    in the term, Python's ``not``, a comparison of two tuples, ``min`` of two
+    terms, an ``if`` in a function the term calls.
+
+    A host that traces code of its own, such as loopty, can answer those by
+    following each branch. It asks this first::
+
+        frame = sys._getframe(1)
+        if asked_by_if_clause(frame, prop):
+            ...  # the generator's if clause: lanky answers, and records the guard
+        else:
+            ...  # anything else: a branch the host follows both ways
+
+    ``frame`` is the frame that asked, ``sys._getframe(1)`` in a
+    ``__bool__``, and ``prop`` the proposition asked about. The question is
+    about the innermost binder trace (:func:`current_trace`); outside one
+    the answer is ``False``. Asking records nothing.
+
+    ``if a and b`` asks two questions, and both are the clause's. ``if a or
+    b`` asks about ``a`` in a way lanky refuses, since its answer would drop
+    ``b``, and that question is not the clause's: a host that answers it
+    changes which points the clause keeps, so a host compares the guards its
+    runs record as well as their terms.
+    """
+    trace = current_trace()
+    if trace is None:
+        return False
+    return _asking_context(frame, trace.code, prop) == "guard"
 
 
 #: What an unbounded sort iterates while an annotation is rerun at concrete

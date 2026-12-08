@@ -2714,7 +2714,7 @@ tested  tested     python  lanky.known       one_more_term  the term computes wh
 
 | what | where |
 |---|---|
-| terms, the scope, annotation evaluation | `src/lanky/terms.py` |
+| terms, the scope, annotation evaluation, binder tracing and what a plugin that traces asks of it (`current_trace`, `asked_by_if_clause`) | `src/lanky/terms.py` |
 | sorts, `Fin`, `Fn`, refinement | `src/lanky/prelude.py` |
 | `Status`, `Fact`, `Ledger`, and what a fact rests on | `src/lanky/ledger.py` |
 | the four plugin protocols and the registry | `src/lanky/plugins.py` |

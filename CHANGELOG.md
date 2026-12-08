@@ -6,6 +6,15 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- A plugin that traces code of its own can answer the truth values lanky
+  refuses inside a traced generator, and leave the `if` clause to lanky.
+  `lanky.terms.asked_by_if_clause(frame, prop)` says whether a question is
+  that generator's `if` clause; one that a conditional expression, `not`,
+  `min` or a helper's `if` asks in a sum's term is not. `current_trace()`
+  and its `binders`, `names` and `bind` are documented as public. Asking
+  records nothing, and with no plugin answering every refusal reads as
+  before.
+
 - Render missing claim prerequisites by their names, disambiguating module and
   definition line when needed. Full IDs and unresolved effective strength remain
   unchanged in support and JSON. Unknown plugin IDs are not guessed.
