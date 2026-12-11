@@ -90,7 +90,10 @@ select = ["E", "F", "I", "UP", "B"]
 # as an undefined name, so files that carry statements switch F821 off. Files
 # that use lanky elsewhere need the same setting.
 "examples/*.py" = ["F821"]
+# The online state is (m, l, O), as FlashAttention writes it.
+"examples/online_softmax.py" = ["F821", "E741"]
 "src/lanky/known.py" = ["F821"]
+"tests/test_online_softmax.py" = ["F821"]
 "tests/test_terms.py" = ["F821"]
 "tests/test_theory.py" = ["F821"]
 "tests/test_lean.py" = ["F821"]

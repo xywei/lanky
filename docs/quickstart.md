@@ -2396,7 +2396,7 @@ tested  tested     python  known.py:96   log_of_a_power                the term 
 proved  tested     lean    known.py:136  modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
 ...
 
-40 facts: 20 proved, 20 tested
+42 facts: 21 proved, 21 tested
 ```
 
 That is the command in a clone of the repository. Beside a lanky installed

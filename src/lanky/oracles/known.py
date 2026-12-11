@@ -62,6 +62,16 @@ PROOFS: dict[str, str] = {
         "rw [last, Finset.sum_insert (by simp)]\n"
         "ring"
     ),
+    "one_more_block": (
+        "rw [← Finset.Ico_union_Ico_eq_Ico ‹0 ≤ n› (by omega : n ≤ n + B),\n"
+        "  Finset.sum_union (Finset.Ico_disjoint_Ico_consecutive _ _ _)]\n"
+        "congr 1\n"
+        "symm\n"
+        "refine Finset.sum_nbij' (fun i => n + i) (fun k => k - n) ?_ ?_ ?_ ?_ ?_\n"
+        "all_goals intro k held\n"
+        "all_goals simp only [Finset.mem_Ico, Finset.mem_coe] at held ⊢\n"
+        "all_goals first | omega | rfl | simp"
+    ),
     "shifted_sum": (
         "symm\n"
         "refine Finset.sum_nbij' (fun k => k + m) (fun k => k - m) ?_ ?_ ?_ ?_ ?_\n"

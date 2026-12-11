@@ -262,6 +262,11 @@ jobs:
       - name: Test lanky.known
         run: uv run pytest -q tests/test_known.py
 
+      # FlashAttention's online softmax, every claim proved by Lean: the laws
+      # of the exponential, sums over blocks and the induction over the loop.
+      - name: Test the online softmax example
+        run: uv run pytest -q tests/test_online_softmax.py
+
       # The ledger a user gets: every claim of the library proved by Lean.
       - name: Check lanky.known, every row proved
         run: |

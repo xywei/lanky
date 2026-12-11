@@ -1051,7 +1051,9 @@ def test_finite_sums_are_exchanged_by_a_script_python_writes() -> None:
         "all_goals refine Finset.sum_congr rfl fun x _ => Finset.sum_congr rfl fun x_1 _ => "
         "Finset.sum_congr rfl fun x_2 _ => ?_"
     )
-    assert lines[5].startswith("all_goals first | ring1 | (first | omega")
+    # ring, then the laws of the exponential, then the closers
+    assert lines[5].startswith("all_goals first | ring1 | (simp only [neg_one_mul, Real.exp_add")
+    assert "| (first | omega" in lines[5]
     (script,) = sum_scripts(statement_of(exchanged.term, "exchanged", mathlib=True))
     assert script.splitlines()[1] == "all_goals (conv_lhs => rw [Finset.sum_comm])"
     # a goal under universals is introduced first

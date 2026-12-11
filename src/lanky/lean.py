@@ -2169,8 +2169,29 @@ def _nonnegative(argument: Any, scope: _Scope) -> bool:
     """
     arg = _affine(argument)
     if arg is None:
-        return False
+        return _nonnegative_polynomial(argument, scope)
     return _at_least_zero(arg, scope)
+
+
+def _nonnegative_polynomial(argument: Any, scope: _Scope) -> bool:
+    """Whether ``argument`` is a sum of products of things :func:`_nonnegative` shows.
+
+    ``B * t + j`` is not affine, and is at least zero wherever ``B``, ``t``
+    and ``j`` are: the key at offset ``j`` in the block ``t`` of ``B`` keys.
+    A sum or a product of terms each at least zero is at least zero, and so
+    is a natural power of one; nothing else is read.
+    """
+    expr = _integral(argument)
+    if isinstance(expr, bool):
+        return False
+    if isinstance(expr, int):
+        return expr >= 0
+    if isinstance(expr, prim.Sum | prim.Product):
+        return all(_nonnegative(child, scope) for child in expr.children)
+    if isinstance(expr, prim.Power):
+        exponent = _integral(expr.exponent)
+        return isinstance(exponent, int) and exponent >= 0 and _nonnegative(expr.base, scope)
+    return False
 
 
 def _natural_value(argument: Any, scope: _Scope) -> bool:

@@ -6,6 +6,40 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- `examples/online_softmax.py`: FlashAttention's online softmax, proved
+  exact over the reals with Mathlib. Softmax does not care which number is
+  subtracted from the scores (`any_offset`), so the running maximum, a stale
+  maximum and a fixed shift are all exact; one step over a block keeps the
+  state `(m, l, O)` (`online_step`); the loop over blocks, by induction
+  written as the loop (`every_key_seen`, `online_softmax`); two partial
+  states merge into one, at any offset (`merge`), and the merge is
+  associative and commutative with the empty state as its identity; a
+  per-head attention sink joins the normalizer only, and every fact holds
+  with it, the sink counted in exactly one partial state.
+- `lanky.known.one_more_block`: the sum to `n + B` is the sum to `n` plus the
+  next `B` terms (Mathlib: `Finset.sum_range_add`), the shape of a loop over
+  blocks.
+- Lean with Mathlib knows the laws of the exponential: an identity between
+  products of exponentials, `exp(a - b) * exp(s - a) == exp(s - b)`, is split
+  by `Real.exp_add`, `Real.exp_sub` and `Real.exp_neg`, cleared and compared
+  by `ring`, as the last attempt of the ladder and after the summands of two
+  sums are matched. A step whose claim is a conjunction of equations, as a
+  claim about a state is, is closed conjunct by conjunct.
+- Inside a `with` block, another claim of the block is cited by its name
+  at a point, `every_key_seen.conclusion[T]`: its variables that are the
+  block's are the block's names, as a call `every_key_seen()` fills them.
+  A conclusion that is a conjunction used to line up with no step there, and
+  the fix the message named raised.
+- A citation's natural argument that is a product, `B * (t - 1)`, is shown
+  to be at least zero from its factors, in Python and in Lean. A condition
+  of a cited fact at an earlier point, `m[t - 1 + 1]` for `m[t]`, is shown
+  from the case's facts up to `ring_nf`, and a combination is normalized by
+  `ring_nf` twice where once leaves two sums in different orders.
+- The property tester assigns a real or complex variable that a hypothesis
+  defines whole, `l_new == exp(m - m_new) * l + ...`, so a step that defines
+  the next state from the one before is tested at every draw instead of
+  waiting for a random draw to meet it.
+
 - A plugin that traces code of its own can answer the truth values lanky
   refuses inside a traced generator, and leave the `if` clause to lanky.
   `lanky.terms.asked_by_if_clause(frame, prop)` says whether a question is

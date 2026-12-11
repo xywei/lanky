@@ -128,6 +128,24 @@ STEP_HEARTBEATS = 400000
 _LEAN_RELATION = {"==": "=", "<=": "≤", "<": "<", ">=": "≥", ">": ">", "!=": "≠"}
 
 
+def _equations(claim: Any) -> bool:
+    """Whether ``claim`` is a conjunction of equations, as a claim about a state is."""
+    if not isinstance(claim, prim.LogicalAnd):
+        return False
+    return all(
+        isinstance(part, Comparison) and part.operator == "==" for part in conjuncts(claim)
+    )
+
+
+def _linear(condition: Any) -> bool:
+    """Whether a comparison's two sides are affine, as ``omega`` reads them."""
+    from lanky.proofs.cases import affine
+
+    if not isinstance(condition, prim.Comparison):
+        return False
+    return affine(condition.left) is not None and affine(condition.right) is not None
+
+
 def _shown(value: Any) -> str:
     """A value as an outline writes it: a family's value as the ``lambda`` that would give it."""
     from lanky.proofs.trace import shown
@@ -1895,6 +1913,8 @@ class _Compiler:
                 "(field_simp; ring1)",
                 "linarith",
                 "nlinarith",
+                self._exponential(split=True),
+                "((repeat' apply And.intro) <;> assumption)",
                 "(push_cast; ring)",
             ]
         return [_Line("first", origin), *(_Line(f"  | {arm}", origin) for arm in arms)]
@@ -1928,6 +1948,7 @@ class _Compiler:
         lines: list[_Line] = []
         instances: list[Instance] = []
         for index, (shape, lean) in enumerate(zip(shapes, leans, strict=True)):
+            citation = self._in_the_block(citation, source, shape)
             if shape.binders:
                 if citation.values is None:
                     values = self._point(citation, shape, context, claim, link, extra)
@@ -2114,15 +2135,23 @@ class _Compiler:
     def _discharge(self, condition: Any, context: _Context) -> str:
         """How a condition is shown: ``(by omega)`` over the integers, else a rule."""
         if condition is not None and self._integer(condition):
-            return "(by omega)"
+            if _linear(condition):
+                return "(by omega)"
+            # omega reads a product of two unknowns, B * (t - 1), as an atom:
+            # each factor at least zero is what makes it at least zero
+            nonnegative = self._qualified("Int.mul_nonneg")
+            return f"(by first | omega | ((repeat' apply {nonnegative}) <;> omega))"
         if not self.mathlib:
             return "(by first | assumption | omega)"
         mul_conj = self._qualified("Complex.mul_conj")
         normsq = self._qualified("Complex.normSq_pos")
+        # a fact at an earlier point reads m[t - 1 + 1] where the condition reads
+        # m[t]: the same up to ring's normal form, which ring_nf puts everywhere
         return (
             "(by first | assumption | omega | linarith | positivity "
             f"| (simp only [{mul_conj}, {self._qualified('Complex.ofReal_re')}]; "
-            f"exact ({normsq}.mpr ‹_›).ne'))"
+            f"exact ({normsq}.mpr ‹_›).ne') "
+            "| ((try ring_nf at *) <;> assumption))"
         )
 
     def _qualified(self, name: str) -> str:
@@ -2130,6 +2159,49 @@ class _Compiler:
         from lanky.lean import global_name
 
         return global_name(name, self.shadowed)
+
+    def _cleared(self) -> str:
+        """Split the exponentials, clear the denominators, and compare by ``ring``."""
+        from lanky.oracles.lean import _EXPONENTIAL_LEMMAS
+
+        lemmas = ", ".join(map(self._qualified, _EXPONENTIAL_LEMMAS))
+        return f"(try simp only [{lemmas}]) <;> (try field_simp) <;> ring1"
+
+    def _conjunct_closer(self, claim: Any, names: list[str], origin: Origin) -> list[_Line]:
+        """A conjunction of equations, a conjunct at a time, each from one fact or by algebra.
+
+        A state is several numbers, and a claim about it a conjunction:
+        ``(l == ...) & (O == ...)``. Each conjunct is one of the facts, as it
+        stands or up to ``ring``'s normal form, which also normalizes the
+        bounds of the sums (``B * (t - 1) + B`` is ``B * t``), or follows by
+        algebra and the laws of the exponential.
+        """
+        norm = self._norm()
+        arms: list[str] = []
+        for name in list(dict.fromkeys(names))[:8]:
+            arms += [f"exact {name}", f"linear_combination (norm := {norm}) {name}"]
+        arms += [
+            f"linear_combination (norm := {norm})",
+            "ring1",
+            "(field_simp; ring1)",
+            self._exponential(),
+        ]
+        # a sum over no keys, Fin(B * 0), is zero: simp knows, and rewrites by the facts
+        facts = ", ".join(list(dict.fromkeys(names))[:8])
+        arms.append(f"(simp [{facts}]; done)" if facts else "(simp; done)")
+        holes = ", ".join("?_" for _ in conjuncts(claim))
+        return [
+            _Line(f"set_option maxHeartbeats {STEP_HEARTBEATS} in", origin),
+            _Line(f"refine ⟨{holes}⟩", origin),
+            _Line(f"all_goals first | {' | '.join(f'({arm})' for arm in arms)}", origin),
+        ]
+
+    def _exponential(self, *, split: bool = False) -> str:
+        """The laws of the exponential as an arm (:func:`lanky.oracles.lean.exponential_laws`)."""
+        from lanky.oracles.lean import _EXPONENTIAL_LEMMAS, exponential_laws
+
+        lemmas = tuple(map(self._qualified, _EXPONENTIAL_LEMMAS))
+        return exponential_laws(lemmas, split=split)
 
     def _integer(self, condition: Any) -> bool:
         """Whether a condition is integer arithmetic, which ``omega`` decides."""
@@ -2144,6 +2216,36 @@ class _Compiler:
         except Exception:  # noqa: BLE001 - what cannot be typed is no integer
             return False
         return kind.endswith("Int")
+
+    def _in_the_block(self, citation: Citation, source: Any, shape: Shape) -> Citation:
+        """A sibling claim of the same ``with`` block, cited at the block's own values.
+
+        Under ``with online_loop as (T, B, ...)``, ``every_key_seen.conclusion[T]``
+        in the proof of another claim of the block is that claim for this
+        block: its variables that are the block's are the block's names, as a
+        call, ``every_key_seen().conclusion[T]``, fills them, and only its own
+        inputs and its point are left to find. A claim under other conditions
+        is cited as it was.
+        """
+        under = getattr(source, "under", ())
+        mine = getattr(self.theorem, "under", ())
+        if not under or not all(
+            any(entry.condition is other.condition for other in mine) for entry in under
+        ):
+            return citation
+        bound = getattr(source, "bound", ())
+        block = {name for name, _ in getattr(source, "variables", ()) if name in bound}
+        names = [var.name for var, _ in shape.binders]
+        given = list(citation.values) if citation.values is not None else [None] * len(names)
+        if len(given) != len(names) or not any(
+            value is None and name in block for name, value in zip(names, given, strict=True)
+        ):
+            return citation
+        filled = tuple(
+            Var(name) if value is None and name in block else value
+            for name, value in zip(names, given, strict=True)
+        )
+        return replace(citation, values=filled)
 
     def _rest_of_point(
         self,
@@ -2420,6 +2522,8 @@ class _Compiler:
                 added = nonzero_lines([claim, *bodies, *(step.multipliers or ())], scope)
                 added += shift_lines(claim, bodies, scope)
             lines += [_Line(text, origin) for text in added]
+        if self.mathlib and _equations(claim):
+            return lines + self._conjunct_closer(claim, names, origin)
         arms: list[str] = []
         for name in list(dict.fromkeys(names))[:4]:
             arms.append(f"exact {name}")
@@ -2446,6 +2550,10 @@ class _Compiler:
                 simplifying.append(name)
             if simplifying:
                 arms.append(f"(simp only [{', '.join(dict.fromkeys(simplifying))}]; done)")
+            if self.mathlib:
+                # rewritten by the facts, a quotient whose two sides share a factor
+                # that is not zero, exp(-c) * A / (exp(-c) * B), is A / B
+                arms.append(f"(rw [{joined}] <;> {self._cleared()})")
         if self.mathlib:
             complex_ = self._ring(claim) == "ℂ" if relation else False
             if step.multipliers is not None:
@@ -2465,7 +2573,7 @@ class _Compiler:
             if relation in ("<=", "<", ">=", ">", "!="):
                 arms.append("positivity")
             if relation == "==":
-                arms += ["ring1", "(field_simp; ring1)"]
+                arms += ["ring1", "(field_simp; ring1)", self._exponential()]
         else:
             arms += [
                 "omega",
