@@ -866,6 +866,82 @@ def test_mathlib_proves_line_taylor_and_reciprocal_taylor_under_segment(
 # }}}
 
 
+# {{{ a run, step by step
+
+
+#: A one-item pipeline as a run of three counters, step by step: an item is
+#: made when the last one is used, sent once made, used once sent.
+RUN = (
+    HEAD
+    + '''
+
+@condition
+def one_item(
+    made: Fn[Nat, Nat],
+    sent: Fn[Nat, Nat],
+    used: Fn[Nat, Nat],
+    start: (made[0] == 0) & (sent[0] == 0) & (used[0] == 0),
+    make: all(
+        (made[t + 1] == made[t]) | ((made[t + 1] == made[t] + 1) & (made[t] == used[t]))
+        for t in Nat
+    ),
+    send: all(
+        (sent[t + 1] == sent[t]) | ((sent[t + 1] == sent[t] + 1) & (sent[t] < made[t]))
+        for t in Nat
+    ),
+    use: all(
+        (used[t + 1] == used[t]) | ((used[t + 1] == used[t] + 1) & (used[t] < sent[t]))
+        for t in Nat
+    ),
+):
+    """A one-item pipeline, step by step: make, send, use."""
+
+
+with one_item as (made, sent, used, start, make, send, use):
+
+    @claim
+    def in_order() -> all(
+        (used[t] <= sent[t]) & (sent[t] <= made[t]) & (made[t] <= used[t] + 1) for t in Nat
+    ):
+        """Nothing is used before it is sent or sent before it is made; one item at most is out."""
+        for t in in_order.conclusion.domain:
+            if t == 0:
+                yield by(start)
+            else:
+                yield by(make[t - 1], send[t - 1], use[t - 1], in_order.conclusion[t - 1])
+
+    @claim
+    def one_out() -> all(made[t] == used[t] + 1 for t in Nat if used[t] < made[t]):
+        """An item that is out is the one item made after the last used."""
+        for t in one_out.conclusion.domain:
+            yield by(in_order.conclusion[t])
+'''
+)
+
+
+def test_a_sibling_conclusion_is_cited_without_a_call(tmp_path) -> None:
+    """``in_order.conclusion[t]`` in a sibling's proof is the block's, as ``in_order()`` is."""
+    module = _module(tmp_path, RUN, "run_trace")
+    proof = trace_proof(module.one_out)
+    command = compile_proof(proof, mathlib=False)
+    assert "theorem Lanky.one_out" in command.source
+    # a & b & c is (a & b) & c, and the pattern that takes it apart nests the same way
+    assert "obtain ⟨⟨" in command.source, command.source
+
+
+def test_lean_proves_a_run_and_a_corollary_citing_its_three_parts(tmp_path) -> None:
+    _lean_or_skip()
+    path = tmp_path / "run_core.py"
+    path.write_text(RUN, encoding="utf-8")
+    checked = {fact.owner: fact for fact in claims(check_path(path))}
+    for owner in ("in_order", "one_out"):
+        fact = checked[owner]
+        assert fact.status is Status.PROVED and fact.decided_by == "lean", fact.provenance
+
+
+# }}}
+
+
 # {{{ the three forms of with
 
 
