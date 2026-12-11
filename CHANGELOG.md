@@ -6,6 +6,20 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- A claim whose conclusion is a conjunction of three or more parts, written
+  `a & b & c`, can be cited in a written proof. Python reads it as
+  `(a & b) & c` and Lean prints it so; the pattern lanky named the parts with,
+  `⟨f_1, f_2, f_3⟩`, takes a conjunction apart only to the right, so Lean
+  could not apply the citation and the step went unproved. The pattern now
+  nests as the conjunction does, `⟨⟨f_1, f_2⟩, f_3⟩`.
+
+- In the proof of a claim of a `with` block, another claim of the block with
+  no inputs of its own is cited as `other.conclusion[t]`, its point in
+  brackets, the block's names filling its conditions' variables, as
+  `other().conclusion[t]` already did. It was read as a claim cited by name
+  alone, which fit no point, and the fix lanky offered, passing the block's
+  names, was then refused.
+
 - A plugin that traces code of its own can answer the truth values lanky
   refuses inside a traced generator, and leave the `if` clause to lanky.
   `lanky.terms.asked_by_if_clause(frame, prop)` says whether a question is

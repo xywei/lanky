@@ -51,7 +51,7 @@ position is reported at the line the user wrote, in lanky's notation.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -2010,7 +2010,7 @@ class _Compiler:
         if len(names) == 1:
             prefix = f"have {lean_identifier(names[0])} := "
         else:
-            prefix = f"obtain ⟨{', '.join(lean_identifier(name) for name in names)}⟩ := "
+            prefix = f"obtain {_conjunct_pattern(body, iter(names))} := "
         return instances, [_applied(prefix, pieces, origin)]
 
     def _value(
@@ -2542,6 +2542,20 @@ def _ring_of_sort(sort: Any) -> str | None:
     if isinstance(sort, Sort):
         return {"Nat": "Int", "Int": "Int", "Real": "ℝ", "Complex": "ℂ"}.get(sort.name)
     return None
+
+
+def _conjunct_pattern(prop: Any, names: Iterator[str]) -> str:
+    """The pattern that names each conjunct of ``prop``, in the shape Lean prints it.
+
+    A conjunction written ``a & b & c`` in Python is ``(a & b) & c``, which
+    Lean prints as ``(a ∧ b) ∧ c``; an anonymous constructor flattens only
+    to the right, so ``⟨f_1, f_2, f_3⟩`` would not take it apart. The
+    pattern follows the term instead, ``⟨⟨f_1, f_2⟩, f_3⟩``, and names the
+    conjuncts in the order :func:`lanky.terms.conjuncts` lists them.
+    """
+    if isinstance(prop, prim.LogicalAnd):
+        return "⟨" + ", ".join(_conjunct_pattern(child, names) for child in prop.children) + "⟩"
+    return lean_identifier(next(names))
 
 
 def _spelled_point(
