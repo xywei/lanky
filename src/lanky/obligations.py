@@ -246,8 +246,8 @@ class Rewrite:
     """A hypothesis that is an equation, the goal rewritten with it: ``simp only [h3]``.
 
     ``hypothesis`` is its position among the conjuncts of the part's guard,
-    as an :class:`Instance`'s is, and it has to be a universal whose body is
-    an equation. With no ``arguments``, the goal is rewritten with it from
+    as an :class:`Instance`'s is, and can name a local equality or a universally
+    quantified equation. With no ``arguments``, the goal is rewritten with it from
     left to right wherever it applies, inside a sum too, each premise (a
     binder's bounds, the hypothesis's own guard) shown by ``omega`` from the
     part's hypotheses and the range of every sum the rewrite is under; the
@@ -725,13 +725,13 @@ def _application_line(statement: LeanStatement, part: Part, application: Applica
 _WRITTEN_OUT = 8
 
 
-def _literal_ranges(expr: Any, out: set[int]) -> None:
-    """The literal bounds of the sums below ``expr``: ``3`` for a sum over ``Fin[3]``."""
+def _sum_hints(expr: Any, out: set[int], filters: list[Any]) -> None:
+    """Collect small literal bounds and filters on sums below ``expr``."""
     from lanky.terms import Sum
 
     if isinstance(expr, tuple | list):
         for item in expr:
-            _literal_ranges(item, out)
+            _sum_hints(item, out, filters)
         return
     if isinstance(expr, Sum):
         for _var, domain in expr.binders:
@@ -743,17 +743,18 @@ def _literal_ranges(expr: Any, out: set[int]) -> None:
                 and 0 < bound <= _WRITTEN_OUT
             ):
                 out.add(bound)
-        _literal_ranges(expr.body, out)
+        _sum_hints(expr.body, out, filters)
         if expr.guard is not None:
-            _literal_ranges(expr.guard, out)
+            filters.extend(conjuncts(expr.guard))
+            _sum_hints(expr.guard, out, filters)
         return
     if isinstance(expr, Forall | Exists):
-        _literal_ranges(expr.body, out)
+        _sum_hints(expr.body, out, filters)
         if expr.guard is not None:
-            _literal_ranges(expr.guard, out)
+            _sum_hints(expr.guard, out, filters)
         return
     if isinstance(expr, prim.ExpressionNode):
-        _literal_ranges(init_args(expr), out)
+        _sum_hints(init_args(expr), out, filters)
 
 
 def _rewrite_lines(statement: LeanStatement, part: Part, rewrites: Sequence[Rewrite]) -> list[str]:
@@ -830,7 +831,23 @@ def _rewrite_lines(statement: LeanStatement, part: Part, rewrites: Sequence[Rewr
     if not mathlib:
         return [*lines, "all_goals first | omega | rfl"]
     ranges: set[int] = set()
-    _literal_ranges([statement.goal_term, *rewritten], ranges)
+    filters: list[Any] = []
+    _sum_hints([statement.goal_term, *rewritten], ranges, filters)
+    if filters:
+        from lanky.terms import structurally_equal
+
+        # Unfolding a stored sum may reintroduce a size premise as a
+        # Finset filter. Simplify it only with hypotheses in this part.
+        known = [
+            name
+            for name, guard in zip(names, guards, strict=False)
+            if isinstance(guard, prim.Comparison)
+            and guard.operator in (">=", "<=", ">", "<")
+            and any(structurally_equal(guard, f) for f in filters)
+        ]
+        if known:
+            known.append(statement.qualified("Finset.filter_true"))
+            lines.append(f"all_goals try simp only [{', '.join(known)}]")
     if ranges:
         ico = statement.qualified("Finset.Ico")
         shown = [
