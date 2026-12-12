@@ -22,7 +22,7 @@ import pytest
 
 import lanky.known as known
 from conftest import claims
-from lanky import claim, conj, log, real
+from lanky import ConditionNotMet, claim, conj, log, real
 from lanky.audit import REFUSED_WORDS, screen
 from lanky.check import check_path
 from lanky.cli import report_known
@@ -74,6 +74,20 @@ def test_every_fact_prints_for_lean_with_mathlib(entry: Theorem) -> None:
 def test_no_draw_refutes_a_fact(entry: Theorem) -> None:
     report = entry.report(n=60, seed=1)
     assert report.ok, report.counterexample
+
+
+@pytest.mark.parametrize(("n", "width"), [(0, 3), (3, 5), (5, 2), (6, 3), (5, 1)])
+def test_blocked_sum_never_reads_padding(n: int, width: int) -> None:
+    def value(i: int) -> int:
+        assert 0 <= i < n
+        return 1 << i
+
+    assert known.blocked_sum(n, width, value)
+
+
+def test_blocked_sum_requires_positive_width() -> None:
+    with pytest.raises(ConditionNotMet, match="width > 0"):
+        known.blocked_sum(0, 0, [])
 
 
 def test_two_passes_accepts_rectangular_and_empty_families() -> None:

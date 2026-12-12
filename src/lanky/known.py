@@ -63,13 +63,14 @@ values (:mod:`lanky.suggest`)::
 
 from __future__ import annotations
 
-from lanky.prelude import Complex, Fin, Fn, Nat, Real
+from lanky.prelude import Complex, Fin, Fn, Int, Nat, Real
 from lanky.terms import conj, exp, log, real, sqrt
 from lanky.theory import claim
 
 __all__ = [
     "abs_of_negative",
     "abs_of_positive",
+    "blocked_sum",
     "collect",
     "complex_triangle_inequality",
     "distribute",
@@ -179,6 +180,23 @@ def one_more_term(f: Fn[Nat, Real], n: Nat) -> (
     sum(f[k] for k in Fin[n + 1]) == sum(f[k] for k in Fin[n]) + f[n]
 ):
     """The sum to n + 1 is the sum to n plus its last term (Mathlib: Finset.sum_range_succ)."""
+
+
+@claim
+def blocked_sum(
+    n: Nat, width: Nat, f: Fn[Int, Real], positive: width > 0
+) -> sum(f[k] for k in Fin[n]) == sum(
+    sum(f[b * width + j] for j in Fin[width] if b * width + j < n)
+    for b in Fin[(n + width - 1) // width]
+):
+    """Group consecutive terms into blocks, skipping missing terms in the final block
+    (Mathlib: Finset.sum_sigma', Finset.sum_nbij').
+
+    Each k occurs at block k // width and position k % width. The family
+    is indexed by integers, but both sums read only 0 through n - 1. The
+    equality holds over the reals. Floating-point partial sums may round
+    differently.
+    """
 
 
 @claim
