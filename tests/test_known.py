@@ -76,6 +76,12 @@ def test_no_draw_refutes_a_fact(entry: Theorem) -> None:
     assert report.ok, report.counterexample
 
 
+def test_two_passes_accepts_rectangular_and_empty_families() -> None:
+    assert known.two_passes(2, 3, [2, -1], [3, 1, 4], [[1, 2, 3], [4, 5, 6]])
+    assert known.two_passes(0, 3, [], [3, 1, 4], [])
+    assert known.two_passes(2, 0, [2, -1], [], [[], []])
+
+
 def test_importing_the_library_pins_nothing_and_starts_no_lean() -> None:
     """``from lanky.known import ...`` builds theorems and nothing more."""
     program = (

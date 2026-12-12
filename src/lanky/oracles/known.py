@@ -53,6 +53,9 @@ PROOFS: dict[str, str] = {
     "triangle_inequality": "exact abs_add_le x y",
     "complex_triangle_inequality": "exact norm_add_le z w",
     # }}}
+    # {{{ products
+    "collect": "exact (add_mul a b x).symm",
+    # }}}
     # {{{ finite sums
     "one_more_term": (
         "have last : Finset.Ico (0 : ℤ) (n + 1) = insert n (Finset.Ico (0 : ℤ) n) := by\n"
@@ -90,6 +93,7 @@ PROOFS: dict[str, str] = {
     "sum_of_sums": "exact Finset.sum_add_distrib",
     "triangle_inequality_for_sums": "exact Finset.abs_sum_le_sum_abs _ _",
     "sum_exchange": "exact Finset.sum_comm",
+    "two_passes": "simp only [Finset.mul_sum, mul_assoc]",
     "triangle_exchange": (
         "refine Finset.sum_comm' fun a b => ?_\nsimp only [Finset.mem_Ico]\nomega"
     ),

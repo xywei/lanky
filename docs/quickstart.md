@@ -2381,6 +2381,13 @@ def modulus_squared(z: Complex) -> real(z * conj(z)) == abs(z) ** 2:
     (Mathlib: Complex.mul_conj, Complex.normSq_eq_norm_sq)."""
 ```
 
+The same library includes `collect`, which factors `a*x + b*x` into
+`(a+b)*x`, and `two_passes`, which rewrites a separable double sum.
+For `p` rows and `q` columns, `two_passes` takes each row's factor
+`A[r]` outside its inner sum over `s`. The two extents can differ and
+either may be zero. Both claims concern real numbers. A floating-point
+implementation still needs a separate accuracy check.
+
 Each fact's Lean proof is written once, against the statement lanky prints,
 and kept in a table the Lean oracle reads (`lanky.oracles.known`), so the
 library itself is checked like a file of yours, and with Mathlib every row is
@@ -2390,13 +2397,13 @@ proved:
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check src/lanky/known.py
 STATUS  EFFECTIVE  BY      WHERE         OWNER                         STATEMENT
 ------  ---------  ------  ------------  ----------------------------  ------------------------------------------
-proved  tested     lean    known.py:96   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
-tested  tested     python  known.py:96   log_of_a_power                the term computes what the annotations ...
+proved  tested     lean    known.py:98   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
+tested  tested     python  known.py:98   log_of_a_power                the term computes what the annotations ...
 ...
-proved  tested     lean    known.py:136  modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
+proved  tested     lean    known.py:138  modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
 ...
 
-40 facts: 20 proved, 20 tested
+44 facts: 22 proved, 22 tested
 ```
 
 That is the command in a clone of the repository. Beside a lanky installed

@@ -70,6 +70,7 @@ from lanky.theory import claim
 __all__ = [
     "abs_of_negative",
     "abs_of_positive",
+    "collect",
     "complex_triangle_inequality",
     "distribute",
     "exp_of_a_sum",
@@ -88,6 +89,7 @@ __all__ = [
     "triangle_exchange",
     "triangle_inequality",
     "triangle_inequality_for_sums",
+    "two_passes",
 ]
 
 # {{{ logarithms, exponentials and roots
@@ -158,6 +160,17 @@ def complex_triangle_inequality(z: Complex, w: Complex) -> abs(z + w) <= abs(z) 
 # }}}
 
 
+# {{{ products
+
+
+@claim
+def collect(a: Real, b: Real, x: Real) -> a * x + b * x == (a + b) * x:
+    """Two products with the same right factor combine into one (Mathlib: add_mul)."""
+
+
+# }}}
+
+
 # {{{ finite sums
 
 
@@ -217,6 +230,17 @@ def sum_exchange(n: Nat, m: Nat, f: Fn[Fin[n], Fin[m], Real]) -> (
     == sum(sum(f[i, j] for i in Fin[n]) for j in Fin[m])
 ):
     """Two finite sums exchange (Mathlib: Finset.sum_comm)."""
+
+
+@claim
+def two_passes(
+    p: Nat, q: Nat, A: Fn[Fin[p], Real], B: Fn[Fin[q], Real], U: Fn[Fin[p], Fin[q], Real]
+) -> (
+    sum(A[r] * B[s] * U[r, s] for r in Fin[p] for s in Fin[q])
+    == sum(A[r] * sum(B[s] * U[r, s] for s in Fin[q]) for r in Fin[p])
+):
+    """A separable weighted sum first sums each row, then combines the row sums
+    (Mathlib: Finset.mul_sum, mul_assoc)."""
 
 
 @claim
