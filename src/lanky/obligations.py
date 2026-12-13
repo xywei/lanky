@@ -766,7 +766,9 @@ def _rewrite_lines(statement: LeanStatement, part: Part, rewrites: Sequence[Rewr
     membership; with Mathlib, a premise that is a condition of the part's,
     a hypothesis that is no equation (``c t - y s ≠ 0`` for every ``s`` a
     sum ranges over), is shown by that hypothesis at the sum's point, its
-    own premises by ``omega`` (:func:`_condition_dischargers`). A rewrite
+    own premises by ``omega`` (:func:`_condition_dischargers`), and the
+    premise that an index array's value is below its ``Fin`` by the bound
+    the statement takes after the family. A rewrite
     with arguments is a ``rw`` of that instance. Each
     line is for every goal left, so a rewrite that closes the goal by
     ``rfl`` leaves the lines after it nothing to do. Then a sum over a
@@ -786,7 +788,16 @@ def _rewrite_lines(statement: LeanStatement, part: Part, rewrites: Sequence[Rewr
     if mathlib:
         member = statement.qualified("Finset.mem_Ico")
         conditions = _condition_dischargers(statement, guards, names, member)
-        discharge = f"(first | omega | (simp only [{member}] at *; omega){conditions})"
+        # an index array's value is in a table's range by the family's Fin, the
+        # bound the statement takes after it, which omega does not instantiate
+        conditions += "".join(f" | (apply {bound})" for _, bound in statement.codomain_bounds)
+        # a sum with a filter, `∑ s ∈ Finset.Ico 0 nq with nk ≥ 0`, gives the
+        # membership of the filter, which names the range under it
+        member_filter = statement.qualified("Finset.mem_filter")
+        discharge = (
+            f"(first | omega | (simp only [{member}, {member_filter}] at *; omega)"
+            f"{conditions})"
+        )
     else:
         discharge = "omega"
     lines: list[str] = []
