@@ -198,8 +198,9 @@ BUDGET_SPENT = "the budget ran out before the attempt was sent"
 #: ``LANKY_LEAN_SESSION_MEMORY`` says otherwise (``0`` never does). The REPL
 #: keeps every command's environment, proof term and info trees until it ends,
 #: about 15 MB for a part of a cast, and four sessions checking a file of 900
-#: parts grew past 15 GB.
-DEFAULT_SESSION_MEMORY = 1024.0
+#: parts grew past 15 GB. A core REPL starts again in under a second, a
+#: Mathlib one in the import's six, every few hundred small commands.
+DEFAULT_SESSION_MEMORY = 512.0
 
 
 def _session_memory() -> float:
@@ -225,6 +226,34 @@ def _anonymous_kib(pid: int) -> int | None:
     return None
 
 
+def _process_tree(pid: int) -> list[int]:
+    """``pid`` and every process under it, read from ``/proc``; ``[pid]`` where it cannot be.
+
+    Each thread's ``children`` file names the processes it started, so the
+    walk reads a few files of the REPL's own, the ``lake env`` wrapper and
+    the ``repl`` under it, and never the rest of the machine.
+    """
+    tree = [pid]
+    index = 0
+    while index < len(tree):
+        parent = tree[index]
+        index += 1
+        try:
+            threads = os.listdir(f"/proc/{parent}/task")
+        except OSError:
+            continue
+        for thread in threads:
+            try:
+                with open(f"/proc/{parent}/task/{thread}/children", encoding="ascii") as handle:
+                    named = handle.read().split()
+            except OSError:
+                continue
+            for child in named:
+                if child.isdigit() and int(child) not in tree:
+                    tree.append(int(child))
+    return tree
+
+
 def _held_memory(server: Any) -> float | None:
     """MiB of anonymous memory the REPL's processes hold; ``None`` where it cannot be read.
 
@@ -232,21 +261,15 @@ def _held_memory(server: Any) -> float | None:
     compiled library files, pages the kernel shares between sessions and takes
     back under pressure, while what grows with every command is the
     environments the REPL keeps, which are anonymous. Read from ``/proc``, so
-    on Linux only; elsewhere no session is started again for its memory.
+    on Linux only; elsewhere no session is started again for its memory. The
+    processes are the REPL's own tree (:func:`_process_tree`): psutil's walk
+    looked at every process on the machine at every command, 16 ms on a host
+    with 600 processes, where this reads a few files.
     """
     pid = getattr(getattr(server, "_proc", None), "pid", None)
     if pid is None:
         return None
-    try:
-        import psutil
-    except ImportError:  # pragma: no cover - lean-interact depends on psutil
-        return None
-    try:
-        root = psutil.Process(pid)
-        pids = [pid, *(child.pid for child in root.children(recursive=True))]
-    except psutil.Error:
-        return None
-    held = [kib for kib in map(_anonymous_kib, pids) if kib is not None]
+    held = [kib for kib in map(_anonymous_kib, _process_tree(pid)) if kib is not None]
     if not held:
         return None
     return sum(held) / 1024.0
@@ -266,6 +289,7 @@ def _out_of_time(detail: str) -> bool:
     reached is not out of time, and is asked again by the next check.
     """
     return detail == BUDGET_SPENT or detail.startswith("TimeoutError")
+
 
 #: The cheap tactics, tried on the goal as printed, before any script is built.
 #: The last one is for a goal ``simp_all`` reduces to linear arithmetic over
@@ -472,6 +496,19 @@ MATHLIB_IMPORT_TIMEOUT = float(os.environ.get("LANKY_LEAN_MATHLIB_IMPORT_TIMEOUT
 #: session runs after ``import Mathlib`` (#138): a sum over a ``Finset`` of
 #: real numbers, written with the notation lanky prints its sums with.
 MATHLIB_PROBE = "#check (∑ i ∈ Finset.range 2, (i : ℝ))"
+
+#: What a session runs once in each REPL it starts, and sends every command in
+#: the environment it leaves (:meth:`LeanSession._environment`): linters only
+#: warn, about an unused variable above all, and running them was 15% of a
+#: part's time. The text lanky prints is not touched, so ``lean`` replaying
+#: the file runs them as it always did, and nothing a proof is taken on
+#: changes: an error, a ``sorry`` and the axiom audit are not linters.
+QUIET_LINTERS = "set_option linter.all false"
+
+#: Seconds :data:`QUIET_LINTERS` may take, at least: it is part of starting a
+#: REPL, as the Mathlib import is, and not an attempt, whose timeout may be a
+#: tenth of a second; the REPL answers it in milliseconds.
+QUIET_TIMEOUT = 30.0
 
 
 # {{{ choosing a Lean version
@@ -727,6 +764,13 @@ class LeanSession:
         self._held_at_start: float | None = None
         #: How many times the REPL was started again for its memory.
         self.restarts = 0
+        #: The sessions parts are checked in at once, when this is the first of
+        #: them: itself and its twins (:func:`_pool_of`).
+        self._pool: list[LeanSession] | None = None
+        #: The environment a core session sends its commands in, the one
+        #: :data:`QUIET_LINTERS` left, once it was asked in the running REPL
+        #: (:meth:`_environment`); ``None`` inside the tuple when the REPL gave none.
+        self._quiet: tuple[int | None] | None = None
 
     def twin(self) -> LeanSession:
         """Another session using this running REPL's configuration and project.
@@ -961,8 +1005,47 @@ class LeanSession:
                     "lanky's statements are written for"
                 )
             return False
-        self.environment = environment
+        self.environment = self._quieted(environment)
         return True
+
+    def _quieted(self, environment: int | None) -> int | None:
+        """The environment :data:`QUIET_LINTERS` leaves in ``environment``, or ``environment``.
+
+        An option the REPL does not answer, or answers with an error or with
+        no environment, leaves the commands where they were, with the linters on.
+        """
+        try:
+            from lean_interact import Command
+
+            if environment is None:
+                command = Command(cmd=QUIET_LINTERS)
+            else:
+                command = Command(cmd=QUIET_LINTERS, env=environment)
+            response = self.server.run(command, timeout=max(self.timeout, QUIET_TIMEOUT))
+        except Exception:  # noqa: BLE001 - linters left on are no reason to stop
+            return environment
+        except BaseException:
+            self._interrupted()
+            raise
+        quiet = getattr(response, "env", None)
+        if quiet is None or _problems(response):
+            return environment
+        return quiet
+
+    def _environment(self) -> int | None:
+        """The environment the next command is sent in, ``None`` for a fresh one.
+
+        A Mathlib session's is the one its import left, linters off
+        (:meth:`_import_mathlib`). A core session asks :data:`QUIET_LINTERS`
+        once in each REPL it starts, and sends every command in the
+        environment that leaves, which holds no declaration, so each command
+        is still elaborated as in a fresh one.
+        """
+        if self.mathlib is not None:
+            return self.environment
+        if self._quiet is None:
+            self._quiet = (self._quieted(None),)
+        return self._quiet[0]
 
     def _not_imported(self, said: str) -> str:
         """The session's error for a Mathlib Lean could not import, with what Lean said."""
@@ -993,6 +1076,7 @@ class LeanSession:
         except Exception as exc:  # noqa: BLE001 - a server that will not start is a reason
             self.error = f"the Lean REPL could not be restarted ({exc})"
             return False
+        self._quiet = None
         self._watch()
         if self.mathlib is None:
             return True
@@ -1023,6 +1107,7 @@ class LeanSession:
         if held - self._held_at_start <= cap:
             return
         self._held_at_start = None
+        self._quiet = None
         self.restarts += 1
         try:
             self.server.kill()
@@ -1039,6 +1124,7 @@ class LeanSession:
         its process group will be gone, and its number may be another's.
         """
         self._forget()
+        self._quiet = None
         server, self.server = self.server, None
         if server is not None:
             try:
@@ -1066,9 +1152,13 @@ class LeanSession:
 
         The oracle asks before it starts a fact's budget, so that starting the
         REPL, which in a Mathlib session imports Mathlib, is not counted
-        against the first fact, or against the fact after a timeout.
+        against the first fact, or against the fact after a timeout. A core
+        session sets :data:`QUIET_LINTERS` in the REPL here as well.
         """
-        return self.start() and self._revive()
+        if not (self.start() and self._revive()):
+            return False
+        self._environment()
+        return True
 
     def run(self, source: str, until: float | None = None) -> tuple[bool, str]:
         """Elaborate one declaration; ``(closed, first diagnostic)``.
@@ -1110,8 +1200,9 @@ class LeanSession:
             if left <= 0:
                 return False, BUDGET_SPENT, False
             timeout = min(timeout, left)
-        if self.mathlib is not None:
-            command = Command(cmd=source, env=self.environment)
+        environment = self._environment()
+        if environment is not None:
+            command = Command(cmd=source, env=environment)
         else:
             command = Command(cmd=source)
         try:
@@ -1163,8 +1254,9 @@ class LeanSession:
             if left <= 0:
                 return None, BUDGET_SPENT
             timeout = min(timeout, left)
-        if self.mathlib is not None:
-            command = Command(cmd=source, env=self.environment)
+        environment = self._environment()
+        if environment is not None:
+            command = Command(cmd=source, env=environment)
         else:
             command = Command(cmd=source)
         try:
@@ -1188,6 +1280,71 @@ class LeanSession:
 
 #: Every session that opened, for :func:`kill_servers`.
 _OPENED: weakref.WeakSet[LeanSession] = weakref.WeakSet()
+
+#: The answers being asked of Lean now, by where the cache keeps them
+#: (:meth:`ProofCache.key`): a session asked the same, under another name or
+#: by another part, waits for the first answer and reads it back
+#: (:meth:`LeanOracle._ask`), rather than asking Lean again at the same time.
+_ASKING: dict[str, threading.Event] = {}
+_ASKING_LOCK = threading.Lock()
+
+# {{{ the sessions of a process
+
+#: The session each Lean an oracle may run, core Lean or a Mathlib project, by
+#: ``(project, REPL cache)``: every :class:`LeanOracle` of the process that is
+#: not handed a session of its own takes it from here (:func:`_shared_session`),
+#: and the pool of sessions an obligation's parts are checked in hangs from it
+#: (:func:`_pool_of`). Every module of a test suite made an oracle of its own,
+#: each oracle opened a pool of its own, and a suite with four jobs was killed
+#: for memory with fourteen REPLs alive; now a process holds at most
+#: ``LANKY_LEAN_JOBS`` core REPLs and ``LANKY_LEAN_MATHLIB_JOBS`` Mathlib ones.
+#: The oracles check facts one at a time, so no two use a session at once.
+_SHARED: dict[tuple[str | None, str], LeanSession] = {}
+_SHARED_LOCK = threading.Lock()
+
+
+def _shared_session(project: str | None) -> LeanSession:
+    """The process's session for ``project`` (``None``: core Lean), made the first time.
+
+    One that could not be started is not handed to the next oracle, which
+    tries again, as an oracle of its own always did.
+    """
+    key = (project, default_cache_dir())
+    with _SHARED_LOCK:
+        session = _SHARED.get(key)
+        if session is None or (session.error is not None and session.server is None):
+            session = _SHARED[key] = LeanSession(mathlib=project)
+        return session
+
+
+def _pool_of(first: LeanSession) -> list[LeanSession]:
+    """The pool ``first`` heads: itself, then the twins made of it."""
+    with _SHARED_LOCK:
+        if first._pool is None:
+            first._pool = [first]
+        return first._pool
+
+
+#: How many Mathlib sessions a process keeps for parts about reals, unless
+#: ``LANKY_LEAN_MATHLIB_JOBS`` says otherwise, and never more than
+#: ``LANKY_LEAN_JOBS``: each holds half a GB of its own, and imports Mathlib in
+#: six seconds, while parts about reals are a few in a hundred and a claim's
+#: ladder is one attempt after another.
+DEFAULT_MATHLIB_JOBS = 2
+
+
+def _mathlib_jobs() -> int:
+    """How many parts about reals Lean checks at once (:data:`DEFAULT_MATHLIB_JOBS`)."""
+    text = os.environ.get("LANKY_LEAN_MATHLIB_JOBS")
+    if text:
+        try:
+            return max(1, min(int(text), _jobs()))
+        except ValueError:
+            pass
+    return max(1, min(DEFAULT_MATHLIB_JOBS, _jobs()))
+
+
+# }}}
 
 
 # {{{ the reaper
@@ -3171,6 +3328,34 @@ def _mathlib_key(directory: str | None) -> str | None:
     return f"{version}+mathlib@{revision}"
 
 
+#: What the declared name is replaced by in the text an answer is kept under
+#: (:func:`_unnamed`): a character no Lean source holds.
+_DECLARED = "\x00"
+
+
+def _unnamed(source: str) -> tuple[str, re.Pattern | None]:
+    """``source`` with the theorem it declares renamed :data:`_DECLARED`, and the pattern.
+
+    The name is the first one the axiom audit asks about (:func:`lanky.audit.audited`),
+    and it is replaced wherever it stands as a name: the theorem's header, its
+    audit, and the names under it, the ``as_cited`` theorem a citable claim
+    declares. A longer name that starts with it, ``Lanky.f_x`` beside
+    ``Lanky.f``, is another name and stays, and so does anything after a dot
+    that is not the name's own. Renaming a declaration everywhere it is named
+    changes nothing Lean decides of the command: nothing in core Lean or
+    Mathlib lives under ``Lanky``, and every command is elaborated on its
+    own. A text that declares nothing, or holds :data:`_DECLARED` already, is
+    kept as it is, with ``None``.
+    """
+    if _DECLARED in source or not declares(source):
+        return source, None
+    names = audited(source)
+    if not names:
+        return source, None
+    pattern = re.compile(r"(?<![\w'!?.])(_root_\.)?" + re.escape(names[0]) + r"(?![\w'!?])")
+    return pattern.sub(lambda match: (match.group(1) or "") + _DECLARED, source), pattern
+
+
 class ProofCache:
     """Lean's answers to the declarations an obligation sends, kept by their source.
 
@@ -3195,6 +3380,13 @@ class ProofCache:
     check did, in its words, and starts no Lean; a check given more time, a
     larger budget or timeout, asks Lean again. Only a kept answer ever
     proves anything: the record says what was not answered, and why.
+
+    An answer is kept under the declaration's text with the declared name
+    taken out (:func:`_unnamed`), so two parts that state the same thing under
+    two names, a third of a large kernel's, are asked once, and Lean's words
+    come back about the theorem that was asked. Everything else in the text
+    is in the key, the statement, every hypothesis and the script, and the
+    record keeps that text and is read only for the same one.
     """
 
     def __init__(self, directory: str | None) -> None:
@@ -3272,9 +3464,14 @@ class ProofCache:
             },
         )
 
+    def key(self, version: str | None, source: str) -> str | None:
+        """Where the answer to ``source`` is kept, the same for one answer; ``None`` for none."""
+        return self._path(version, _unnamed(source)[0])
+
     def get(self, version: str | None, source: str) -> tuple[bool, str] | None:
         """The answer kept for ``source`` under ``version``, or ``None``."""
-        path = self._path(version, source)
+        text, name = _unnamed(source)
+        path = self._path(version, text)
         if path is None:
             return None
         try:
@@ -3284,16 +3481,23 @@ class ProofCache:
                 record = json.load(handle)
         except (OSError, ValueError):
             return None
-        if record.get("source") != source:
+        if not isinstance(record, dict) or record.get("source") != text:
             return None
-        return bool(record.get("closed")), str(record.get("detail", ""))
+        detail = str(record.get("detail", ""))
+        if name is not None:
+            # Lean's words, about the theorem asked
+            detail = detail.replace(_DECLARED, audited(source)[0])
+        return bool(record.get("closed")), detail
 
     def put(self, version: str | None, source: str, closed: bool, detail: str) -> None:
         """Keep Lean's answer; a cache that cannot be written is no cache."""
+        text, name = _unnamed(source)
+        if name is not None:
+            detail = name.sub(lambda match: (match.group(1) or "") + _DECLARED, detail)
         self._write(
             version,
-            source,
-            {"version": version, "source": source, "closed": closed, "detail": detail},
+            text,
+            {"version": version, "source": text, "closed": closed, "detail": detail},
         )
 
     def said(self, version: str | None, source: str) -> dict | None:
@@ -3418,10 +3622,42 @@ def _missed_text(records: list[dict]) -> str:
     return f"Lean proved {proved} of its {len(records)} parts, and {', and '.join(said)}"
 
 
-def _how_text(records: list[dict]) -> str:
-    """What proved the parts, in a few words: ``omega`` or ``omega, with the witness``."""
-    hows = list(dict.fromkeys(record.get("how", "") for record in records if record.get("how")))
-    return "; ".join(hows) if hows else "omega"
+_WITNESS_HOW = re.compile(r"\Aomega, with (?:the witness|a witness in (?P<pieces>\d+) pieces)\Z")
+
+
+def _how_text(records: list[dict], decider: str | None = None) -> str:
+    """What proved the parts, in plain words, and how many each way when there are several.
+
+    ``omega`` when every part was; ``omega, checked at isl's witness`` for a
+    part whose script took the witness the solver found, which Lean checked;
+    and ``192 parts by omega; 2 parts checked at isl's witness`` for several
+    ways. ``decider`` is the solver's name, ``the solver`` when not given.
+    """
+    whose = f"{decider}'s" if decider else "the solver's"
+
+    def plain(how: str) -> str:
+        witness = _WITNESS_HOW.match(how)
+        if witness is None:
+            return how
+        pieces = witness.group("pieces")
+        return f"checked at {whose} witness" + (f" in {pieces} pieces" if pieces else "")
+
+    counts: dict[str, int] = {}
+    for record in records:
+        if record.get("how"):
+            counts[record["how"]] = counts.get(record["how"], 0) + 1
+    if not counts:
+        return "omega"
+    if len(counts) == 1:
+        (how,) = counts
+        return how if _WITNESS_HOW.match(how) is None else f"omega, {plain(how)}"
+    said = []
+    for how, count in counts.items():
+        phrase = plain(how)
+        if phrase == how:
+            phrase = f"by {how}"
+        said.append(f"{count} {'part' if count == 1 else 'parts'} {phrase}")
+    return "; ".join(said)
 
 
 class _Unkept(Exception):
@@ -3566,11 +3802,6 @@ class LeanOracle:
         #: ``fact id -> reason``, for the facts this oracle leaves to the
         #: oracles after it without trying them (see :func:`decline`).
         self.declines: dict[str, str] = {}
-        #: The core sessions an obligation's parts are checked in, at once
-        #: (see :meth:`_establish_obligation`); the first is set up, and the
-        #: others are its twins (:meth:`LeanSession.twin`).
-        self._pool: list[LeanSession] = []
-        self._mathlib_pools: dict[LeanSession, list[LeanSession]] = {}
         #: Where Lean's answers about obligations are kept (:class:`ProofCache`);
         #: read from the environment when the first obligation is checked.
         self.proofs: ProofCache | None = None
@@ -3583,14 +3814,70 @@ class LeanOracle:
 
     @property
     def session(self) -> LeanSession:
-        """The session for the mode in effect, made the first time it is asked for."""
+        """The session for the mode in effect, taken the first time it is asked for.
+
+        It is the process's (:func:`_shared_session`), which every oracle not
+        handed one shares, and asks with its own timeout.
+        """
         if self._pinned is not None:
             return self._pinned
         project = mathlib_mode.project_directory()
         session = self._sessions.get(project)
         if session is None:
-            session = self._sessions[project] = LeanSession(self.timeout, mathlib=project)
+            session = self._sessions[project] = _shared_session(project)
+        session.timeout = self.timeout
         return session
+
+    def _core_first(self) -> LeanSession:
+        """The first session of the core pool: the oracle's own, or core Lean's for Mathlib's.
+
+        A part is integer arithmetic, and a twin of a Mathlib session would
+        import Mathlib again for every part.
+        """
+        session = self.session
+        if session.mathlib is None:
+            return session
+        core = self._sessions.get(None)
+        if core is None:
+            core = self._sessions[None] = _shared_session(None)
+        if session is not self._pinned:
+            core.timeout = self.timeout
+        else:
+            core.timeout = session.timeout
+        return core
+
+    @property
+    def _pool(self) -> list[LeanSession]:
+        """The core sessions an obligation's parts are checked in, at once; empty before any.
+
+        The first is set up, and the others are its twins
+        (:meth:`LeanSession.twin`). Shared with every oracle that shares the
+        first, and each asks with its own timeout.
+        """
+        first = self._core_first()
+        pool = first._pool or []
+        for session in pool[1:]:
+            session.timeout = first.timeout
+        return pool
+
+    def close(self) -> None:
+        """Stop every REPL this oracle took: its sessions, and the twins of each.
+
+        They are the process's (:func:`_shared_session`), and the next oracle
+        that asks starts them again; a pool keeps its first session. A test
+        module's oracle is closed by its fixture, so the REPLs it opened do
+        not outlive it.
+        """
+        taken = [*self._sessions.values()]
+        if self._pinned is not None:
+            taken.append(self._pinned)
+        for first in dict.fromkeys(taken):
+            with _SHARED_LOCK:
+                members = list(first._pool or [first])
+                if first._pool is not None:
+                    del first._pool[1:]
+            for session in members:
+                session.close()
 
     @session.setter
     def session(self, session: LeanSession) -> None:
@@ -3911,6 +4198,50 @@ class LeanOracle:
         if callable(getattr(fact.term, "lean_obligation", None)):
             return self._establish_obligation(fact)
         session = self.session
+        core = self._core_route(fact, session)
+        if core is not None:
+            proved = self._establish_claim(fact, core)
+            if proved.status is Status.PROVED:
+                return proved
+            # not proved by core Lean: Mathlib's ladder, as it always was
+            self.proved_texts.forget(fact.id)
+        return self._establish_claim(fact, session)
+
+    def _core_route(self, fact: Fact, session: LeanSession) -> LeanSession | None:
+        """The core session a claim is tried in first when Mathlib is set, or ``None``.
+
+        A claim of integer arithmetic, one core Lean states, was proved in a
+        Mathlib session when Mathlib was set, and elaborating it among
+        Mathlib's lemmas cost three times what core Lean takes. Such a claim
+        is tried in core Lean first, in core Lean's dialect, and its answers
+        are kept under core Lean's version, as on a machine without Mathlib;
+        one core Lean does not prove goes up Mathlib's ladder as before, so
+        nothing Mathlib proves is lost. Not routed: an oracle handed a
+        session (that Lean answers), a question whether a claim is vacuous
+        (almost always no, and asked of every claim), a claim given a script
+        (:func:`use_tactic`), a certificate hook, or a proof from
+        :mod:`lanky.known`, which are written for the dialect they name, and
+        a statement with side conditions. The ``as_cited`` text a core proof
+        keeps is core Lean's, which Mathlib reads the same: ``Int`` is ``ℤ``,
+        and division is printed as ``Int.fdiv`` and ``Int.fmod`` in both.
+        """
+        if session.mathlib is None or session is self._pinned or fact.kind in VACUITY_KINDS:
+            return None
+        pinned = self.side_tactics.get(fact.id) or fact.id in self.certificates
+        if pinned or fact.id in self.tactics:
+            return None
+        try:
+            if known_proof(fact) is not None:
+                return None
+            statement = claim_statement(fact, False)
+        except (UnsupportedTerm, ValueError):
+            return None
+        if statement.side_conditions:
+            return None
+        return self._core_first()
+
+    def _establish_claim(self, fact: Fact, session: LeanSession) -> Fact:
+        """:meth:`establish` for a claim of lanky's own, in ``session``'s dialect."""
         mathlib = session.mathlib is not None
         try:
             statement = claim_statement(fact, mathlib)
@@ -4512,7 +4843,7 @@ class LeanOracle:
             result = fact.with_status(
                 Status.PROVED,
                 self.name,
-                tactic=_how_text(records),
+                tactic=_how_text(records, obligation.decider),
                 lean_source=source,
                 **common,
             )
@@ -4536,8 +4867,8 @@ class LeanOracle:
         first = self.session
         if not first.ready():
             return False
-        pool = self._mathlib_pools.setdefault(first, [first])
-        wanted = min(count, _jobs())
+        pool = _pool_of(first)
+        wanted = min(count, _mathlib_jobs())
         active = [first]
         for worker in pool[1:]:
             if len(active) >= wanted or worker.ready():
@@ -4556,19 +4887,17 @@ class LeanOracle:
     def _part_sessions(self) -> list[LeanSession]:
         """The pool's sessions, the first of them running; empty when it will not start.
 
-        The first is the oracle's own session when that is a core one, and a
-        core session of its own when the oracle runs Mathlib: a part is
-        integer arithmetic, and a twin of a Mathlib session would import
-        Mathlib again for every part.
+        The first is the oracle's own session when that is a core one, and
+        core Lean's session of the process when the oracle runs Mathlib
+        (:meth:`_core_first`).
         """
-        if not self._pool:
-            session = self.session
-            if session.mathlib is not None:
-                session = LeanSession(self.timeout)
-            self._pool.append(session)
-        if not self._pool[0].ready():
+        first = self._core_first()
+        pool = _pool_of(first)
+        if not first.ready():
             return []
-        return self._pool
+        for session in pool[1:]:
+            session.timeout = first.timeout
+        return pool
 
     def _cache_version(self) -> str | None:
         """The Lean version the parts' answers are kept under, known without a session.
@@ -4702,7 +5031,12 @@ class LeanOracle:
             ]
             if not indices:
                 continue
-            sessions = self._mathlib_pools[self.session] if mathlib else self._part_sessions()
+            if mathlib:
+                sessions = _pool_of(self.session)
+                for session in sessions[1:]:
+                    session.timeout = sessions[0].timeout
+            else:
+                sessions = self._part_sessions()
             checked = self._check_batch(
                 sessions, [parts[index] for index in indices], owner, until, budget
             )
@@ -4793,15 +5127,33 @@ class LeanOracle:
             return False, UNAUDITED, False, True
         cache = self.proofs
         version = self._answer_key(session)
+        asking = None
         if cache is not None and version is not None:
             kept = cache.get(version, source)
             if kept is not None:
                 return kept[0], kept[1], True, True
-        closed, detail, answered = session.answer(source, until)
-        # the session may have started for this answer, and only now know it
-        version = self._answer_key(session)
-        if answered and cache is not None and version is not None:
-            cache.put(version, source, closed, detail)
+            # a part another session is asking the same of: its answer, once it is kept
+            asking = cache.key(version, source)
+            while asking is not None:
+                with _ASKING_LOCK:
+                    asked = _ASKING.get(asking)
+                    if asked is None:
+                        _ASKING[asking] = threading.Event()
+                        break
+                asked.wait()
+                kept = cache.get(version, source)
+                if kept is not None:
+                    return kept[0], kept[1], True, True
+        try:
+            closed, detail, answered = session.answer(source, until)
+            # the session may have started for this answer, and only now know it
+            version = self._answer_key(session)
+            if answered and cache is not None and version is not None:
+                cache.put(version, source, closed, detail)
+        finally:
+            if asking is not None:
+                with _ASKING_LOCK:
+                    _ASKING.pop(asking).set()
         return closed, detail, False, answered
 
     @staticmethod

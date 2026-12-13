@@ -973,9 +973,11 @@ def test_two_real_parts_use_distinct_workers_and_keep_ledger_order(
     monkeypatch.setattr(LeanSession, "ready", ready)
     monkeypatch.setattr(LeanSession, "answer", answer)
     u = Var("u")
-    same = claim(((u, Real),), [], u == u)
-    parts = (Part("r1", "first real", same, mathlib=True), IN_BOUNDS,
-             Part("r2", "second real", same, mathlib=True))
+    # two statements: the same one under two names is asked once, by one worker
+    first = claim(((u, Real),), [], u == u)
+    second = claim(((u, Real),), [], u + 1 == u + 1)
+    parts = (Part("r1", "first real", first, mathlib=True), IN_BOUNDS,
+             Part("r2", "second real", second, mathlib=True))
     obligation = fact_of(Obligation(parts=parts, decider="isl"))
     result = oracle.establish(obligation)
     assert result.status is Status.PROVED
@@ -1331,7 +1333,7 @@ def test_a_claim_proved_after_an_attempt_timed_out_is_proved_without_lean(
     assert warm.status is Status.PROVED and warm.provenance["tactic"] == ladder[1]
     # the proof is the kept answer: without it, the record proves nothing
     statement = statement_of(term, "succ", mathlib=False, citable=True)
-    os.remove(again.proofs._path("v0.0.0-test", statement.source(ladder[1])))
+    os.remove(again.proofs.key("v0.0.0-test", statement.source(ladder[1])))
     assert again.establish(_claim_fact(term)).status is Status.ASSUMED
     assert started
 
@@ -1734,9 +1736,7 @@ def lean(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LeanOracle]:
         _without_lean(f"the Lean REPL could not be built: {oracle.session.error}")
     oracle.proofs = ProofCache(str(tmp_path_factory.mktemp("proofs")))
     yield oracle
-    for session in oracle._pool:
-        session.close()
-    oracle.session.close()
+    oracle.close()
 
 
 def test_lean_proves_every_part_and_says_how(lean: LeanOracle) -> None:
