@@ -401,8 +401,8 @@ def test_equations_are_rewritten_with_in_order_and_ring_compares_the_sides() -> 
     how, script = tried[-1]
     assert how == "the equations rewritten with, in order, then ring"
     assert script.splitlines() == [
-        "all_goals simp (disch := (first | omega | (simp only [Finset.mem_Ico] at *; omega))) "
-        "only [h2, h1]",
+        "all_goals simp (disch := (first | omega | (simp only [Finset.mem_Ico, "
+        "Finset.mem_filter] at *; omega))) only [h2, h1]",
         "all_goals rw [← h0 n (by omega) (Fa x) (Fb x) (g x) k (by omega) (by omega) j "
         "(by omega) (by omega)]",
         "all_goals first | (ring_nf; done) "
@@ -2289,10 +2289,45 @@ def test_a_condition_of_a_rewrite_under_a_sum_is_shown_at_the_sums_point() -> No
         statement = part_statement(part, "rewrite_S0")
         _how, script = attempts(part, statement)[-1]
     assert script.splitlines()[0] == (
-        "all_goals simp (disch := (first | omega | (simp only [Finset.mem_Ico] at *; "
-        "omega) | ((try simp only [Finset.mem_Ico] at *); refine h2 _ ?_ ?_ <;> omega)"
-        ")) only [h0]"
+        "all_goals simp (disch := (first | omega | (simp only [Finset.mem_Ico, "
+        "Finset.mem_filter] at *; omega) | ((try simp only [Finset.mem_Ico] at *); "
+        "refine h2 _ ?_ ?_ <;> omega))) only [h0]"
     )
+
+
+def test_a_rewrite_at_an_index_arrays_value_is_shown_in_range_by_its_bound() -> None:
+    """``G[cls[e]]`` rewritten by ``G[c] == ...`` for ``c`` in ``Fin[nc]``: ``cls[e] < nc``.
+
+    The premise of the rewrite is that the index is in the table's range, and
+    an index array's values are, by its ``Fin`` sort, which the statement
+    takes as a hypothesis after the family (:func:`lanky.lean.codomain_bound`),
+    a universal ``omega`` does not instantiate. The discharger applies it.
+    Under a sum with a filter, ``∑ s ∈ Finset.Ico 0 nq with nk ≥ 0``, the
+    membership is the filter's, which ``Finset.mem_filter`` reads.
+    """
+    from lanky.lean import dialect
+    from lanky.prelude import FnType
+
+    G, W, cls, ne, nc, e, c = (Var(name) for name in ("G", "W", "cls", "ne", "nc", "e", "c"))
+    reals = Fn[Int, Real]
+    table = Forall(((c, FinType(nc)),), G[c] == W[c] * 2)
+    part = Part(
+        "rewrite_S0",
+        "the table read at the class of each element",
+        claim(
+            (ne, nc, (G, reals), (W, reals), (cls, FnType(Int, FinType(nc)))),
+            [table, ne >= 0, nc >= 0],
+            Sum(((e, FinType(ne)),), G[cls[e]]) == Sum(((e, FinType(ne)),), W[cls[e]] * 2),
+        ),
+        Hints(rewrites=(Rewrite(0),)),
+        mathlib=True,
+    )
+    with dialect(True):
+        statement = part_statement(part, "rewrite_S0")
+        _how, script = attempts(part, statement)[-1]
+    (bound,) = [name for _, name in statement.codomain_bounds]
+    assert f"| (apply {bound})" in script.splitlines()[0], script
+    assert "(simp only [Finset.mem_Ico, Finset.mem_filter] at *; omega)" in script, script
 
 
 @pytest.mark.parametrize("given", [True, False])

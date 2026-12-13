@@ -193,6 +193,64 @@ VACUITY_KINDS = frozenset({"hypotheses", "goal-guard"})
 #: nothing was left of the budget it was given.
 BUDGET_SPENT = "the budget ran out before the attempt was sent"
 
+#: MiB of anonymous memory a REPL may gain over what it held once started
+#: before its session starts it again, between two commands, unless
+#: ``LANKY_LEAN_SESSION_MEMORY`` says otherwise (``0`` never does). The REPL
+#: keeps every command's environment, proof term and info trees until it ends,
+#: about 15 MB for a part of a cast, and four sessions checking a file of 900
+#: parts grew past 15 GB.
+DEFAULT_SESSION_MEMORY = 1024.0
+
+
+def _session_memory() -> float:
+    """The cap of :data:`DEFAULT_SESSION_MEMORY`, read when it is applied."""
+    text = os.environ.get("LANKY_LEAN_SESSION_MEMORY")
+    if text:
+        try:
+            return max(0.0, float(text))
+        except ValueError:
+            pass
+    return DEFAULT_SESSION_MEMORY
+
+
+def _anonymous_kib(pid: int) -> int | None:
+    """``RssAnon`` of a process in KiB, from ``/proc``; ``None`` where there is none."""
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as status:
+            for line in status:
+                if line.startswith("RssAnon:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _held_memory(server: Any) -> float | None:
+    """MiB of anonymous memory the REPL's processes hold; ``None`` where it cannot be read.
+
+    Anonymous memory rather than resident: a Mathlib REPL maps six GB of
+    compiled library files, pages the kernel shares between sessions and takes
+    back under pressure, while what grows with every command is the
+    environments the REPL keeps, which are anonymous. Read from ``/proc``, so
+    on Linux only; elsewhere no session is started again for its memory.
+    """
+    pid = getattr(getattr(server, "_proc", None), "pid", None)
+    if pid is None:
+        return None
+    try:
+        import psutil
+    except ImportError:  # pragma: no cover - lean-interact depends on psutil
+        return None
+    try:
+        root = psutil.Process(pid)
+        pids = [pid, *(child.pid for child in root.children(recursive=True))]
+    except psutil.Error:
+        return None
+    held = [kib for kib in map(_anonymous_kib, pids) if kib is not None]
+    if not held:
+        return None
+    return sum(held) / 1024.0
+
 
 def _spent(until: float | None) -> bool:
     """Whether the budget that ends at ``until``, on :func:`time.monotonic`'s clock, is spent."""
@@ -632,6 +690,15 @@ class LeanSession:
     project's, not one chosen from the toolchains installed. A server started
     again after a timeout imports Mathlib again, since the import is part of
     what the session is.
+
+    The REPL keeps every command's environment, proof term and info trees for
+    as long as it runs, and has no command that drops one. So a session
+    starts its REPL again between two commands once the REPL holds more than
+    ``LANKY_LEAN_SESSION_MEMORY`` MiB (:data:`DEFAULT_SESSION_MEMORY`) of
+    anonymous memory beyond what it held after starting (:meth:`_recycle`).
+    No answer depends on what is dropped: each command is a whole declaration
+    elaborated in a fresh environment, or in the environment of the Mathlib
+    import, which is made again.
     """
 
     def __init__(
@@ -655,6 +722,11 @@ class LeanSession:
         #: The configuration of a running session this one is a twin of (see
         #: :meth:`twin`), whose REPL it starts again rather than setting one up.
         self._config: Any = None
+        #: MiB of anonymous memory the REPL held at its first command after
+        #: starting, against which :meth:`_recycle` measures what it gained.
+        self._held_at_start: float | None = None
+        #: How many times the REPL was started again for its memory.
+        self.restarts = 0
 
     def twin(self) -> LeanSession:
         """Another session using this running REPL's configuration and project.
@@ -926,6 +998,37 @@ class LeanSession:
             return True
         return self._import_mathlib()
 
+    def _recycle(self) -> None:
+        """Start the REPL again if it has kept more memory than the cap allows.
+
+        Between two commands, so nothing in flight is lost: the server is
+        stopped here and :meth:`_revive`, which the caller runs next, starts
+        it, importing Mathlib again in a Mathlib session. The first
+        measurement after a start is the baseline, so the cap bounds what the
+        kept commands hold and not what the import does.
+        """
+        cap = _session_memory()
+        if not cap or self.server is None:
+            return
+        alive = getattr(self.server, "is_alive", None)
+        if alive is not None and not alive():
+            self._held_at_start = None
+            return
+        held = _held_memory(self.server)
+        if held is None:
+            return
+        if self._held_at_start is None:
+            self._held_at_start = held
+            return
+        if held - self._held_at_start <= cap:
+            return
+        self._held_at_start = None
+        self.restarts += 1
+        try:
+            self.server.kill()
+        except Exception:  # noqa: BLE001 - a server that will not die is started again anyway
+            pass
+
     def close(self) -> None:
         """Stop the Lean process, if one is running.
 
@@ -998,6 +1101,7 @@ class LeanSession:
 
         if not self.start():
             return False, self.error or "no Lean session", False
+        self._recycle()
         if not self._revive():
             return False, self.error or "no Lean session", False
         timeout = self.timeout
@@ -1050,6 +1154,7 @@ class LeanSession:
 
         if not self.start():
             return None, self.error or "no Lean session"
+        self._recycle()
         if not self._revive():
             return None, self.error or "no Lean session"
         timeout = self.timeout

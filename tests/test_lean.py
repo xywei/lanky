@@ -1656,6 +1656,119 @@ def test_a_core_session_starts_a_killed_server_again(monkeypatch) -> None:
     assert "could not be restarted" in detail
 
 
+class _Growing(_KilledOnTimeout):
+    """A stand-in server whose REPL holds more memory after every command, as Lean's does.
+
+    The REPL keeps each command's environment, proof term and info trees until
+    it ends, and nothing asks it to drop one; here every command adds
+    ``step`` MiB to what the server holds, and a start begins again from
+    ``base``.
+    """
+
+    def __init__(self, base: float = 400.0, step: float = 300.0) -> None:
+        super().__init__()
+        self.base = base
+        self.step = step
+        self.held = base
+        self.commands = 0
+
+    def start(self) -> None:
+        super().start()
+        self.held = self.base
+
+    def run(self, command, timeout=None):
+        answer = super().run(command, timeout)
+        self.commands += 1
+        self.held += self.step
+        return answer
+
+
+def test_a_session_starts_its_repl_again_once_it_has_grown_past_its_cap(monkeypatch) -> None:
+    """The REPL kept every command's snapshot for the life of the process.
+
+    A file of many parts, 900 of them, grew each of the four sessions of the
+    pool by 15 MB a part, past 15 GB in all, and a job capped at 8 GB was
+    killed for memory. A session now starts its REPL again between two
+    commands once the REPL holds ``LANKY_LEAN_SESSION_MEMORY`` MiB more
+    anonymous memory than it did after starting, which drops what it kept and
+    nothing else: every command is a whole declaration in a fresh
+    environment, so no answer depends on an earlier one. ``0`` turns it off,
+    and where the memory cannot be read nothing is started again.
+    """
+    import sys
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(
+        sys.modules, "lean_interact", SimpleNamespace(Command=lambda **fields: fields)
+    )
+    monkeypatch.setattr(lean_module, "_held_memory", lambda server: server.held)
+    monkeypatch.setenv("LANKY_LEAN_SESSION_MEMORY", "1000")
+    session = LeanSession(timeout=60)
+    session.server = server = _Growing()
+    for _ in range(8):
+        assert session.run("theorem t : True := trivial\n") == (True, "")
+    # 400 held at the first command, then 700, 1000, 1300, 1600 > 400 + 1000:
+    # started again before the fifth, and again before the ninth would be
+    assert server.starts == 1
+    assert session.restarts == 1
+    assert server.commands == 8
+    assert session.error is None
+
+    # said() takes the same care as run()
+    for _ in range(4):
+        record, why = session.said("theorem t : True := trivial\n")
+        assert record is not None, why
+    assert server.starts == 2
+
+    monkeypatch.setenv("LANKY_LEAN_SESSION_MEMORY", "0")
+    for _ in range(10):
+        session.run("theorem t : True := trivial\n")
+    assert server.starts == 2
+
+    monkeypatch.setenv("LANKY_LEAN_SESSION_MEMORY", "1000")
+    monkeypatch.setattr(lean_module, "_held_memory", lambda server: None)
+    for _ in range(10):
+        session.run("theorem t : True := trivial\n")
+    assert server.starts == 2
+
+
+def test_a_mathlib_session_started_again_for_memory_imports_mathlib_again(monkeypatch) -> None:
+    """A Mathlib session's REPL started again has Mathlib imported again before the next command."""
+    import sys
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(
+        sys.modules, "lean_interact", SimpleNamespace(Command=lambda **fields: fields)
+    )
+    monkeypatch.setattr(lean_module, "_held_memory", lambda server: server.held)
+    monkeypatch.setenv("LANKY_LEAN_SESSION_MEMORY", "500")
+    imports = []
+
+    def imported(self) -> bool:
+        imports.append(self)
+        self.environment = len(imports)
+        return True
+
+    monkeypatch.setattr(LeanSession, "_import_mathlib", imported)
+    session = LeanSession(timeout=60, mathlib="/nowhere")
+    session.server = server = _Growing(base=600.0, step=300.0)
+    session.environment = 0
+    sent = []
+    plain_run = server.run
+
+    def run(command, timeout=None):
+        sent.append(command.get("env"))
+        return plain_run(command, timeout)
+
+    server.run = run
+    for _ in range(4):
+        assert session.run("theorem t : True := trivial\n") == (True, "")
+    assert server.starts == 1
+    assert len(imports) == 1
+    # the commands after the restart run in the environment the new import left
+    assert sent == [0, 0, 1, 1]
+
+
 @pytest.mark.skipif("sys.platform == 'win32'", reason="flock")
 @pytest.mark.parametrize("mathlib", [False, True], ids=["core", "mathlib"])
 def test_sessions_opened_at_once_set_the_repl_up_one_at_a_time(
