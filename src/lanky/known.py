@@ -83,6 +83,8 @@ __all__ = [
     "modulus_squared",
     "one_more_block",
     "one_more_term",
+    "rescaled_running_sum",
+    "running_sum",
     "shifted_sum",
     "square_root_squared",
     "sum_exchange",
@@ -282,6 +284,46 @@ def triangle_exchange(q: Nat, f: Fn[Fin[q], Fin[q], Real]) -> (
 
     The shape of a compressed Taylor expansion's coefficients, whose orders
     a + b stay below q.
+    """
+
+
+@claim
+def running_sum(
+    T: Nat,
+    a: Real,
+    acc: Fn[Nat, Real],
+    g: Fn[Nat, Real],
+    starts: acc[0] == a,
+    adds: all(acc[t + 1] == acc[t] + g[t] for t in Fin[T]),
+) -> acc[T] == a + sum(g[t] for t in Fin[T]):
+    """Start at a and add g[t] at each of T steps: the state holds a plus the T terms
+    (Mathlib: Finset.sum_range_succ, by induction on T).
+
+    The shape of a sum kept as it runs, one cell per step: a scan, a streaming
+    mean, a sum walked a block at a time with g[t] the block's sum.
+    """
+
+
+@claim
+def rescaled_running_sum(
+    T: Nat,
+    acc: Fn[Nat, Real],
+    kept: Fn[Nat, Real],
+    w: Fn[Nat, Real],
+    r: Fn[Nat, Real],
+    g: Fn[Nat, Real],
+    starts: kept[0] == w[0] * acc[0],
+    adds: all(acc[t + 1] == acc[t] + g[t] for t in Fin[T]),
+    rescales: all(r[t] * w[t] == w[t + 1] for t in Fin[T]),
+    keeps: all(kept[t + 1] == r[t] * kept[t] + w[t + 1] * g[t] for t in Fin[T]),
+) -> kept[T] == w[T] * acc[T]:
+    """A running sum kept scaled by w[t]: rescale by r[t] = w[t + 1] / w[t] at each
+    step and add the step's term scaled by w[t + 1], and the state is the running
+    sum times its last scale (Mathlib: mul_add, by induction on T).
+
+    Any scale holds, and the scale may move at every step: the running maximum
+    of a softmax, w[t] = exp(-m[t]) and r[t] = exp(m[t] - m[t + 1]), and the
+    scaled forward algorithm of a hidden Markov model.
     """
 
 

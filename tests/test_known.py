@@ -76,6 +76,18 @@ def test_no_draw_refutes_a_fact(entry: Theorem) -> None:
     assert report.ok, report.counterexample
 
 
+def test_a_running_sum_and_a_rescaled_one_are_library_facts() -> None:
+    """The reasons of a sum kept as it runs, and of one kept scaled by any factor."""
+    running = statement_of(known.running_sum.term, "running_sum", mathlib=True)
+    assert running.goal == "acc T = a + (∑ t ∈ Finset.Ico (0 : ℤ) T, g t)"
+    rescaled = statement_of(
+        known.rescaled_running_sum.term, "rescaled_running_sum", mathlib=True
+    )
+    assert rescaled.goal == "kept T = w T * acc T"
+    # any scale: no hypothesis that a scale is not zero
+    assert not any("≠" in text for _name, text in rescaled.hypotheses)
+
+
 @pytest.mark.parametrize(("n", "width"), [(0, 3), (3, 5), (5, 2), (6, 3), (5, 1)])
 def test_blocked_sum_never_reads_padding(n: int, width: int) -> None:
     def value(i: int) -> int:
