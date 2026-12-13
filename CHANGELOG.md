@@ -6,6 +6,21 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- A Lean session starts its REPL again between two commands once the REPL
+  holds more than `LANKY_LEAN_SESSION_MEMORY` MiB (default 1024; `0` turns it
+  off) of anonymous memory beyond what it held after starting. The REPL keeps
+  every command's environment, proof term and info trees until it ends, about
+  15 MB for a part of a cast, and four sessions checking a file of 900 parts
+  grew past 15 GB. No answer depends on what is dropped: each command is a
+  whole declaration, elaborated in a fresh environment or in the Mathlib
+  import's, which is made again. Linux only, where `/proc` gives the memory.
+- With Mathlib, a written proof's step about integers, and a conjunction of
+  integer equations closed a conjunct at a time, have `omega` among their
+  closers, as in core Lean: a parity read `unsolved goals` with Mathlib.
+- A rewrite's discharger, with Mathlib, reads the membership of a sum with a
+  filter (`Finset.mem_filter`), and shows that an index array's value is below
+  its `Fin` by the bound the statement takes after the family.
+
 - `examples/online_softmax.py`: FlashAttention's online softmax, proved
   exact over the reals with Mathlib (and sympy, the `cas` extra, which finds
   the multipliers of a step's linear combination). Softmax does not care which number is
