@@ -1096,6 +1096,60 @@ def test_an_asserted_step_is_a_have_the_rest_of_its_case_uses(cases) -> None:
     assert command.summary == "induction on n, 2 cases, 3 steps"
 
 
+def test_an_integer_step_keeps_omega_among_its_closers_with_mathlib(cases) -> None:
+    """With Mathlib, a step about integers is still offered to ``omega``.
+
+    The closers of a step were algebra alone in Mathlib's dialect (``exact``,
+    ``rw``, ``simp``, ``linarith``, ``ring1``, ...), and core Lean's ``omega``
+    was not among them, so a step that needs integer reasoning modulo a
+    literal, a parity say, was proved in core Lean and read ``unsolved
+    goals`` with Mathlib. ``omega`` checks what it closes, as every arm does.
+    """
+    source = compile_proof(trace_proof(cases.stepped), mathlib=True).source
+    step = source[source.index("have step_1 :"):]
+    closers = step[: step.index("have rest_1 :")]
+    assert "| omega\n" in closers
+    assert closers.index("| omega") < closers.index("| linarith")
+
+
+PAIRED = '''\
+from __future__ import annotations
+
+from lanky import by, claim
+from lanky.prelude import Fn, Int, Nat
+
+
+@claim
+def paired(
+    A: Fn[Nat, Int],
+    B: Fn[Nat, Int],
+    same: all((A[k] == B[k]) & (A[k] % 2 == 0) for k in Nat),
+) -> all((B[n] == A[n]) & (B[n] % 2 == 0) for n in Nat):
+    for n in paired.conclusion.domain:
+        yield by(same[n])
+'''
+
+
+def test_a_conjunction_of_integer_equations_keeps_omega_with_mathlib(tmp_path) -> None:
+    """A claim about a state of integers, closed a conjunct at a time, has ``omega`` too.
+
+    With Mathlib a conjunction of equations is closed conjunct by conjunct,
+    by the facts and by algebra; a parity, ``B[n] % 2 == 0``, needs integer
+    reasoning, which ``omega`` has and the algebra does not.
+    """
+    path = tmp_path / "paired.py"
+    path.write_text(PAIRED, encoding="utf-8")
+    module = import_path(path)
+    source = compile_proof(trace_proof(module.paired), mathlib=True).source
+    lines = [
+        text
+        for text in source.splitlines()
+        if "all_goals first" in text and "linear_combination" in text
+    ]
+    assert lines, source
+    assert all("| (omega)" in text for text in lines), lines
+
+
 def test_a_pair_that_gets_smaller_is_measured_as_a_pair(cases) -> None:
     source = compile_proof(trace_proof(cases.lex), mathlib=False).source
     assert "termination_by (a.toNat, b.toNat)\n\n" in source

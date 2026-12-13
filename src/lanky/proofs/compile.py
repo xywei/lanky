@@ -2180,6 +2180,9 @@ class _Compiler:
         arms: list[str] = []
         for name in list(dict.fromkeys(names))[:8]:
             arms += [f"exact {name}", f"linear_combination (norm := {norm}) {name}"]
+        if self._integer(claim):
+            # a state of integers, whose conjuncts may need a parity, as in core Lean
+            arms.append("omega")
         arms += [
             f"linear_combination (norm := {norm})",
             "ring1",
@@ -2555,6 +2558,10 @@ class _Compiler:
                 # that is not zero, exp(-c) * A / (exp(-c) * B), is A / B
                 arms.append(f"(rw [{joined}] <;> {self._cleared()})")
         if self.mathlib:
+            if self._integer(claim):
+                # integer arithmetic, a parity say, which the algebra below does
+                # not decide and omega does, as it does in core Lean
+                arms.append("omega")
             complex_ = self._ring(claim) == "ℂ" if relation else False
             if step.multipliers is not None:
                 with proof_exponents(scope.natural):
