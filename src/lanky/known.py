@@ -63,13 +63,15 @@ values (:mod:`lanky.suggest`)::
 
 from __future__ import annotations
 
-from lanky.prelude import Complex, Fin, Fn, Nat, Real
+from lanky.prelude import Complex, Fin, Fn, Int, Nat, Real
 from lanky.terms import conj, exp, log, real, sqrt
 from lanky.theory import claim
 
 __all__ = [
     "abs_of_negative",
     "abs_of_positive",
+    "blocked_sum",
+    "collect",
     "complex_triangle_inequality",
     "distribute",
     "exp_of_a_sum",
@@ -89,6 +91,7 @@ __all__ = [
     "triangle_exchange",
     "triangle_inequality",
     "triangle_inequality_for_sums",
+    "two_passes",
 ]
 
 # {{{ logarithms, exponentials and roots
@@ -159,6 +162,17 @@ def complex_triangle_inequality(z: Complex, w: Complex) -> abs(z + w) <= abs(z) 
 # }}}
 
 
+# {{{ products
+
+
+@claim
+def collect(a: Real, b: Real, x: Real) -> a * x + b * x == (a + b) * x:
+    """Two products with the same right factor combine into one (Mathlib: add_mul)."""
+
+
+# }}}
+
+
 # {{{ finite sums
 
 
@@ -177,6 +191,23 @@ def one_more_block(f: Fn[Nat, Real], n: Nat, B: Nat) -> (
     (Mathlib: Finset.sum_range_add).
 
     The shape of a loop over blocks: the terms seen after one more block of B.
+    """
+
+
+@claim
+def blocked_sum(
+    n: Nat, width: Nat, f: Fn[Int, Real], positive: width > 0
+) -> sum(f[k] for k in Fin[n]) == sum(
+    sum(f[b * width + j] for j in Fin[width] if b * width + j < n)
+    for b in Fin[(n + width - 1) // width]
+):
+    """Group consecutive terms into blocks, skipping missing terms in the final block
+    (Mathlib: Finset.sum_sigma', Finset.sum_nbij').
+
+    Each k occurs at block k // width and position k % width. The family
+    is indexed by integers, but both sums read only 0 through n - 1. The
+    equality holds over the reals. Floating-point partial sums may round
+    differently.
     """
 
 
@@ -229,6 +260,17 @@ def sum_exchange(n: Nat, m: Nat, f: Fn[Fin[n], Fin[m], Real]) -> (
     == sum(sum(f[i, j] for i in Fin[n]) for j in Fin[m])
 ):
     """Two finite sums exchange (Mathlib: Finset.sum_comm)."""
+
+
+@claim
+def two_passes(
+    p: Nat, q: Nat, A: Fn[Fin[p], Real], B: Fn[Fin[q], Real], U: Fn[Fin[p], Fin[q], Real]
+) -> (
+    sum(A[r] * B[s] * U[r, s] for r in Fin[p] for s in Fin[q])
+    == sum(A[r] * sum(B[s] * U[r, s] for s in Fin[q]) for r in Fin[p])
+):
+    """A separable weighted sum first sums each row, then combines the row sums
+    (Mathlib: Finset.mul_sum, mul_assoc)."""
 
 
 @claim

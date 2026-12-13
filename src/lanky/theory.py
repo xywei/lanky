@@ -519,10 +519,39 @@ class Claim(Assuming):
         is the conclusion for that proof's inputs: ``for n in
         line_taylor.conclusion.domain:`` loops over its points, and
         ``line_taylor.conclusion[n - 1]`` is the conclusion at an earlier one.
+
+        In the proof of another claim of the same ``with`` block, a claim
+        with no inputs of its own beside the block's is the block's, as a
+        call with no inputs makes it: ``bounded_lead.conclusion[t]`` is
+        ``bounded_lead().conclusion[t]``.
         """
         from lanky.surface import Conclusion
 
+        sibling = self._as_sibling(sys._getframe(1))
+        if sibling is not None:
+            return sibling.conclusion
         return Conclusion(self)
+
+    def _as_sibling(self, frame: Any) -> Any:
+        """This claim, cited for the block's values in the proof of a claim under its conditions.
+
+        ``None`` outside a proof, in the claim's own proof, for a claim with
+        inputs of its own (lanky finds those by matching, or a call gives
+        them), and in a proof under other conditions.
+        """
+        if not self.under or self.own_variables:
+            return None
+        from lanky.proofs.trace import active
+
+        runner = active()
+        proving = getattr(runner, "theorem", None) if runner is not None else None
+        if proving is None or proving is self:
+            return None
+        theirs = [entry.condition for entry in getattr(proving, "under", ())]
+        if not all(any(entry.condition is other for other in theirs) for entry in self.under):
+            return None
+        values = self._block_inputs(runner, (), {}, frame)
+        return runner.cite_theorem(self, values, {}, frame)
 
     @property
     def domain(self) -> Any:

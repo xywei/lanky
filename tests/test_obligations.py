@@ -2293,3 +2293,23 @@ def test_a_condition_of_a_rewrite_under_a_sum_is_shown_at_the_sums_point() -> No
         "omega) | ((try simp only [Finset.mem_Ico] at *); refine h2 _ ?_ ?_ <;> omega)"
         ")) only [h0]"
     )
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_rewrite_simplifies_a_sum_filter_only_when_given(given: bool) -> None:
+    f = Var("f")
+    size = n >= 0
+    filtered = Sum(((i, FinType(n)),), f[i], size)
+    part = Part(
+        "filtered",
+        "a stored sum repeats its size premise",
+        claim(
+            (n, (f, Fn[Int, Real]), (x, Real)),
+            [x == filtered, size if given else n < 0],
+            x == Sum(((i, FinType(n)),), f[i]),
+        ),
+        Hints(rewrites=(Rewrite(0),)),
+        mathlib=True,
+    )
+    _, script = attempts(part, part_statement(part, "filtered"))[-1]
+    assert ("only [h1, Finset.filter_true]" in script) is given

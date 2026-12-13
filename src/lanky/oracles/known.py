@@ -53,6 +53,9 @@ PROOFS: dict[str, str] = {
     "triangle_inequality": "exact abs_add_le x y",
     "complex_triangle_inequality": "exact norm_add_le z w",
     # }}}
+    # {{{ products
+    "collect": "exact (add_mul a b x).symm",
+    # }}}
     # {{{ finite sums
     "one_more_term": (
         "have last : Finset.Ico (0 : ℤ) (n + 1) = insert n (Finset.Ico (0 : ℤ) n) := by\n"
@@ -71,6 +74,35 @@ PROOFS: dict[str, str] = {
         "all_goals intro k held\n"
         "all_goals simp only [Finset.mem_Ico, Finset.mem_coe] at held ⊢\n"
         "all_goals first | omega | rfl | simp"
+    ),
+    "blocked_sum": (
+        "have pos : 0 < width := ‹width > 0›\n"
+        "have nz := ne_of_gt pos\n"
+        "rw [Int.fdiv_eq_ediv_of_nonneg _ pos.le, Finset.sum_sigma']\n"
+        "refine Finset.sum_nbij' (fun k => ⟨k / width, k % width⟩)\n"
+        "  (fun p => p.1 * width + p.2) ?_ ?_ ?_ ?_ ?_\n"
+        "· intro k hk\n"
+        "  simp only [Finset.mem_sigma, Finset.mem_Ico, Finset.mem_filter] at hk ⊢\n"
+        "  refine ⟨⟨Int.ediv_nonneg hk.1 pos.le, ?_⟩,\n"
+        "    ⟨Int.emod_nonneg k nz, Int.emod_lt_of_pos k pos⟩, ?_⟩\n"
+        "  · apply Int.add_one_le_iff.mp\n"
+        "    rw [Int.le_ediv_iff_mul_le pos, add_mul, one_mul]\n"
+        "    have := Int.ediv_mul_le k nz\n"
+        "    omega\n"
+        "  · rw [Int.ediv_add_emod']\n"
+        "    exact hk.2\n"
+        "· rintro ⟨b, j⟩ h\n"
+        "  simp only [Finset.mem_sigma, Finset.mem_Ico, Finset.mem_filter] at h ⊢\n"
+        "  exact ⟨add_nonneg (mul_nonneg h.1.1 pos.le) h.2.1.1, h.2.2⟩\n"
+        "· intro k _\n"
+        "  exact Int.ediv_add_emod' k width\n"
+        "· rintro ⟨b, j⟩ h\n"
+        "  simp only [Finset.mem_sigma, Finset.mem_Ico, Finset.mem_filter] at h\n"
+        "  simp only [add_comm (b * width), Int.add_mul_ediv_right _ _ nz,\n"
+        "    Int.ediv_eq_zero_of_lt h.2.1.1 h.2.1.2, zero_add, Int.add_mul_emod_self_right,\n"
+        "    Int.emod_eq_of_lt h.2.1.1 h.2.1.2]\n"
+        "· intro k _\n"
+        "  exact congrArg f (Int.ediv_add_emod' k width).symm"
     ),
     "shifted_sum": (
         "symm\n"
@@ -100,6 +132,7 @@ PROOFS: dict[str, str] = {
     "sum_of_sums": "exact Finset.sum_add_distrib",
     "triangle_inequality_for_sums": "exact Finset.abs_sum_le_sum_abs _ _",
     "sum_exchange": "exact Finset.sum_comm",
+    "two_passes": "simp only [Finset.mul_sum, mul_assoc]",
     "triangle_exchange": (
         "refine Finset.sum_comm' fun a b => ?_\nsimp only [Finset.mem_Ico]\nomega"
     ),
