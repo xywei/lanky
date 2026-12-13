@@ -262,11 +262,6 @@ jobs:
       - name: Test lanky.known
         run: uv run pytest -q tests/test_known.py
 
-      # FlashAttention's online softmax, every claim proved by Lean: the laws
-      # of the exponential, sums over blocks and the induction over the loop.
-      - name: Test the online softmax example
-        run: uv run pytest -q tests/test_online_softmax.py
-
       # The ledger a user gets: every claim of the library proved by Lean.
       - name: Check lanky.known, every row proved
         run: |
@@ -278,3 +273,11 @@ jobs:
             echo "expected all ${facts} facts of lanky.known proved by lean, found ${proved}" >&2
             exit 1
           fi
+
+      # FlashAttention's online softmax, every claim proved by Lean: the laws
+      # of the exponential, sums over blocks and the induction over the loop.
+      # A step that takes its facts in a linear combination has the
+      # multipliers found by sympy, the cas extra, so this step adds it, after
+      # lanky.known is checked without it.
+      - name: Test the online softmax example, with the cas extra
+        run: uv run --extra lean --extra cas pytest -q tests/test_online_softmax.py

@@ -199,6 +199,14 @@ def _with_mathlib(mathlib_project: str | None, monkeypatch) -> None:
 def test_with_mathlib_every_claim_is_proved(mathlib_project, monkeypatch) -> None:
     """Every claim reads proved; the loops by their written induction over the blocks."""
     _with_mathlib(mathlib_project, monkeypatch)
+    try:
+        import sympy  # noqa: F401
+    except ImportError:
+        # the multipliers of a step's linear combination are found by sympy
+        reason = "the steps' linear combinations need sympy, lanky's cas extra"
+        if os.environ.get("LANKY_LEAN_MATHLIB_TEST_REQUIRED"):
+            pytest.fail(f"LANKY_LEAN_MATHLIB_TEST_REQUIRED is set, but {reason}", pytrace=False)
+        pytest.skip(reason)
     facts = {fact.owner: fact for fact in claims(check_path(EXAMPLE))}
     for name in CLAIMS:
         fact = facts[name]

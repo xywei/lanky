@@ -7,7 +7,8 @@ All notable changes to lanky are recorded here. The format follows
 ## [Unreleased]
 
 - `examples/online_softmax.py`: FlashAttention's online softmax, proved
-  exact over the reals with Mathlib. Softmax does not care which number is
+  exact over the reals with Mathlib (and sympy, the `cas` extra, which finds
+  the multipliers of a step's linear combination). Softmax does not care which number is
   subtracted from the scores (`any_offset`), so the running maximum, a stale
   maximum and a fixed shift are all exact; one step over a block keeps the
   state `(m, l, O)` (`online_step`); the loop over blocks, by induction

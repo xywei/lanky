@@ -48,8 +48,12 @@ Run it three ways::
     pytest examples/online_softmax.py        # every claim as a property test
     lanky check examples/online_softmax.py   # the ledger
 
-With Mathlib (see :mod:`lanky.mathlib`) every claim reads ``proved``. Most need
-no body: lanky distributes the sums, compares the terms, and uses the laws of
+With Mathlib (see :mod:`lanky.mathlib`) and sympy (lanky's ``cas`` extra, which
+finds the multipliers of a step that takes its facts in a linear combination)
+every claim reads ``proved``; without sympy the two steps and the two loops
+(``online_step``, ``sink_step``, ``every_key_seen``, ``every_key_seen_with_sink``)
+stay ``tested``.
+Most need no body: lanky distributes the sums, compares the terms, and uses the laws of
 the exponential, ``exp(a - b) * exp(s - a) == exp(s - b)``. The loop's
 induction is written out, as the loop it is about.
 """
