@@ -20,7 +20,15 @@ All notable changes to lanky are recorded here. The format follows
 - A rewrite's discharger, with Mathlib, reads the membership of a sum with a
   filter (`Finset.mem_filter`), and shows that an index array's value is below
   its `Fin` by the bound the statement takes after the family.
-
+- `lanky.known.running_sum`: start at `a` and add `g[t]` at each of `T`
+  steps, and the state holds `a` plus the `T` terms, the shape of a sum kept
+  as it runs, one cell per step (a scan, a streaming mean, a sum walked a
+  block at a time). `lanky.known.rescaled_running_sum`: a running sum kept
+  scaled by `w[t]`, rescaled by `r[t]` with `r[t] * w[t] == w[t + 1]` at each
+  step and the step's term added scaled by `w[t + 1]`, is the running sum
+  times its last scale, for any scale: the running maximum of a softmax and
+  the scaled forward algorithm of a hidden Markov model. Each is proved once
+  with Mathlib, by induction on `T`.
 - `examples/online_softmax.py`: FlashAttention's online softmax, proved
   exact over the reals with Mathlib (and sympy, the `cas` extra, which finds
   the multipliers of a step's linear combination). Softmax does not care which number is
