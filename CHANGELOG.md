@@ -11,11 +11,13 @@ All notable changes to lanky are recorded here. The format follows
   subtracted from the scores (`any_offset`), so the running maximum, a stale
   maximum and a fixed shift are all exact; one step over a block keeps the
   state `(m, l, O)` (`online_step`); the loop over blocks, by induction
-  written as the loop (`every_key_seen`, `online_softmax`); two partial
+  written as the loop (`every_key_seen`, `online_softmax`), over blocks of any
+  width that start at any key, so a window's partial first block and a row's
+  partial last block are in it; two partial
   states merge into one, at any offset (`merge`), and the merge is
   associative and commutative with the empty state as its identity; a
   per-head attention sink joins the normalizer only, and every fact holds
-  with it, the sink counted in exactly one partial state.
+  with it, the sink counted in the first of two partial states.
 - `lanky.known.one_more_block`: the sum to `n + B` is the sum to `n` plus the
   next `B` terms (Mathlib: `Finset.sum_range_add`), the shape of a loop over
   blocks.
@@ -35,6 +37,13 @@ All notable changes to lanky are recorded here. The format follows
   of a cited fact at an earlier point, `m[t - 1 + 1]` for `m[t]`, is shown
   from the case's facts up to `ring_nf`, and a combination is normalized by
   `ring_nf` twice where once leaves two sums in different orders.
+- A key index that adds a value of a family of naturals, `first + seen[t] + j`
+  for a `seen: Fn[Fin[T + 1], Nat]`, is shown to be at least zero in Lean, so
+  a loop whose blocks hold any number of keys is stated.
+- The check that a claim's term computes what its annotations compute no
+  longer copies lanky's own functions. A library that asks lanky whether an
+  annotation is being read, as loopty's `exp2` does, used to have its reading
+  declined for the state those functions read, and the claim read `assumed`.
 - The property tester assigns a real or complex variable that a hypothesis
   defines whole, `l_new == exp(m - m_new) * l + ...`, so a step that defines
   the next state from the one before is tested at every draw instead of

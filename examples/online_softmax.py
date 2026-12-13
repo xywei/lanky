@@ -14,14 +14,18 @@ is exact, in five facts an engineer can read aloud:
     scores: ``any_offset``. So the running maximum, a stale maximum (skip the
     rescale while the maximum grows little) and a fixed shift are all exact
     over the reals; the offset only keeps ``exp`` in floating-point range.
-(b) **One step.** Rescaling the state of the first ``n`` keys and adding the
-    next block's sums gives the state of the first ``n + B`` keys:
-    ``online_step``.
-(c) **The loop.** In a loop over ``T`` blocks of ``B`` keys, after ``t``
-    blocks the state holds every key seen (``every_key_seen``, by induction
-    over the blocks, written as the loop it is about), and after the ``T``
-    blocks ``O / l`` is the softmax of the first ``B * T`` keys:
-    ``online_softmax``.
+(b) **One step.** Rescaling the state of ``n`` keys and adding the next
+    block's sums gives the state of ``n + B`` keys: ``online_step``. The keys
+    may start anywhere (``a``): a sliding window starts at the key
+    ``i - WINDOW + 1``, not at key 0.
+(c) **The loop.** In a loop over ``T`` blocks, after ``t`` blocks the state
+    holds every key seen (``every_key_seen``, by induction over the blocks,
+    written as the loop it is about), and after the ``T`` blocks ``O / l`` is
+    the softmax of the keys seen: ``online_softmax``. A block holds any number
+    of keys, so the partial first block of a window, the partial last block
+    of a row and a block with no key at all are the same loop: it starts at
+    the key ``first``, block ``t`` holds ``width[t]`` keys, and ``seen[t]``
+    counts the keys before it.
 (d) **Merging.** The state of the first ``p`` keys and the state of the
     ``q`` keys after them merge into the state of all ``p + q`` keys, at any
     offset: ``merge``. That is split-K decoding, and a GPU and a CPU sharing
@@ -31,8 +35,8 @@ is exact, in five facts an engineer can read aloud:
     only: ``exp(z - m)`` is in ``l`` and nothing is in ``O``. The loop starts
     from it, ``(m, l, O) = (z, 1, 0)``, instead of empty. (a) to (d) hold with
     it: ``sink_any_offset``, ``sink_step``, ``every_key_seen_with_sink``,
-    ``sink_softmax`` and ``sink_merge``, where the sink is in exactly one of
-    the two partial states.
+    ``sink_softmax`` and ``sink_merge``, where the sink is in the first of
+    the two partial states, the one that holds the first keys.
 
 One output column is enough: every column of ``O`` is the same statement with
 another value ``v``. The scores and values are families over the key index,
@@ -75,6 +79,11 @@ def weights(s, n, m):
 def outputs(s, v, n, m):
     """O of the first n keys: the same weights times each key's value, summed."""
     return sum(exp(s[j] - m) * v[j] for j in Fin[n])
+
+
+def softmax_after(s, v, a, n):
+    """Attention over the n keys after the first a: keys a, a + 1, ..., a + n - 1."""
+    return sum(exp(s[a + j]) * v[a + j] for j in Fin[n]) / sum(exp(s[a + j]) for j in Fin[n])
 
 
 def weights_after(s, a, n, m):
@@ -143,6 +152,28 @@ def move_the_offset_of_l_after(a: Nat, n: Nat, s: Fn[Nat, Real], m: Real, m_new:
     """And for their l."""
 
 
+@claim
+def offset_comes_out_after(
+    a: Nat, n: Nat, s: Fn[Nat, Real], v: Fn[Nat, Real], c: Real
+) -> outputs_after(s, v, a, n, c) == exp(-c) * sum(exp(s[a + j]) * v[a + j] for j in Fin[n]):
+    """The offset c comes out of O of the n keys after the first a, as the factor exp(-c)."""
+
+
+@claim
+def offset_comes_out_of_l_after(a: Nat, n: Nat, s: Fn[Nat, Real], c: Real) -> (
+    weights_after(s, a, n, c) == exp(-c) * sum(exp(s[a + j]) for j in Fin[n])
+):
+    """And out of their l."""
+
+
+@claim
+def any_offset_after(a: Nat, n: Nat, s: Fn[Nat, Real], v: Fn[Nat, Real], c: Real) -> (
+    outputs_after(s, v, a, n, c) / weights_after(s, a, n, c) == softmax_after(s, v, a, n)
+):
+    """Softmax of the n keys after the first a does not care which number is subtracted either."""
+    return by(offset_comes_out_after, offset_comes_out_of_l_after)
+
+
 # }}}
 
 
@@ -163,109 +194,6 @@ def state_of_keys(
     """(m, l, O) is the online state of the first n keys, at the offset m."""
 
 
-@claim
-def online_step(
-    n: Nat,
-    B: Nat,
-    s: Fn[Nat, Real],
-    v: Fn[Nat, Real],
-    m: Real,
-    l: Real,
-    O: Real,
-    m_new: Real,
-    l_new: Real,
-    O_new: Real,
-    before: state_of_keys(n, s, v, m, l, O),
-    rescale_l: l_new == exp(m - m_new) * l + weights_after(s, n, B, m_new),
-    rescale_O: O_new == exp(m - m_new) * O + outputs_after(s, v, n, B, m_new),
-) -> state_of_keys(n + B, s, v, m_new, l_new, O_new):
-    """Rescale the state of the first n keys to the new offset and add the next B keys:
-    the result is the state of the first n + B keys."""
-    assert (
-        l_new
-        == exp(m - m_new) * weights(s, n, m) + weights_after(s, n, B, m_new)
-        == weights(s, n, m_new) + weights_after(s, n, B, m_new)
-        == weights(s, n + B, m_new)
-    ), by(
-        rescale_l, before, move_the_offset_of_l, one_more_block(lambda j: exp(s[j] - m_new), n, B)
-    )
-    assert (
-        O_new
-        == exp(m - m_new) * outputs(s, v, n, m) + outputs_after(s, v, n, B, m_new)
-        == outputs(s, v, n, m_new) + outputs_after(s, v, n, B, m_new)
-        == outputs(s, v, n + B, m_new)
-    ), by(
-        rescale_O, before, move_the_offset, one_more_block(lambda j: exp(s[j] - m_new) * v[j], n, B)
-    )
-    return by()
-
-
-# }}}
-
-
-# {{{ (c) the loop over blocks, by induction
-
-
-@condition
-def online_loop(
-    T: Nat,
-    B: Nat,
-    s: Fn[Nat, Real],
-    v: Fn[Nat, Real],
-    m: Fn[Fin[T + 1], Real],
-    l: Fn[Fin[T + 1], Real],
-    O: Fn[Fin[T + 1], Real],
-    start_empty: (l[0] == 0) & (O[0] == 0),
-    rescale_l: all(
-        l[t + 1] == exp(m[t] - m[t + 1]) * l[t] + weights_after(s, B * t, B, m[t + 1])
-        for t in Fin[T]
-    ),
-    rescale_O: all(
-        O[t + 1] == exp(m[t] - m[t + 1]) * O[t] + outputs_after(s, v, B * t, B, m[t + 1])
-        for t in Fin[T]
-    ),
-):
-    """The online softmax loop over T blocks of B keys, its state (m[t], l[t], O[t]) after
-    each block t = 0 .. T: start empty, and at block t move to the offset m[t + 1] (any
-    number: the running maximum, a stale one, a fixed shift) and add the block's keys
-    B * t .. B * t + B - 1."""
-
-
-with online_loop as (T, B, s, v, m, l, O, start_empty, rescale_l, rescale_O):
-
-    @claim
-    def every_key_seen() -> all(
-        state_of_keys(B * t, s, v, m[t], l[t], O[t]) for t in Fin[T + 1]
-    ):
-        """After t blocks, (m[t], l[t], O[t]) is the state of the first B * t keys."""
-        for t in every_key_seen.conclusion.domain:
-            if t == 0:
-                yield by(start_empty)
-            else:
-                yield by(
-                    every_key_seen.conclusion[t - 1],
-                    rescale_l[t - 1],
-                    rescale_O[t - 1],
-                    online_step(
-                        B * (t - 1), B, s, v, m[t - 1], l[t - 1], O[t - 1], m[t], l[t], O[t]
-                    ),
-                )
-
-    @claim
-    def online_softmax() -> O[T] / l[T] == softmax(s, v, B * T):
-        """After the T blocks, O / l is attention over the first B * T keys."""
-        assert O[T] / l[T] == outputs(s, v, B * T, m[T]) / weights(s, B * T, m[T]), by(
-            every_key_seen.conclusion[T]
-        )
-        return by(any_offset)
-
-
-# }}}
-
-
-# {{{ (d) merging two partial states
-
-
 @condition
 def state_of_keys_after(
     a: Nat,
@@ -279,6 +207,143 @@ def state_of_keys_after(
     weighted_values: O == outputs_after(s, v, a, n, m),
 ):
     """(m, l, O) is the online state of the n keys after the first a."""
+
+
+@claim
+def online_step(
+    a: Nat,
+    n: Nat,
+    B: Nat,
+    n_new: Nat,
+    s: Fn[Nat, Real],
+    v: Fn[Nat, Real],
+    m: Real,
+    l: Real,
+    O: Real,
+    m_new: Real,
+    l_new: Real,
+    O_new: Real,
+    grows: n_new == n + B,
+    before: state_of_keys_after(a, n, s, v, m, l, O),
+    rescale_l: l_new == exp(m - m_new) * l + weights_after(s, a + n, B, m_new),
+    rescale_O: O_new == exp(m - m_new) * O + outputs_after(s, v, a + n, B, m_new),
+) -> state_of_keys_after(a, n_new, s, v, m_new, l_new, O_new):
+    """Rescale the state of n keys to the new offset and add the next B keys: the result is
+    the state of n_new = n + B keys. The keys start after the first a (a = 0 for the first
+    n_new)."""
+    assert (
+        l_new
+        == exp(m - m_new) * weights_after(s, a, n, m) + weights_after(s, a + n, B, m_new)
+        == weights_after(s, a, n, m_new) + weights_after(s, a + n, B, m_new)
+        == weights_after(s, a, n + B, m_new)
+        == weights_after(s, a, n_new, m_new)
+    ), by(
+        rescale_l,
+        before,
+        move_the_offset_of_l_after(a, n, s, m, m_new),
+        one_more_block(lambda j: exp(s[a + j] - m_new), n, B),
+        grows,
+    )
+    assert (
+        O_new
+        == exp(m - m_new) * outputs_after(s, v, a, n, m) + outputs_after(s, v, a + n, B, m_new)
+        == outputs_after(s, v, a, n, m_new) + outputs_after(s, v, a + n, B, m_new)
+        == outputs_after(s, v, a, n + B, m_new)
+        == outputs_after(s, v, a, n_new, m_new)
+    ), by(
+        rescale_O,
+        before,
+        move_the_offset_after(a, n, s, v, m, m_new),
+        one_more_block(lambda j: exp(s[a + j] - m_new) * v[a + j], n, B),
+        grows,
+    )
+    return by()
+
+
+# }}}
+
+
+# {{{ (c) the loop over blocks, by induction
+
+
+@condition
+def online_loop(
+    T: Nat,
+    first: Nat,
+    s: Fn[Nat, Real],
+    v: Fn[Nat, Real],
+    width: Fn[Fin[T], Nat],
+    seen: Fn[Fin[T + 1], Nat],
+    m: Fn[Fin[T + 1], Real],
+    l: Fn[Fin[T + 1], Real],
+    O: Fn[Fin[T + 1], Real],
+    start_empty: (seen[0] == 0) & (l[0] == 0) & (O[0] == 0),
+    keys_seen: all(seen[t + 1] == seen[t] + width[t] for t in Fin[T]),
+    rescale_l: all(
+        l[t + 1]
+        == exp(m[t] - m[t + 1]) * l[t] + weights_after(s, first + seen[t], width[t], m[t + 1])
+        for t in Fin[T]
+    ),
+    rescale_O: all(
+        O[t + 1]
+        == exp(m[t] - m[t + 1]) * O[t] + outputs_after(s, v, first + seen[t], width[t], m[t + 1])
+        for t in Fin[T]
+    ),
+):
+    """The online softmax loop over T blocks of keys, its state (m[t], l[t], O[t]) after each
+    block t = 0 .. T: start empty, at the key ``first``, and at block t move to the offset
+    m[t + 1] (any number: the running maximum, a stale one, a fixed shift) and add the block's
+    width[t] keys, the ones after the first ``first + seen[t]``. A block may hold any number
+    of keys: seen[t] counts the keys before it, so seen[t + 1] = seen[t] + width[t]."""
+
+
+with online_loop as (
+    T, first, s, v, width, seen, m, l, O, start_empty, keys_seen, rescale_l, rescale_O
+):
+
+    @claim
+    def every_key_seen() -> all(
+        state_of_keys_after(first, seen[t], s, v, m[t], l[t], O[t]) for t in Fin[T + 1]
+    ):
+        """After t blocks, (m[t], l[t], O[t]) is the state of the seen[t] keys from ``first``."""
+        for t in every_key_seen.conclusion.domain:
+            if t == 0:
+                yield by(start_empty)
+            else:
+                assert seen[t] == seen[t - 1] + width[t - 1], by(keys_seen[t - 1])
+                yield by(
+                    every_key_seen.conclusion[t - 1],
+                    rescale_l[t - 1],
+                    rescale_O[t - 1],
+                    online_step(
+                        first,
+                        seen[t - 1],
+                        width[t - 1],
+                        seen[t],
+                        s,
+                        v,
+                        m[t - 1],
+                        l[t - 1],
+                        O[t - 1],
+                        m[t],
+                        l[t],
+                        O[t],
+                    ),
+                )
+
+    @claim
+    def online_softmax() -> O[T] / l[T] == softmax_after(s, v, first, seen[T]):
+        """After the T blocks, O / l is attention over every key the blocks held."""
+        assert O[T] / l[T] == outputs_after(s, v, first, seen[T], m[T]) / weights_after(
+            s, first, seen[T], m[T]
+        ), by(every_key_seen.conclusion[T])
+        return by(any_offset_after)
+
+
+# }}}
+
+
+# {{{ (d) merging two partial states
 
 
 @claim
@@ -393,6 +458,14 @@ def softmax_with_sink(s, v, n, z):
     return sum(exp(s[j]) * v[j] for j in Fin[n]) / (exp(z) + sum(exp(s[j]) for j in Fin[n]))
 
 
+def softmax_with_sink_after(s, v, a, n, z):
+    """Attention over the n keys after the first a, with a sink: exp(z) joins the normalizer
+    only."""
+    return sum(exp(s[a + j]) * v[a + j] for j in Fin[n]) / (
+        exp(z) + sum(exp(s[a + j]) for j in Fin[n])
+    )
+
+
 @claim
 def sink_any_offset(n: Nat, s: Fn[Nat, Real], v: Fn[Nat, Real], z: Real, c: Real) -> (
     outputs(s, v, n, c) / (exp(z - c) + weights(s, n, c)) == softmax_with_sink(s, v, n, z)
@@ -405,6 +478,24 @@ def sink_any_offset(n: Nat, s: Fn[Nat, Real], v: Fn[Nat, Real], z: Real, c: Real
         / (exp(z - c) + exp(-c) * sum(exp(s[j]) for j in Fin[n]))
         == softmax_with_sink(s, v, n, z)
     ), by(offset_comes_out, offset_comes_out_of_l)
+    return by()
+
+
+@claim
+def sink_any_offset_after(
+    a: Nat, n: Nat, s: Fn[Nat, Real], v: Fn[Nat, Real], z: Real, c: Real
+) -> (
+    outputs_after(s, v, a, n, c) / (exp(z - c) + weights_after(s, a, n, c))
+    == softmax_with_sink_after(s, v, a, n, z)
+):
+    """The same for the n keys after the first a."""
+    assert (
+        outputs_after(s, v, a, n, c) / (exp(z - c) + weights_after(s, a, n, c))
+        == exp(-c)
+        * sum(exp(s[a + j]) * v[a + j] for j in Fin[n])
+        / (exp(z - c) + exp(-c) * sum(exp(s[a + j]) for j in Fin[n]))
+        == softmax_with_sink_after(s, v, a, n, z)
+    ), by(offset_comes_out_after, offset_comes_out_of_l_after)
     return by()
 
 
@@ -423,10 +514,28 @@ def state_with_sink(
     """(m, l, O) is the state of the sink z and the first n keys: the sink is in l, not in O."""
 
 
+@condition
+def state_with_sink_after(
+    a: Nat,
+    n: Nat,
+    s: Fn[Nat, Real],
+    v: Fn[Nat, Real],
+    z: Real,
+    m: Real,
+    l: Real,
+    O: Real,
+    sum_of_weights: l == exp(z - m) + weights_after(s, a, n, m),
+    weighted_values: O == outputs_after(s, v, a, n, m),
+):
+    """(m, l, O) is the state of the sink z and the n keys after the first a."""
+
+
 @claim
 def sink_step(
+    a: Nat,
     n: Nat,
     B: Nat,
+    n_new: Nat,
     s: Fn[Nat, Real],
     v: Fn[Nat, Real],
     z: Real,
@@ -436,27 +545,41 @@ def sink_step(
     m_new: Real,
     l_new: Real,
     O_new: Real,
-    before: state_with_sink(n, s, v, z, m, l, O),
-    rescale_l: l_new == exp(m - m_new) * l + weights_after(s, n, B, m_new),
-    rescale_O: O_new == exp(m - m_new) * O + outputs_after(s, v, n, B, m_new),
-) -> state_with_sink(n + B, s, v, z, m_new, l_new, O_new):
+    grows: n_new == n + B,
+    before: state_with_sink_after(a, n, s, v, z, m, l, O),
+    rescale_l: l_new == exp(m - m_new) * l + weights_after(s, a + n, B, m_new),
+    rescale_O: O_new == exp(m - m_new) * O + outputs_after(s, v, a + n, B, m_new),
+) -> state_with_sink_after(a, n_new, s, v, z, m_new, l_new, O_new):
     """The same step with the sink in the state: it is rescaled with l and never added again."""
     assert (
         l_new
-        == exp(m - m_new) * (exp(z - m) + weights(s, n, m)) + weights_after(s, n, B, m_new)
-        == exp(z - m_new) + exp(m - m_new) * weights(s, n, m) + weights_after(s, n, B, m_new)
-        == exp(z - m_new) + weights(s, n, m_new) + weights_after(s, n, B, m_new)
-        == exp(z - m_new) + weights(s, n + B, m_new)
+        == exp(m - m_new) * (exp(z - m) + weights_after(s, a, n, m))
+        + weights_after(s, a + n, B, m_new)
+        == exp(z - m_new)
+        + exp(m - m_new) * weights_after(s, a, n, m)
+        + weights_after(s, a + n, B, m_new)
+        == exp(z - m_new) + weights_after(s, a, n, m_new) + weights_after(s, a + n, B, m_new)
+        == exp(z - m_new) + weights_after(s, a, n + B, m_new)
+        == exp(z - m_new) + weights_after(s, a, n_new, m_new)
     ), by(
-        rescale_l, before, move_the_offset_of_l, one_more_block(lambda j: exp(s[j] - m_new), n, B)
+        rescale_l,
+        before,
+        move_the_offset_of_l_after(a, n, s, m, m_new),
+        one_more_block(lambda j: exp(s[a + j] - m_new), n, B),
+        grows,
     )
     assert (
         O_new
-        == exp(m - m_new) * outputs(s, v, n, m) + outputs_after(s, v, n, B, m_new)
-        == outputs(s, v, n, m_new) + outputs_after(s, v, n, B, m_new)
-        == outputs(s, v, n + B, m_new)
+        == exp(m - m_new) * outputs_after(s, v, a, n, m) + outputs_after(s, v, a + n, B, m_new)
+        == outputs_after(s, v, a, n, m_new) + outputs_after(s, v, a + n, B, m_new)
+        == outputs_after(s, v, a, n + B, m_new)
+        == outputs_after(s, v, a, n_new, m_new)
     ), by(
-        rescale_O, before, move_the_offset, one_more_block(lambda j: exp(s[j] - m_new) * v[j], n, B)
+        rescale_O,
+        before,
+        move_the_offset_after(a, n, s, v, m, m_new),
+        one_more_block(lambda j: exp(s[a + j] - m_new) * v[a + j], n, B),
+        grows,
     )
     return by()
 
@@ -464,20 +587,25 @@ def sink_step(
 @condition
 def online_loop_with_sink(
     T: Nat,
-    B: Nat,
+    first: Nat,
     s: Fn[Nat, Real],
     v: Fn[Nat, Real],
     z: Real,
+    width: Fn[Fin[T], Nat],
+    seen: Fn[Fin[T + 1], Nat],
     m: Fn[Fin[T + 1], Real],
     l: Fn[Fin[T + 1], Real],
     O: Fn[Fin[T + 1], Real],
-    start_with_the_sink: (l[0] == exp(z - m[0])) & (O[0] == 0),
+    start_with_the_sink: (seen[0] == 0) & (l[0] == exp(z - m[0])) & (O[0] == 0),
+    keys_seen: all(seen[t + 1] == seen[t] + width[t] for t in Fin[T]),
     rescale_l: all(
-        l[t + 1] == exp(m[t] - m[t + 1]) * l[t] + weights_after(s, B * t, B, m[t + 1])
+        l[t + 1]
+        == exp(m[t] - m[t + 1]) * l[t] + weights_after(s, first + seen[t], width[t], m[t + 1])
         for t in Fin[T]
     ),
     rescale_O: all(
-        O[t + 1] == exp(m[t] - m[t + 1]) * O[t] + outputs_after(s, v, B * t, B, m[t + 1])
+        O[t + 1]
+        == exp(m[t] - m[t + 1]) * O[t] + outputs_after(s, v, first + seen[t], width[t], m[t + 1])
         for t in Fin[T]
     ),
 ):
@@ -486,34 +614,47 @@ def online_loop_with_sink(
 
 
 with online_loop_with_sink as (
-    T, B, s, v, z, m, l, O, start_with_the_sink, rescale_l, rescale_O
+    T, first, s, v, z, width, seen, m, l, O, start_with_the_sink, keys_seen, rescale_l, rescale_O
 ):
 
     @claim
     def every_key_seen_with_sink() -> all(
-        state_with_sink(B * t, s, v, z, m[t], l[t], O[t]) for t in Fin[T + 1]
+        state_with_sink_after(first, seen[t], s, v, z, m[t], l[t], O[t]) for t in Fin[T + 1]
     ):
-        """After t blocks, the state holds the sink and the first B * t keys."""
+        """After t blocks, the state holds the sink and the seen[t] keys from ``first``."""
         for t in every_key_seen_with_sink.conclusion.domain:
             if t == 0:
                 yield by(start_with_the_sink)
             else:
+                assert seen[t] == seen[t - 1] + width[t - 1], by(keys_seen[t - 1])
                 yield by(
                     every_key_seen_with_sink.conclusion[t - 1],
                     rescale_l[t - 1],
                     rescale_O[t - 1],
                     sink_step(
-                        B * (t - 1), B, s, v, z, m[t - 1], l[t - 1], O[t - 1], m[t], l[t], O[t]
+                        first,
+                        seen[t - 1],
+                        width[t - 1],
+                        seen[t],
+                        s,
+                        v,
+                        z,
+                        m[t - 1],
+                        l[t - 1],
+                        O[t - 1],
+                        m[t],
+                        l[t],
+                        O[t],
                     ),
                 )
 
     @claim
-    def sink_softmax() -> O[T] / l[T] == softmax_with_sink(s, v, B * T, z):
-        """After the T blocks, O / l is attention with the sink over the first B * T keys."""
-        assert O[T] / l[T] == outputs(s, v, B * T, m[T]) / (
-            exp(z - m[T]) + weights(s, B * T, m[T])
+    def sink_softmax() -> O[T] / l[T] == softmax_with_sink_after(s, v, first, seen[T], z):
+        """After the T blocks, O / l is attention with the sink over every key the blocks held."""
+        assert O[T] / l[T] == outputs_after(s, v, first, seen[T], m[T]) / (
+            exp(z - m[T]) + weights_after(s, first, seen[T], m[T])
         ), by(every_key_seen_with_sink.conclusion[T])
-        return by(sink_any_offset)
+        return by(sink_any_offset_after)
 
 
 @claim
@@ -591,12 +732,21 @@ def _scale(m, m_new):
     return 0.0 if m == -math.inf else math.exp(m - m_new)
 
 
-def _online(scores, values, block, offset, start=(-math.inf, 0.0, 0.0)):
+def _edges(first, stop, block):
+    """The block boundaries of the keys first .. stop - 1 cut at multiples of ``block``: the
+    first and the last block are partial when the range does not start or end at one."""
+    return [first, *range((first // block + 1) * block, stop, block), stop]
+
+
+def _online(scores, values, block, offset, start=(-math.inf, 0.0, 0.0), keys=None):
     """The online loop over blocks from the state ``start``; ``offset(m, block_scores)`` picks
-    the next offset. Returns the state (m, l, O)."""
+    the next offset. ``keys`` is the range of keys to read, all of them by default, cut at
+    multiples of ``block``. Returns the state (m, l, O)."""
     m, l, O = start
-    for first in range(0, len(scores), block):
-        s_block, v_block = scores[first : first + block], values[first : first + block]
+    first, stop = keys or (0, len(scores))
+    edges = _edges(first, stop, block)
+    for begin, end in zip(edges, edges[1:], strict=False):
+        s_block, v_block = scores[begin:end], values[begin:end]
         m_new = offset(m, s_block)
         l = _scale(m, m_new) * l + sum(math.exp(x - m_new) for x in s_block)
         O = _scale(m, m_new) * O + sum(
@@ -667,5 +817,14 @@ if __name__ == "__main__":
         _online(second, values[600:], 64, _running_max),
     )
     _report("split in two, the sink in the first ", split, reference)
+    # a sliding window: the keys 37 .. 636, blocks cut at multiples of 64, so the first
+    # block holds 27 keys and the last 61
+    window = (37, 637)
+    reference = _attention(scores[slice(*window)], values[slice(*window)], sink=z)
+    _report(
+        "window 37 .. 636, partial blocks, sink",
+        _online(scores, values, 64, _running_max, (z, 1.0, 0.0), keys=window),
+        reference,
+    )
     print()
     print("Exact over the reals for any offset (any_offset); the offset only keeps exp in range.")

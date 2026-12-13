@@ -2169,7 +2169,7 @@ def _nonnegative(argument: Any, scope: _Scope) -> bool:
     """
     arg = _affine(argument)
     if arg is None:
-        return _nonnegative_polynomial(argument, scope)
+        return _nonnegative_polynomial(argument, scope) or _natural_value(argument, scope)
     return _at_least_zero(arg, scope)
 
 
@@ -2179,7 +2179,10 @@ def _nonnegative_polynomial(argument: Any, scope: _Scope) -> bool:
     ``B * t + j`` is not affine, and is at least zero wherever ``B``, ``t``
     and ``j`` are: the key at offset ``j`` in the block ``t`` of ``B`` keys.
     A sum or a product of terms each at least zero is at least zero, and so
-    is a natural power of one; nothing else is read.
+    is a natural power of one; so is a value of a family whose values are
+    naturals (:func:`_natural_value`), as in ``first + seen[t] + j``, the key
+    at offset ``j`` in the block ``t`` of a loop that starts at ``first``.
+    Nothing else is read.
     """
     expr = _integral(argument)
     if isinstance(expr, bool):

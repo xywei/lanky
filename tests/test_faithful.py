@@ -2499,6 +2499,29 @@ def test_installed_normal_and_dynamic_module_reads(tmp_path, monkeypatch):
 
 
 
+def test_lanky_is_not_package_code_the_check_copies(tmp_path):
+    """A library that asks lanky whether an annotation is being read, as loopty's ``exp2``
+    does, reads state that is the check's own, so its reading is not declined for it."""
+    assert not faithful._package_code(
+        {"__name__": "lanky.terms", "__file__": "/site-packages/lanky/terms.py"}
+    )
+    assert faithful._package_code(
+        {"__name__": "other.terms", "__file__": "/site-packages/other/terms.py"}
+    )
+    path = _write(tmp_path, """
+from lanky.terms import rerunning
+
+def helper(n):
+    rerunning()
+    return n * 0
+
+@claim
+def asks_lanky(n: Nat) -> helper(n) == 0: ...
+""")
+    reading = _pairs(check_path(path))["asks_lanky"][1]
+    assert reading.status is Status.TESTED, reading.provenance
+
+
 def test_static_package_import_first_reached_on_a_draw_is_assumed(tmp_path, monkeypatch):
     import sys
 

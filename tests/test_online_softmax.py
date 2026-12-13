@@ -41,6 +41,9 @@ CLAIMS = (
     "move_the_offset_of_l",
     "move_the_offset_after",
     "move_the_offset_of_l_after",
+    "offset_comes_out_after",
+    "offset_comes_out_of_l_after",
+    "any_offset_after",
     "online_step",
     "every_key_seen",
     "online_softmax",
@@ -49,6 +52,7 @@ CLAIMS = (
     "merge_is_commutative",
     "merge_with_nothing",
     "sink_any_offset",
+    "sink_any_offset_after",
     "sink_step",
     "every_key_seen_with_sink",
     "sink_softmax",
@@ -57,21 +61,22 @@ CLAIMS = (
 
 #: The wrong step: the old output rescaled by exp(m_new - m), the factor upside down.
 RIGHT_STEP = (
-    "rescale_O: O_new == exp(m - m_new) * O + outputs_after(s, v, n, B, m_new),\n"
-    ") -> state_of_keys("
+    "rescale_O: O_new == exp(m - m_new) * O + outputs_after(s, v, a + n, B, m_new),\n"
+    ") -> state_of_keys_after("
 )
 WRONG_STEP = RIGHT_STEP.replace("exp(m - m_new) * O", "exp(m_new - m) * O")
 
 
 def test_the_loop_in_floating_point_agrees_for_three_offsets() -> None:
     """The running maximum, a stale maximum and a fixed shift all give attention, and so do
-    a split in two merged, and the same with a sink in one of the parts."""
+    a split in two merged, and the same with a sink in one of the parts, and a window that
+    starts inside a block, whose first and last blocks are partial."""
     run = subprocess.run(
         [sys.executable, str(EXAMPLE)], capture_output=True, text=True, cwd=ROOT, timeout=600
     )
     assert run.returncode == 0, run.stdout + run.stderr
     found = re.findall(r"differs by (\S+)", run.stdout)
-    assert len(found) == 6, run.stdout
+    assert len(found) == 7, run.stdout
     assert all(float(gap) < 1e-12 for gap in found), run.stdout
 
 
@@ -148,6 +153,21 @@ def test_the_summands_of_a_moved_offset_are_compared_by_the_laws() -> None:
     assert "Finset.mul_sum" in script
     assert exponential_laws() in script.splitlines()[-1]
     assert script in tactic_ladder(statement)
+
+
+def test_a_key_after_the_keys_a_loop_has_seen_is_a_point_of_nat() -> None:
+    """``s[first + seen[t] + j]``: ``seen`` is a family of naturals, so the key is at least zero
+    and Lean can state a loop whose blocks hold any number of keys."""
+    from lanky.lean import statement_of
+
+    @claim
+    def later(
+        T: Nat, first: Nat, s: Fn[Nat, Real], seen: Fn[Fin[T + 1], Nat], t: Fin[T]
+    ) -> sum(exp(s[first + seen[t] + j]) for j in Fin[3]) >= 0:
+        """Three keys after the ones the loop has seen."""
+
+    statement = statement_of(later.term, "later", mathlib=True)
+    assert "seen" in statement.goal and "first" in statement.goal
 
 
 # }}}
