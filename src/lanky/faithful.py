@@ -1391,10 +1391,18 @@ def _cache_call(key: Any, typed: bool) -> tuple[tuple[Any, ...], dict[str, Any]]
 
 
 def _package_code(globals_: dict[str, Any]) -> bool:
-    """An installed or editable Python package whose reached globals can be copied."""
+    """An installed or editable Python package whose reached globals can be copied.
+
+    Not lanky: it is the check itself, and the state its functions read (whether
+    an annotation is being read or run again, say) is the check's to set, not
+    something a claim's annotations hold that a draw could change. A library
+    that asks lanky whether it is being read, as loopty's ``exp2`` does, is
+    copied without it.
+    """
     name, file = globals_.get("__name__"), globals_.get("__file__")
     return (
         isinstance(name, str) and name.split(".")[0] not in sys.stdlib_module_names
+        and name.split(".")[0] != "lanky"
         and isinstance(file, str) and file.endswith((".py", ".pyc"))
     )
 

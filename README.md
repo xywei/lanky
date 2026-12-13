@@ -69,6 +69,7 @@ WITHOUT MATHLIB: gauss is not proved, since only Lean with Mathlib can state it.
 | --- | --- |
 | Run a claim as a property test, find a counterexample, or inspect a Lean proof | [Worked quickstart](https://github.com/xywei/lanky/blob/main/docs/quickstart.md) |
 | Check a finite sum with a proof written in Python | [Sum of cubes](https://github.com/xywei/lanky/blob/main/examples/nicomachus.py) |
+| Prove a kernel's streaming loop exact: FlashAttention's online softmax, split-K merge and attention sinks | [Online softmax](https://github.com/xywei/lanky/blob/main/examples/online_softmax.py) |
 | See how a rule engine uses cited mathematical assumptions | [Layer-potential example](https://github.com/xywei/lanky/blob/main/examples/pytential_skie.py) |
 | Add an oracle or expose evidence from another tool | [Plugin evidence](https://github.com/xywei/lanky/blob/main/docs/plugin-evidence.md) |
 | Apply the same ledger to numerical kernels and loop transformations | [Loopty](https://github.com/xywei/loopty) |

@@ -27,7 +27,10 @@ hypothesis of the form ``f(i) == e`` (possibly under quantifiers) is read as an
 assignment to the table ``f`` at the point ``i``, walked in domain order. That
 turns ``off(0) == 0`` and ``all(off(r + 1) == off(r) + cnt(r) for r in Fin[n])``
 into an actual prefix sum, and the theorem about it gets tested rather than
-vacuously passed. Whatever the assignment pass does not match is still filtered,
+vacuously passed. A real or complex variable defined whole, ``l == sum(exp(s[j]
+- m) for j in Fin[n])``, is assigned the same way, the value of its right side
+at the draw, so a state a step defines from the one before is a state the test
+draws. Whatever the assignment pass does not match is still filtered,
 and the report says how many draws survived, so a vacuous test is visible rather
 than reported as a pass. An assignment has to land inside the family's codomain
 (:func:`in_sort`): a hypothesis that demands ``f(0) == -1`` of an
@@ -811,6 +814,60 @@ def _definition(prop: Any) -> tuple[Any, Any] | None:
     return None
 
 
+#: The sorts whose variables a definitional hypothesis may assign whole: a
+#: number of a field, which no index argument enumerates.
+_ASSIGNED_WHOLE = ("Real", "Complex")
+
+
+def _scalar_definition(prop: Any, sorts: dict[str, Any]) -> tuple[str, Any] | None:
+    """Read ``x == e`` as the pair ``(x, e)`` when ``x`` is a real or complex variable.
+
+    ``x`` is the left side, as the hypothesis is written, and ``e`` does not
+    mention it: ``l_new == exp(m - m_new) * l + ...`` defines ``l_new``. A
+    variable of any other sort is left to the filter, as it always was: a
+    natural or an integer pinned by ``n == 1000`` is a draw the sampler does
+    not make, and the warning about thin evidence says so.
+    """
+    if not isinstance(prop, prim.Comparison) or prop.operator != "==":
+        return None
+    left = prop.left
+    if not isinstance(left, prim.Variable) or left.name not in sorts:
+        return None
+    sort = sorts[left.name]
+    if not isinstance(sort, Sort) or sort.name not in _ASSIGNED_WHOLE:
+        return None
+    if left.name in free_names(prop.right):
+        return None
+    return left.name, prop.right
+
+
+def _assign_scalar(
+    name: str, value_expr: Any, context: dict[str, Any], sorts: dict[str, Any]
+) -> None:
+    """Perform one assignment ``x = e`` of a whole variable (:func:`_scalar_definition`)."""
+    value = evaluate(value_expr, context)
+    if not in_sort(value, sorts[name], context):
+        raise SkipSample(f"{name} = {value!r} is outside {sorts[name]}")
+    context[name] = value
+
+
+def _conjuncts_of(hypotheses: Any) -> list[Any]:
+    """The hypotheses with each conjunction taken apart, in the order written.
+
+    A condition cited as a hypothesis, ``before: state_of_keys(n, s, v, m, l,
+    O)``, is the conjunction of its conditions, and each may define a variable.
+    """
+    found: list[Any] = []
+    stack = list(reversed(list(hypotheses)))
+    while stack:
+        prop = stack.pop()
+        if isinstance(prop, prim.LogicalAnd):
+            stack.extend(reversed(prop.children))
+        else:
+            found.append(prop)
+    return found
+
+
 def _family_sort(sort: Any) -> Any:
     """``sort`` with the refinements of a family taken off: the family they refine."""
     inner = sort
@@ -899,8 +956,10 @@ def satisfy_hypotheses(
     """Make the definitional hypotheses true by construction, where possible.
 
     Each hypothesis is tried in the order written, so a recurrence that reads
-    earlier entries sees the entries an earlier hypothesis set. Anything that
-    does not match the pattern is left for the rejection filter.
+    earlier entries sees the entries an earlier hypothesis set. A conjunction
+    is its conjuncts, in order, and a real or complex variable defined whole,
+    ``x == e``, is assigned ``e``'s value (:func:`_scalar_definition`).
+    Anything that does not match the pattern is left for the rejection filter.
 
     ``sorts`` maps a variable name to its declared sort, and is what keeps a
     synthesized value inside the family's codomain.
@@ -931,10 +990,14 @@ def satisfy_hypotheses(
         SkipSample: If a definition demands a value the codomain does not have.
     """
     sorts = dict(sorts or {})
-    for prop in hypotheses:
+    for prop in _conjuncts_of(hypotheses):
         definition = _definition(prop)
         if definition is not None:
             _try(lambda d=definition: _assign_definition(d[0], d[1], context, sorts))
+            continue
+        whole = _scalar_definition(prop, sorts)
+        if whole is not None:
+            _try(lambda d=whole: _assign_scalar(d[0], d[1], context, sorts))
             continue
         if isinstance(prop, Forall) and prop.guard is None:
             definition = _definition(prop.body)

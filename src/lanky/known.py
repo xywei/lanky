@@ -81,6 +81,7 @@ __all__ = [
     "log_of_a_product",
     "modulus_of_a_product",
     "modulus_squared",
+    "one_more_block",
     "one_more_term",
     "shifted_sum",
     "square_root_squared",
@@ -180,6 +181,17 @@ def one_more_term(f: Fn[Nat, Real], n: Nat) -> (
     sum(f[k] for k in Fin[n + 1]) == sum(f[k] for k in Fin[n]) + f[n]
 ):
     """The sum to n + 1 is the sum to n plus its last term (Mathlib: Finset.sum_range_succ)."""
+
+
+@claim
+def one_more_block(f: Fn[Nat, Real], n: Nat, B: Nat) -> (
+    sum(f[k] for k in Fin[n + B]) == sum(f[k] for k in Fin[n]) + sum(f[n + i] for i in Fin[B])
+):
+    """The sum to n + B is the sum to n plus the next B terms, a block of them
+    (Mathlib: Finset.sum_range_add).
+
+    The shape of a loop over blocks: the terms seen after one more block of B.
+    """
 
 
 @claim

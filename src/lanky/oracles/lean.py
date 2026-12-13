@@ -239,7 +239,51 @@ _ELEMENTARY_LEMMAS = (
 )
 
 
-def _mathlib_tactics(lemmas: tuple[str, ...], refuting: bool = False) -> tuple[str, ...]:
+#: The laws of the exponential that turn a sum or a difference in its argument
+#: into a product or a quotient: what :func:`exponential_laws` rewrites with.
+#: ``neg_one_mul`` comes first because the printer writes ``exp(-c)`` as
+#: ``Real.exp ((-1) * c)``, which ``Real.exp_neg`` does not match as it stands.
+_EXPONENTIAL_LEMMAS = (
+    "neg_one_mul",
+    "Real.exp_add",
+    "Real.exp_sub",
+    "Real.exp_neg",
+    "Complex.exp_add",
+    "Complex.exp_sub",
+    "Complex.exp_neg",
+)
+
+
+def exponential_laws(lemmas: tuple[str, ...] = _EXPONENTIAL_LEMMAS, *, split: bool = False) -> str:
+    """An identity between products of exponentials: split each one, clear them, and compare.
+
+    ``exp(a - b) * exp(s - a) == exp(s - b)`` is not an identity of ``ring``,
+    whose atoms ``exp(a - b)``, ``exp(s - a)`` and ``exp(s - b)`` are three
+    unknowns. Rewritten by the laws of the exponential, ``exp(x + y) ==
+    exp(x) * exp(y)``, ``exp(x - y) == exp(x) / exp(y)`` and ``exp(-x) == 1 /
+    exp(x)``, each is a quotient of the exponentials of the variables, whose
+    denominators ``field_simp`` knows are not zero, and what is left is an
+    identity of ``ring``. That is the algebra of a softmax over shifted
+    scores: moving the offset of a sum, ``exp(a - b) * sum(exp(s[j] - a) ...)``,
+    and merging two partial sums at a new offset.
+
+    ``split`` is for a goal that is a conjunction, as a claim about the parts
+    of a state is: each conjunct is taken alone after the rewrite, and one
+    the rewrite left ``True`` (``m == m``) is closed as it stands. Every arm
+    closes its goal or fails.
+    """
+    rewrite = f"simp only [{', '.join(lemmas)}]"
+    close = "((try field_simp) <;> ring1)"
+    if split:
+        return f"({rewrite} <;> (repeat' apply And.intro) <;> (first | trivial | {close}))"
+    return f"({rewrite} <;> {close})"
+
+
+def _mathlib_tactics(
+    lemmas: tuple[str, ...],
+    refuting: bool = False,
+    exponential: tuple[str, ...] = _EXPONENTIAL_LEMMAS,
+) -> tuple[str, ...]:
     """The whole-goal attempts of Mathlib mode, with ``lemmas`` for the elementary functions.
 
     ``field_simp`` clears the denominators it knows are not zero, from the
@@ -248,7 +292,9 @@ def _mathlib_tactics(lemmas: tuple[str, ...], refuting: bool = False) -> tuple[s
     is left of most (#173): sympy's Laplacian of ``log r``, ``(1 - 2*x**2 /
     (x**2 + y**2)) / (x**2 + y**2) + ...`` under ``x**2 + y**2 > 0``, is one.
     It comes after the attempts that close a claim without it, so that a
-    claim one of them proves is proved as it was.
+    claim one of them proves is proved as it was. The last attempt is the
+    laws of the exponential (:func:`exponential_laws`), with ``exponential``
+    for them, conjunct by conjunct.
 
     ``refuting`` is for a goal that is ``False`` under binders, the question
     whether a fact is vacuous: ``positivity``, ``ring``, ``field_simp``,
@@ -270,7 +316,8 @@ def _mathlib_tactics(lemmas: tuple[str, ...], refuting: bool = False) -> tuple[s
     )
     if refuting:
         return tuple(tactic for tactic in tactics if tactic not in _CANNOT_REFUTE)
-    return tactics
+    # an equation of exponentials cannot show False either
+    return (*tactics, exponential_laws(exponential, split=True))
 
 
 #: The whole-goal attempts of Mathlib mode that cannot close ``False`` (see
@@ -1737,7 +1784,10 @@ def sum_scripts(
     ``Finset.sum_div``, exchanges adjacent sums of the left side with
     ``Finset.sum_comm`` until they are in that order, one exchange per
     ``conv``, and then compares the summands under every sum at once with
-    ``Finset.sum_congr`` and ``ring``, or the closers after it. One script per
+    ``Finset.sum_congr`` and ``ring``, or the closers after it, or the laws of
+    the exponential (:func:`exponential_laws`), which is how the summands of
+    ``exp(a - b) * sum(exp(s[j] - a) ...)`` and ``sum(exp(s[j] - b) ...)``
+    agree. One script per
     order Python proposes; Lean checks each, so an order that is wrong costs
     an attempt and never a proof. Sum factorization, ``sum(H[c, r] * G[b, q]
     * F[a, p] * u[p, q, r] for p ... for q ... for r ...)`` against the three
@@ -1775,11 +1825,13 @@ def sum_scripts(
     # conv close it by rfl once the two sides are one term
     head = [f"intro {' '.join(names)}"] if names else []
     head.append(f"try simp only [{distribute}]")
+    exponential = exponential_laws(tuple(map(statement.qualified, _EXPONENTIAL_LEMMAS)))
     tail = [
         "all_goals refine "
         + " ".join(f"{congruence} rfl fun {name} _ =>" for name in binders)
         + " ?_",
-        f"all_goals first | ring1 | ({_closers(statement)})",
+        # the laws come before the closers, whose `ring` succeeds without closing
+        f"all_goals first | ring1 | {exponential} | ({_closers(statement)})",
     ]
     scripts = []
     for order in found:
@@ -2095,12 +2147,16 @@ def conjunction_scripts(statement: LeanStatement) -> list[str]:
 #: ``Nat`` inside an ``Int`` inside a ``ℝ``. Then ``ring``; ``ring_nf``, which
 #: normalizes the arguments of the families too, where two uses write one
 #: point differently (``R k (b + 2)`` and ``R k (2 + b)`` are different atoms
-#: to ``ring``); and ``field_simp`` before ``ring`` where the multipliers or
+#: to ``ring``), twice where once is not enough (``ring_nf`` that rewrites the
+#: bound of one sum, ``B * (t - 1) + B`` to ``B * t``, can leave its terms in
+#: another order than those of a sum it found as it is, and a second pass
+#: agrees); and ``field_simp`` before ``ring`` where the multipliers or
 #: the equations have denominators, on the goal as it is first, whose factored
 #: denominators it knows are not zero, and then normalized. The last arm is
 #: for a power with the order in its exponent (see :func:`combination_norm`).
 COMBINATION_NORM = (
     "(first | ((try push_cast) <;> ring1) | ((try push_cast) <;> ring_nf <;> done) "
+    "| ((try push_cast) <;> ring_nf <;> ring_nf <;> done) "
     "| ((try push_cast) <;> field_simp <;> ring1) "
     "| ((try push_cast) <;> ring_nf <;> field_simp <;> ring1) "
     "| ((try simp only [Int.toNat_natCast, div_pow, mul_pow]) <;> (try push_cast) "
@@ -2841,7 +2897,8 @@ def tactic_ladder(
                     lemma = statement.qualified("Complex.cpow_nat_inv_pow")
                     ladder.append(f"rw [← _root_.sq, {sqrt}]\nexact {lemma} _ (n := 2) (by decide)")
         lemmas = tuple(map(statement.qualified, _ELEMENTARY_LEMMAS))
-        ladder += _mathlib_tactics(lemmas, refuting)
+        exponential = tuple(map(statement.qualified, _EXPONENTIAL_LEMMAS))
+        ladder += _mathlib_tactics(lemmas, refuting, exponential)
         if statement.side_conditions and not refuting:
             ext = statement.qualified("Complex.ext_iff")
             parts = ", ".join((*lemmas, ext))
