@@ -112,6 +112,42 @@ SPLIT_TOTAL = claim(
 # {{{ the scripts, as text
 
 
+def test_a_part_takes_a_script_with_its_hypotheses_by_position() -> None:
+    """A plugin that knows the argument writes it, naming what the printer names."""
+    part = Part(
+        "S0",
+        "x[x] over 0 <= x < n",
+        claim((n, x), [n >= 0, x >= 0, x < n], (x >= 0) & (x < n + 1)),
+        Hints(script="have bounded := {h2}\nexact ⟨{h1}, by omega⟩\n-- {x:n}"),
+    )
+    statement = part_statement(part, "Lanky.kernel_S0")
+    tried = dict((how, tactic) for how, tactic in attempts(part, statement))
+    assert list(tried)[0] == "omega"
+    assert tried["the script the plugin wrote"] == (
+        "have bounded := h2\nexact ⟨h1, by omega⟩\n-- n"
+    )
+
+
+def test_a_script_that_names_what_the_part_lacks_is_not_tried() -> None:
+    for script in ("exact {h7}", "exact {x:nothing}"):
+        part = Part("S0", "x", claim((n, x), [x >= 0], x >= 0), Hints(script=script))
+        statement = part_statement(part, "Lanky.kernel_S0")
+        assert "the script the plugin wrote" not in dict(attempts(part, statement))
+
+
+@pytest.mark.parametrize(
+    ("script", "said"),
+    [("sorry", "sorry"), ("theorem cheat : False := by sorry\nexact cheat", "theorem")],
+)
+def test_a_part_script_that_declares_or_leaves_a_hole_is_refused_saying_what(
+    script: str, said: str
+) -> None:
+    refused = "a part's script is a proof, and this one is not"
+    with pytest.raises(ValueError, match=refused) as raised:
+        Hints(script=script)
+    assert said in str(raised.value)
+
+
 def test_omega_alone_is_tried_first() -> None:
     statement = part_statement(IN_BOUNDS, "kernel_S0")
     assert attempts(IN_BOUNDS, statement) == [("omega", "omega")]
@@ -1822,6 +1858,29 @@ def test_instances_let_omega_use_a_universal_hypothesis(lean: LeanOracle) -> Non
     fact = lean.establish(fact_of(Obligation(parts=(hinted,))))
     assert fact.status is Status.PROVED
     assert fact.provenance["lean_parts"][0]["how"] == "omega, with the hypotheses taken at 2 points"
+
+
+def test_a_part_is_proved_by_the_script_its_plugin_wrote(lean: LeanOracle) -> None:
+    # off[r] + j < off[n] needs the recurrence at r and the monotone offsets
+    # at (r + 1, n), which the script takes itself, by the hypotheses' positions
+    off, cnt, q, b = Var("off"), Var("cnt"), Var("q"), Var("b")
+    recurrence = Forall(((q, FinType(n)),), off(q + 1) == off(q) + cnt(q))
+    monotone = Forall(((a, FinType(n + 1)), (b, FinType(n + 1))), off(a) <= off(b), a <= b)
+    term = claim(
+        (n, (off, Fn[Int, Int]), (cnt, Fn[Int, Int]), r, j),
+        [n >= 0, recurrence, monotone, r >= 0, r < n, j >= 0, j < cnt(r)],
+        off(r) + j < off(n),
+    )
+    script = (
+        "have step := {h1} {x:r} (by omega) (by omega)\n"
+        "have rest := {h2} ({x:r} + 1) (by omega) (by omega) {x:n} "
+        "(by omega) (by omega) (by omega)\n"
+        "omega"
+    )
+    part = Part("flat", "off[r] + j", term, Hints(script=script))
+    fact = lean.establish(fact_of(Obligation(parts=(part,))))
+    assert fact.status is Status.PROVED, fact.provenance.get("lean_reason")
+    assert fact.provenance["lean_parts"][0]["how"] == "the script the plugin wrote"
 
 
 def test_a_split_rescues_omega_where_its_shadows_are_missing(lean: LeanOracle) -> None:

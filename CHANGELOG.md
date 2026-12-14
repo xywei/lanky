@@ -6,6 +6,19 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- `lanky.known.running_sum_between` and `rescaled_running_sum_between`: a
+  running sum, and one kept at any scale, between a first and a last block,
+  the sums over `Fin[last + 1] if first <= t`. A walk over a row's blocks
+  starts where the row does, as a sliding window's starts at its first key's
+  block and not at block 0, and the facts name no number of blocks of their
+  own. Each is proved once with Mathlib, by induction on the blocks; the
+  landed `running_sum` and `rescaled_running_sum` stay as they are.
+- `Hints.script`: a plugin that knows a part's argument writes the tactic
+  block itself, the guard's conjuncts named by position, `{h3}`, and a
+  variable by its name, `{x:acc}`, which the printer's names replace. It is
+  tried after `omega`, and screened when it is made as a proof of the
+  library is: one that declares something or leaves a hole is refused,
+  saying what. Lean checks it, so it adds nothing to what is trusted.
 - The proof cache keeps Lean's answer under the declaration's text with the
   declared name taken out, so parts that state the same thing under two names
   are asked of Lean once (a third of a large kernel's parts); everything else

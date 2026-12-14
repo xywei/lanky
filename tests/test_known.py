@@ -88,6 +88,33 @@ def test_a_running_sum_and_a_rescaled_one_are_library_facts() -> None:
     assert not any("≠" in text for _name, text in rescaled.hypotheses)
 
 
+def test_a_running_sum_between_two_blocks_is_a_library_fact_with_no_bound_of_its_own() -> None:
+    """The walk of a row that starts at its first block: the sum is over the blocks
+    up to last, from first on, and Lean is given no number of blocks to find."""
+    between = statement_of(known.running_sum_between.term, "running_sum_between", mathlib=True)
+    assert between.goal == (
+        "acc (last + 1) = a + (∑ t ∈ Finset.Ico (0 : ℤ) (last + 1) with first ≤ t, g t)"
+    )
+    assert [text for _name, text in between.hypotheses][-1] == (
+        "∀ t : Int, 0 ≤ t → t < last + 1 → first ≤ t → acc (t + 1) = acc t + g t"
+    )
+    rescaled = statement_of(
+        known.rescaled_running_sum_between.term, "rescaled_running_sum_between", mathlib=True
+    )
+    assert rescaled.goal == "kept (last + 1) = w (last + 1) * acc (last + 1)"
+    # any scale, as rescaled_running_sum: no hypothesis that a scale is not zero
+    assert not any("≠" in text for _name, text in rescaled.hypotheses)
+
+
+def test_a_running_sum_between_two_blocks_holds_where_python_computes_it() -> None:
+    """At concrete values, as the tester reads it: from block 2 to block 4."""
+    g = {t: float(t * t) for t in range(-2, 8)}
+    acc = {2: 1.5}
+    for t in range(2, 5):
+        acc[t + 1] = acc[t] + g[t]
+    assert known.running_sum_between(2, 4, 1.5, acc.__getitem__, g.__getitem__)
+
+
 @pytest.mark.parametrize(("n", "width"), [(0, 3), (3, 5), (5, 2), (6, 3), (5, 1)])
 def test_blocked_sum_never_reads_padding(n: int, width: int) -> None:
     def value(i: int) -> int:

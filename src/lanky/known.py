@@ -84,7 +84,9 @@ __all__ = [
     "one_more_block",
     "one_more_term",
     "rescaled_running_sum",
+    "rescaled_running_sum_between",
     "running_sum",
+    "running_sum_between",
     "shifted_sum",
     "square_root_squared",
     "sum_exchange",
@@ -324,6 +326,54 @@ def rescaled_running_sum(
     Any scale holds, and the scale may move at every step: the running maximum
     of a softmax, w[t] = exp(-m[t]) and r[t] = exp(m[t] - m[t + 1]), and the
     scaled forward algorithm of a hidden Markov model.
+    """
+
+
+@claim
+def running_sum_between(
+    first: Int,
+    last: Int,
+    a: Real,
+    acc: Fn[Int, Real],
+    g: Fn[Int, Real],
+    within: (0 <= first) & (first <= last + 1),
+    starts: acc[first] == a,
+    adds: all(acc[t + 1] == acc[t] + g[t] for t in Fin[last + 1] if first <= t),
+) -> acc[last + 1] == a + sum(g[t] for t in Fin[last + 1] if first <= t):
+    """Start at a in the cell of block first and add g[t] at each block up to last:
+    the cell after last holds a plus those terms (Mathlib: Finset.sum_insert, by
+    induction on the blocks).
+
+    A running sum between the first and the last block. The shape of a walk over
+    a row's blocks that starts where the row does: a sliding window starts at
+    its first key's block, not at block 0.
+    """
+
+
+@claim
+def rescaled_running_sum_between(
+    first: Int,
+    last: Int,
+    acc: Fn[Int, Real],
+    kept: Fn[Int, Real],
+    w: Fn[Int, Real],
+    r: Fn[Int, Real],
+    g: Fn[Int, Real],
+    within: (0 <= first) & (first <= last + 1),
+    starts: kept[first] == w[first] * acc[first],
+    adds: all(acc[t + 1] == acc[t] + g[t] for t in Fin[last + 1] if first <= t),
+    rescales: all(r[t] * w[t] == w[t + 1] for t in Fin[last + 1] if first <= t),
+    keeps: all(
+        kept[t + 1] == r[t] * kept[t] + w[t + 1] * g[t]
+        for t in Fin[last + 1]
+        if first <= t
+    ),
+) -> kept[last + 1] == w[last + 1] * acc[last + 1]:
+    """A running sum between two blocks, kept at any scale: the kept state is the
+    running sum times its last scale (Mathlib: mul_add, by induction on the blocks).
+
+    rescaled_running_sum from block first rather than block 0, as a walk over a
+    row's blocks starts where the row does.
     """
 
 
