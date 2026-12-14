@@ -38,6 +38,22 @@ lanky check examples/gauss.py
 Allow about 7 GB for the Mathlib project. The first Lean check also needs
 network access to set up its REPL. [elan installation](https://github.com/leanprover/elan#installation)
 
+Lean checks the parts of a fact at once, in up to `LANKY_LEAN_JOBS` sessions
+(four, or fewer on a smaller machine). Every check in one process shares
+these sessions, and at most `LANKY_LEAN_MATHLIB_JOBS` of them (two by default)
+import Mathlib. A Mathlib session holds about half a GB of its own, beside some
+6 GB of library files it maps, which the system shares between sessions and
+takes back when memory runs short. A session starts its REPL again once it has
+grown by `LANKY_LEAN_SESSION_MEMORY` MiB (512 by default). With these defaults
+a test suite that uses Mathlib runs with four jobs in 8 GB of memory:
+
+```sh
+LANKY_LEAN_MATHLIB=~/mathlib LANKY_LEAN_JOBS=4 python -m pytest
+```
+
+Four Mathlib sessions fill those 8 GB, so raise `LANKY_LEAN_MATHLIB_JOBS` only
+where there is more memory.
+
 ## Read a claim file
 
 A file can use `from __future__ import annotations` for symbolic sizes.
