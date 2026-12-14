@@ -6,6 +6,16 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- The merge of two partial softmax states, exported from the online-softmax
+  example as library facts usable on their own: `lanky.known.merged_state`,
+  two states of the keys from start to middle and from middle to end, each a
+  peak, a mass and a weighted numerator, rescaled each by exp(its peak - m)
+  and added, are the state of all the keys at any peak m (a part's keys past
+  n are not there, so a part may end in a masked tail);
+  `merge_is_associative`, `merge_is_commutative` and `merge_with_nothing` (a
+  state of no keys is any peak with mass and numerator 0); and `merged_parts`,
+  the same over K parts. Each is proved once with Mathlib.
+
 - `lanky.known.running_sum_between` and `rescaled_running_sum_between`: a
   running sum, and one kept at any scale, between a first and a last block,
   the sums over `Fin[last + 1] if first <= t`. A walk over a row's blocks

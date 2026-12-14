@@ -22,7 +22,7 @@ import pytest
 
 import lanky.known as known
 from conftest import claims
-from lanky import ConditionNotMet, claim, conj, log, real
+from lanky import ConditionNotMet, claim, conj, exp, log, real
 from lanky.audit import REFUSED_WORDS, screen
 from lanky.check import check_path
 from lanky.cli import report_known
@@ -113,6 +113,20 @@ def test_a_running_sum_between_two_blocks_holds_where_python_computes_it() -> No
     for t in range(2, 5):
         acc[t + 1] = acc[t] + g[t]
     assert known.running_sum_between(2, 4, 1.5, acc.__getitem__, g.__getitem__)
+
+
+def test_a_merge_with_the_rescale_upside_down_is_refuted() -> None:
+    """exp(m - m1) where exp(m1 - m) belongs: the tester finds a point it fails at."""
+
+    @claim
+    def upside_down(m1: Real, l1: Real, m2: Real, l2: Real, m: Real) -> (
+        exp(m - m1) * l1 + exp(m2 - m) * l2 == exp(m1 - m) * l1 + exp(m2 - m) * l2
+    ):
+        """Wrong on purpose."""
+
+    report = upside_down.report(n=60, seed=1)
+    assert not report.ok
+    assert report.counterexample is not None
 
 
 @pytest.mark.parametrize(("n", "width"), [(0, 3), (3, 5), (5, 2), (6, 3), (5, 1)])
