@@ -75,6 +75,13 @@ from the shape of its claim, as ``nlinarith`` would search for them:
   polynomial identity, ``n ^ 3 * e + n * j = ((e * n) * n + j) * n``, needs
   this and nothing else.
 
+A plugin that knows the argument outright writes it as a *script*, the tactic
+block itself (:attr:`Hints.script`): the hypotheses named by their position,
+``{h3}``, and a variable by its name, ``{x:acc}``, which the printer's names
+replace. Lean checks it as it checks any proof, so it adds nothing to what is
+trusted; it is screened as a user's proof is (:func:`lanky.audit.screen`), and
+one that declares something or leaves a hole is refused when it is made.
+
 Each is a step of the argument, not a suggestion: where one of them is given,
 the script is the one the plugin asked for, and a product or a quotient that
 cannot be written fails it rather than being dropped.
@@ -106,6 +113,7 @@ them (:meth:`lanky.oracles.lean.LeanOracle.establish`).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from numbers import Integral
@@ -147,6 +155,11 @@ __all__ = [
     "part_statement",
     "theorem_name",
 ]
+
+
+#: A name in a part's script: ``{h3}``, the guard's conjunct at position 3, and
+#: ``{x:acc}``, the variable ``acc`` (:attr:`Hints.script`).
+_SCRIPT_NAMES = re.compile(r"\{(?:h(\d+)|x:([A-Za-z_][A-Za-z0-9_']*))\}")
 
 
 @dataclass(frozen=True)
@@ -290,6 +303,27 @@ class Hints:
     quotients: tuple[Quotient, ...] = ()
     ring: bool = False
     rewrites: tuple[Rewrite | Application, ...] = ()
+    #: The part's script, as the plugin wrote it: a tactic block with ``{h3}``
+    #: for the guard's conjunct at position 3 and ``{x:name}`` for the
+    #: variable ``name``, which the printer's names replace (see the module
+    #: docstring). Tried after ``omega``, and screened when it is made.
+    script: str = ""
+
+    def __post_init__(self) -> None:
+        """Refuse a script that is no proof: one that declares or leaves a hole."""
+        if not self.script:
+            return
+        if not isinstance(self.script, str):
+            raise TypeError(
+                f"a part's script is the text of a tactic block, and {self.script!r} "
+                "is not text"
+            )
+        from lanky.audit import screen
+
+        # screened as a proof of lanky's library is: no hole left either
+        reason = screen(_SCRIPT_NAMES.sub("x", self.script), library=True)
+        if reason is not None:
+            raise ValueError(f"a part's script is a proof, and this one is not: {reason}")
 
     def __bool__(self) -> bool:
         """Whether there is any hint at all."""
@@ -302,6 +336,7 @@ class Hints:
             or self.quotients
             or self.ring
             or self.rewrites
+            or self.script
         )
 
     @property
@@ -1276,6 +1311,35 @@ def _multiplied_attempt(
     return f"omega, with {listed}", "\n".join(out)
 
 
+def _script_text(statement: LeanStatement, part: Part, script: str) -> str:
+    """A plugin's script with the printer's names put in for ``{h3}`` and ``{x:acc}``.
+
+    Raises:
+        UnsupportedTerm: If the script names a hypothesis the part does not have,
+            or a variable the statement does not bind.
+    """
+    names = _hypothesis_names(statement)
+    variables = dict(
+        zip(statement.variables, (source for source, _ in statement.binders), strict=False)
+    )
+
+    def name(found: re.Match) -> str:
+        if found.group(1) is not None:
+            position = int(found.group(1))
+            if not 0 <= position < len(names):
+                raise UnsupportedTerm(
+                    f"the script names hypothesis {position}, and the part has "
+                    f"{len(names)}"
+                )
+            return names[position]
+        variable = found.group(2)
+        if variable not in variables:
+            raise UnsupportedTerm(f"the script names {variable}, which the part does not bind")
+        return variables[variable]
+
+    return _SCRIPT_NAMES.sub(name, script)
+
+
 def attempts(part: Part, statement: LeanStatement) -> list[tuple[str, str]]:
     """The scripts tried on one part, as ``(how, tactic)``, ``omega`` alone first.
 
@@ -1307,6 +1371,12 @@ def attempts(part: Part, statement: LeanStatement) -> list[tuple[str, str]]:
     if mathlib:
         out += _absolute_value_attempts(statement, intro)
     hints = part.hints
+    script = getattr(hints, "script", "")
+    if script:
+        try:
+            out.append(("the script the plugin wrote", _script_text(statement, part, script)))
+        except UnsupportedTerm:
+            pass
     if not hints:
         if mathlib and not isinstance(goal, Exists):
             out.append(("linarith", f"{intro}linarith"))
