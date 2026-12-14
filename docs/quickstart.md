@@ -1404,10 +1404,13 @@ tested  tested     python  gauss.py:39  scan_monotone  the term computes what th
 
 Both claims are proved now, each worth the `tested` reading it rests on. The
 oracle started its REPL in the project, imported
-Mathlib once (seconds, and about 1.5 GB of memory), and elaborated each attempt
-in the environment the import left. `scan_monotone` is proved as before, by the
-same induction: a statement core Lean could print is printed the same way, and
-the core attempts run first, with Mathlib's closing tactics added to theirs.
+Mathlib once (seconds, and about 1.5 GB of memory), and elaborated each Mathlib
+attempt in the environment the import left. `scan_monotone` is a claim of
+integer arithmetic, so it is tried in core Lean first, in core Lean's dialect
+and version, and is proved there as before, by the same induction. Only a claim
+core Lean does not prove goes up Mathlib's ladder, where a statement core Lean
+could print is printed the same way, and the core attempts run first, with
+Mathlib's closing tactics added to theirs.
 `gauss` is printed in the Mathlib dialect,
 
 ```text

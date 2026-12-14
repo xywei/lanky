@@ -61,6 +61,22 @@ def mathlib_project(request) -> str | None:
 os.environ["LANKY_CAS_DISABLE"] = "1"
 
 
+@pytest.fixture(autouse=True)
+def _lean_sessions_of_the_test(monkeypatch) -> None:
+    """The oracles a test makes share sessions with each other, and not with other tests'.
+
+    The oracles of a process share its Lean sessions
+    (:func:`lanky.oracles.lean._shared_session`). Many tests here stand a fake
+    in for Lean on the session an oracle takes, its ``start``, ``ready`` or
+    server, and a fake left on a session of the process would answer for
+    every test after it. A module's fixture made before its first test still
+    shares the process's sessions, and closes them.
+    """
+    import lanky.oracles.lean as lean_oracle
+
+    monkeypatch.setattr(lean_oracle, "_SHARED", {})
+
+
 @pytest.fixture
 def cas(monkeypatch):
     """sympy, with the CAS oracle switched on for the test; skipped without sympy."""

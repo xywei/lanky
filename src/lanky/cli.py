@@ -2092,14 +2092,33 @@ def _lean_lines(fact: Fact) -> list[str]:
             *_indented(proof["lean_source"])]
 
 
+def _cached_line(parts: Any) -> list[str]:
+    """How many of a row's parts the proof cache answered, in a line; none when it answered none.
+
+    ``2 of its 3 parts were read from the proof cache, Lean's answers kept by
+    their text``: each such answer is one Lean gave the same declaration
+    before (:class:`lanky.oracles.lean.ProofCache`).
+    """
+    if not isinstance(parts, list) or not parts:
+        return []
+    cached = sum(1 for record in parts if isinstance(record, dict) and record.get("cached"))
+    if not cached:
+        return []
+    kept = "read from the proof cache, Lean's answers kept by their statement"
+    if len(parts) == 1:
+        return [f"  its one part was {kept}"]
+    return [f"  {cached} of its {len(parts)} parts were {kept}"]
+
+
 def _row_lean_lines(fact: Fact) -> list[str]:
     """What ``--show-lean`` prints for a row's own Lean (see :func:`_lean_lines`)."""
     provenance = fact.provenance
     source = provenance.get("lean_source")
     if fact.status in (Status.PROVED, Status.CERTIFIED) and _recorded(source):
         tactic = provenance.get("tactic")
-        how = f" ({tactic})" if provenance.get("lean_parts") and _recorded(tactic) else ""
-        return [f"  proved by Lean{how}", *_indented(source)]
+        parts = provenance.get("lean_parts")
+        how = f" ({tactic})" if parts and _recorded(tactic) else ""
+        return [f"  proved by Lean{how}", *_cached_line(parts), *_indented(source)]
     parts = provenance.get("lean_parts")
     if _recorded(parts):
         lines: list[str] = []
