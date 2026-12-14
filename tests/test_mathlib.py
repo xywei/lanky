@@ -1593,7 +1593,11 @@ def test_a_mathlib_lean_does_not_import_is_named_once_with_the_fix(monkeypatch, 
     session, started, _server, asked = _session_with(monkeypatch, tmp_path, [], damaged)
     assert started
     assert session.error is None
-    assert session.environment == 0
+    # the commands go where the import left the session, with linters off there
+    from lanky.oracles.lean import QUIET_LINTERS
+
+    assert _server.commands[-1] == (QUIET_LINTERS, 0)
+    assert session.environment == 1
     assert asked == []
     session.close()
 

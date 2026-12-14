@@ -1707,11 +1707,12 @@ def test_a_session_starts_its_repl_again_once_it_has_grown_past_its_cap(monkeypa
     session.server = server = _Growing()
     for _ in range(8):
         assert session.run("theorem t : True := trivial\n") == (True, "")
-    # 400 held at the first command, then 700, 1000, 1300, 1600 > 400 + 1000:
-    # started again before the fifth, and again before the ninth would be
+    # 400 held at the first command; the option that turns linters off, then
+    # 1000, 1300, 1600 > 400 + 1000: started again before the fourth command,
+    # which sets the option again (lean_module.QUIET_LINTERS)
     assert server.starts == 1
     assert session.restarts == 1
-    assert server.commands == 8
+    assert server.commands == 8 + 2
     assert session.error is None
 
     # said() takes the same care as run()
@@ -1862,6 +1863,9 @@ class _Slow:
         import time
         from types import SimpleNamespace
 
+        if command["cmd"] == lean_module.QUIET_LINTERS:
+            # the option that turns linters off, which a REPL answers at once
+            return SimpleNamespace(messages=(), sorries=(), env=None)
         self.timeouts.append(timeout)
         if timeout is not None and timeout < self.seconds:
             time.sleep(timeout)
