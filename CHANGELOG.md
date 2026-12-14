@@ -10,8 +10,11 @@ All notable changes to lanky are recorded here. The format follows
   declared name taken out, so parts that state the same thing under two names
   are asked of Lean once (a third of a large kernel's parts); everything else
   in the text, the statement, each hypothesis and the script, stays in the key,
-  and a record is read only for the text it keeps. Two parts checked at once
-  that ask the same wait for one answer.
+  and a record is read only for the text it keeps. The name is taken out only
+  where lanky writes it; a text that names its theorem anywhere else, or could
+  read the name (`decl_name%`, a quoted name, meta-programming), is kept under
+  its name. Two parts checked at once that ask the same wait for one answer,
+  no longer than their budget.
 - A session runs `set_option linter.all false` once in each REPL it starts
   and sends its commands in the environment that leaves: linters only warn,
   and running them was 15% of a part's time. The text lanky prints is unchanged, so the
@@ -19,13 +22,16 @@ All notable changes to lanky are recorded here. The format follows
   caught as before.
 - The memory check reads the REPL's own processes from `/proc` instead of
   psutil's walk over every process on the machine (16 ms a command on a host
-  with 600 processes).
+  with 600 processes), and falls back to psutil on a kernel that does not list
+  a process's children.
 - The oracles of a process share its Lean sessions: at most
   `LANKY_LEAN_JOBS` core REPLs and `LANKY_LEAN_MATHLIB_JOBS` (new, default 2,
   never more than `LANKY_LEAN_JOBS`) Mathlib ones, however many oracles there
   are. `LeanOracle.close()` stops what an oracle took, and the next oracle
   starts it again. A test suite whose every module made an oracle of its own
-  was killed for memory with fourteen REPLs alive under an 8 GB cap.
+  was killed for memory with fourteen REPLs alive under an 8 GB cap; with the
+  shared pool it passes with four jobs under that cap at the default of two
+  Mathlib sessions (four Mathlib sessions reach the cap).
 - With Mathlib set, a claim of integer arithmetic that core Lean states is
   tried in core Lean first, in core Lean's dialect and under its version, and
   goes up Mathlib's ladder only if core Lean does not prove it.

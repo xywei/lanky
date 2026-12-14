@@ -226,31 +226,56 @@ def _anonymous_kib(pid: int) -> int | None:
     return None
 
 
+def _children(pid: int) -> list[int] | None:
+    """The processes ``pid``'s threads started, from ``/proc``; ``None`` where it lists none.
+
+    ``[]`` for a process that is gone. ``None`` when the kernel was built
+    without the ``children`` files (``CONFIG_PROC_CHILDREN``).
+    """
+    try:
+        threads = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return []
+    named: list[int] = []
+    listed = False
+    for thread in threads:
+        try:
+            with open(f"/proc/{pid}/task/{thread}/children", encoding="ascii") as handle:
+                text = handle.read()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            listed = True
+            continue
+        listed = True
+        named.extend(int(child) for child in text.split() if child.isdigit())
+    if not listed and os.path.isdir(f"/proc/{pid}/task"):
+        return None
+    return named
+
+
 def _process_tree(pid: int) -> list[int]:
     """``pid`` and every process under it, read from ``/proc``; ``[pid]`` where it cannot be.
 
     Each thread's ``children`` file names the processes it started, so the
     walk reads a few files of the REPL's own, the ``lake env`` wrapper and
-    the ``repl`` under it, and never the rest of the machine.
+    the ``repl`` under it, and never the rest of the machine. A kernel without
+    those files has the tree walked by psutil, which looks at every process.
     """
     tree = [pid]
     index = 0
     while index < len(tree):
-        parent = tree[index]
+        named = _children(tree[index])
         index += 1
-        try:
-            threads = os.listdir(f"/proc/{parent}/task")
-        except OSError:
-            continue
-        for thread in threads:
+        if named is None:
             try:
-                with open(f"/proc/{parent}/task/{thread}/children", encoding="ascii") as handle:
-                    named = handle.read().split()
-            except OSError:
-                continue
-            for child in named:
-                if child.isdigit() and int(child) not in tree:
-                    tree.append(int(child))
+                import psutil
+
+                below = psutil.Process(pid).children(recursive=True)
+            except Exception:
+                return [pid]
+            return [pid, *(process.pid for process in below)]
+        tree.extend(child for child in named if child not in tree)
     return tree
 
 
@@ -3332,28 +3357,74 @@ def _mathlib_key(directory: str | None) -> str | None:
 #: (:func:`_unnamed`): a character no Lean source holds.
 _DECLARED = "\x00"
 
+#: What, in a command, can read the name of the theorem it declares without
+#: spelling it where lanky writes it: ``decl_name%``, a name quoted with
+#: backquotes, and meta-programming, which can ask the elaborator what it is
+#: declaring. A text holding any of them is kept under its name
+#: (:func:`_unnamed`).
+_READS_NAMES = re.compile(
+    r"decl_name%|`|getDeclName|Lean\.Elab|Lean\.Meta|#eval"
+    r"|(?<![\w'!?.])(?:run_tac|run_cmd|run_elab|run_meta|by_elab|elab|elab_rules|macro"
+    r"|macro_rules|syntax|initialize)(?![\w'!?])"
+)
+
 
 def _unnamed(source: str) -> tuple[str, re.Pattern | None]:
     """``source`` with the theorem it declares renamed :data:`_DECLARED`, and the pattern.
 
     The name is the first one the axiom audit asks about (:func:`lanky.audit.audited`),
-    and it is replaced wherever it stands as a name: the theorem's header, its
-    audit, and the names under it, the ``as_cited`` theorem a citable claim
-    declares. A longer name that starts with it, ``Lanky.f_x`` beside
-    ``Lanky.f``, is another name and stays, and so does anything after a dot
-    that is not the name's own. Renaming a declaration everywhere it is named
-    changes nothing Lean decides of the command: nothing in core Lean or
-    Mathlib lives under ``Lanky``, and every command is elaborated on its
-    own. A text that declares nothing, or holds :data:`_DECLARED` already, is
-    kept as it is, with ``None``.
+    and it is renamed only where lanky writes it: the theorem's header, the
+    header of the ``as_cited`` theorem a citable claim declares under it and
+    the proof of that from the theorem, ``:=`` and the name on a line of its
+    own, and the axiom audit. Then the text is decided by Lean as it was:
+    nothing in core Lean or Mathlib lives under ``Lanky``, every command is
+    elaborated on its own, and nothing else in it can tell the name.
+
+    A text that could is kept as it is, with ``None``: one that names the
+    theorem anywhere else, by its full name, by its last component (which
+    inside the theorem names it too) or quoted as ``Lanky.«f»``; one that
+    reads the name some other way (:data:`_READS_NAMES`), as a statement
+    that ``decl_name%`` is ``Lanky.f`` does, which Lean proves of ``Lanky.f``
+    and refutes of ``Lanky.g``; one that holds
+    :data:`_DECLARED` already; and one that declares nothing. A longer name
+    that starts with the declared one, ``Lanky.f_x`` beside ``Lanky.f``, is
+    another name, and is part of the text.
     """
-    if _DECLARED in source or not declares(source):
+    if _DECLARED in source or not declares(source) or _READS_NAMES.search(source):
         return source, None
     names = audited(source)
     if not names:
         return source, None
-    pattern = re.compile(r"(?<![\w'!?.])(_root_\.)?" + re.escape(names[0]) + r"(?![\w'!?])")
-    return pattern.sub(lambda match: (match.group(1) or "") + _DECLARED, source), pattern
+    name = names[0]
+    quoted = re.escape(name)
+    own = re.compile(
+        rf"^(theorem ){quoted}(?=(?:\.as_cited)?\s)"
+        rf"|^(#print axioms _root_\.){quoted}(?=(?:\.as_cited)?$)"
+        rf"|(?<=:=\n)(  ){quoted}$",
+        re.MULTILINE,
+    )
+    text = own.sub(lambda match: "".join(filter(None, match.groups())) + _DECLARED, source)
+    last = re.escape(name.rsplit(".", 1)[-1].replace("«", "").replace("»", ""))
+    unquoted = text.replace("«", " ").replace("»", " ")
+    if re.search(rf"(?<![\w'!?]){last}(?![\w'!?])", unquoted):
+        # named somewhere lanky does not write it
+        return source, None
+    pattern = re.compile(r"(?<![\w'!?.])(_root_\.)?" + quoted + r"(?![\w'!?])")
+    return text, pattern
+
+
+def _kept_under(source: str) -> tuple[str, str, re.Pattern | None] | None:
+    """What an answer to ``source`` is hashed under, the text its record keeps, and the pattern.
+
+    A text with its name taken out (:func:`_unnamed`) is hashed under
+    ``unnamed`` and the text, so that no text kept as it is lands on its
+    record; ``None`` for a text holding :data:`_DECLARED`, of which nothing is
+    kept, since it could read a record kept under another part's name.
+    """
+    if _DECLARED in source:
+        return None
+    text, pattern = _unnamed(source)
+    return (f"unnamed\n{text}" if pattern is not None else text), text, pattern
 
 
 class ProofCache:
@@ -3466,12 +3537,16 @@ class ProofCache:
 
     def key(self, version: str | None, source: str) -> str | None:
         """Where the answer to ``source`` is kept, the same for one answer; ``None`` for none."""
-        return self._path(version, _unnamed(source)[0])
+        kept = _kept_under(source)
+        return None if kept is None else self._path(version, kept[0])
 
     def get(self, version: str | None, source: str) -> tuple[bool, str] | None:
         """The answer kept for ``source`` under ``version``, or ``None``."""
-        text, name = _unnamed(source)
-        path = self._path(version, text)
+        kept = _kept_under(source)
+        if kept is None:
+            return None
+        hashed, text, name = kept
+        path = self._path(version, hashed)
         if path is None:
             return None
         try:
@@ -3491,12 +3566,15 @@ class ProofCache:
 
     def put(self, version: str | None, source: str, closed: bool, detail: str) -> None:
         """Keep Lean's answer; a cache that cannot be written is no cache."""
-        text, name = _unnamed(source)
+        kept = _kept_under(source)
+        if kept is None:
+            return
+        hashed, text, name = kept
         if name is not None:
             detail = name.sub(lambda match: (match.group(1) or "") + _DECLARED, detail)
         self._write(
             version,
-            text,
+            hashed,
             {"version": version, "source": text, "closed": closed, "detail": detail},
         )
 
@@ -4222,8 +4300,10 @@ class LeanOracle:
         (:func:`use_tactic`), a certificate hook, or a proof from
         :mod:`lanky.known`, which are written for the dialect they name, and
         a statement with side conditions. The ``as_cited`` text a core proof
-        keeps is core Lean's, which Mathlib reads the same: ``Int`` is ``ℤ``,
-        and division is printed as ``Int.fdiv`` and ``Int.fmod`` in both.
+        keeps is core Lean's, which Mathlib reads the same: ``Int`` is ``ℤ``;
+        floor division and remainder by a positive literal print as ``/`` and
+        ``%`` (with ``: ℤ`` in Mathlib), which round down for a positive
+        divisor, and by anything else as ``Int.fdiv`` and ``Int.fmod`` in both.
         """
         if session.mathlib is None or session is self._pinned or fact.kind in VACUITY_KINDS:
             return None
@@ -5140,7 +5220,10 @@ class LeanOracle:
                     if asked is None:
                         _ASKING[asking] = threading.Event()
                         break
-                asked.wait()
+                if not asked.wait(None if until is None else max(0.0, until - time.monotonic())):
+                    # this part's budget ran out first: the session says so, as for any part
+                    asking = None
+                    break
                 kept = cache.get(version, source)
                 if kept is not None:
                     return kept[0], kept[1], True, True

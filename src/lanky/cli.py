@@ -2104,7 +2104,7 @@ def _cached_line(parts: Any) -> list[str]:
     cached = sum(1 for record in parts if isinstance(record, dict) and record.get("cached"))
     if not cached:
         return []
-    kept = "read from the proof cache, Lean's answers kept by their text"
+    kept = "read from the proof cache, Lean's answers kept by their statement"
     if len(parts) == 1:
         return [f"  its one part was {kept}"]
     return [f"  {cached} of its {len(parts)} parts were {kept}"]

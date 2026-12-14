@@ -174,6 +174,90 @@ def test_a_text_that_declares_nothing_is_kept_as_it_is(tmp_path) -> None:
     assert cache.get(VERSION, "#check Int") is None
 
 
+#: A text that reads its own name without spelling it: Lean proves it as
+#: ``Lanky.f`` and refuses it as ``Lanky.g``.
+READS_ITS_NAME = (
+    "theorem Lanky.f : decl_name% = Lean.Name.mkStr (Lean.Name.mkStr Lean.Name.anonymous "
+    '"Lanky") "f" := by decide\n\n#print axioms _root_.Lanky.f\n'
+)
+
+
+def renamed(source: str, old: str, new: str) -> str:
+    """``source`` with the declared theorem renamed where lanky writes it, and nowhere else."""
+    return (
+        source.replace(f"theorem {old} ", f"theorem {new} ")
+        .replace(f"theorem {old}.as_cited", f"theorem {new}.as_cited")
+        .replace(f":=\n  {old}\n", f":=\n  {new}\n")
+        .replace(f"_root_.{old}\n", f"_root_.{new}\n")
+        .replace(f"_root_.{old}.as_cited\n", f"_root_.{new}.as_cited\n")
+    )
+
+
+def test_a_text_that_reads_its_own_name_is_kept_under_its_name(tmp_path) -> None:
+    """A seeded collision Lean decides apart: the two texts are two keys."""
+    cache = ProofCache(str(tmp_path))
+    other = renamed(READS_ITS_NAME, "Lanky.f", "Lanky.g")
+    assert other != READS_ITS_NAME and "theorem Lanky.g :" in other
+    assert cache.key(VERSION, READS_ITS_NAME) != cache.key(VERSION, other)
+    cache.put(VERSION, READS_ITS_NAME, True, "")
+    assert cache.get(VERSION, other) is None
+    assert cache.get(VERSION, READS_ITS_NAME) == (True, "")
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        # the name quoted as a Lean name
+        "have := ``Lanky.f\n  trivial",
+        # the name's last component, which inside the theorem names it
+        "exact (fun _ => trivial) f",
+        # the name spelled another way
+        "exact (fun _ => trivial) Lanky.«f»",
+        # meta-programming that can read the name being declared
+        "run_tac do let _ ← Lean.Elab.Term.getDeclName?\n  trivial",
+    ],
+)
+def test_a_text_that_names_itself_outside_lankys_own_places_is_kept_as_it_is(
+    tmp_path, script: str
+) -> None:
+    cache = ProofCache(str(tmp_path))
+    first = f"theorem Lanky.f : True := by\n  {script}\n\n#print axioms _root_.Lanky.f\n"
+    cache.put(VERSION, first, True, "")
+    # renamed where lanky writes the name, and renamed everywhere
+    for second in (renamed(first, "Lanky.f", "Lanky.g"), first.replace("Lanky.f", "Lanky.g")):
+        assert second != first
+        assert cache.key(VERSION, first) != cache.key(VERSION, second)
+        assert cache.get(VERSION, second) is None
+
+
+def test_a_text_holding_the_placeholder_reads_no_renamed_record(tmp_path) -> None:
+    """A seeded collision: a raw text equal to another part's text with its name taken out."""
+    cache = ProofCache(str(tmp_path))
+    source = source_of(Part("S0", "x < n + 1", TRUE))
+    cache.put(VERSION, source, True, "")
+    placeholder = source.replace("Lanky.kernel_S0", "\x00")
+    assert "\x00" in placeholder
+    assert cache.get(VERSION, placeholder) is None
+    assert cache.key(VERSION, placeholder) is None
+    # nor is anything kept for it
+    cache.put(VERSION, placeholder, True, "")
+    assert cache.get(VERSION, placeholder) is None
+    assert len(list(tmp_path.rglob("*.json"))) == 1
+
+
+def test_a_citable_claims_command_is_read_back_under_another_name(tmp_path) -> None:
+    """The commands lanky prints, the ``as_cited`` theorem included, still share one record."""
+    cache = ProofCache(str(tmp_path))
+    statement = claim_statement(succ_grows.fact(), False)
+    name = statement.declared_name
+    first = statement.source("omega")
+    assert f"theorem {name}.as_cited :" in first and f":=\n  {name}\n" in first
+    second = renamed(first, name, "Lanky.other_name")
+    assert second != first and name not in second
+    cache.put(VERSION, first, True, "")
+    assert cache.get(VERSION, second) == (True, "")
+
+
 # }}}
 
 
@@ -247,6 +331,35 @@ def test_a_mutated_part_is_asked_of_lean_beside_its_true_sibling(counting) -> No
     assert fact.status is Status.DECIDED
     assert any("x < n + 2" in source for source in asked)
     assert not fact.provenance["lean_parts"][0]["proved"]
+
+
+def test_a_part_waiting_for_another_sessions_answer_stops_waiting_at_its_budget(
+    counting,
+) -> None:
+    """The first ask never answers; the second waits no longer than its budget, then asks."""
+    oracle, asked = counting
+    session = oracle.session
+    assert session.start()
+    source = source_of(Part("S0", "x < n + 1", TRUE))
+    key = oracle.proofs.key(VERSION, source)
+    assert key is not None
+    stuck = threading.Event()
+    with lean_module._ASKING_LOCK:
+        lean_module._ASKING[key] = stuck
+    answers: list[Any] = []
+    try:
+        waiter = threading.Thread(
+            target=lambda: answers.append(oracle._ask(session, source, time.monotonic() + 0.3))
+        )
+        waiter.start()
+        waiter.join(5.0)
+        assert not waiter.is_alive()
+    finally:
+        with lean_module._ASKING_LOCK:
+            lean_module._ASKING.pop(key, None)
+        stuck.set()
+    # asked of the session itself, which answered within what was left
+    assert answers and asked == [source]
 
 
 # }}}
@@ -424,6 +537,41 @@ def test_the_memory_check_reads_the_repl_and_its_children_without_psutil(
     assert lean_module._held_memory(SimpleNamespace(_proc=process)) is None
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
+def test_where_the_kernel_lists_no_children_the_memory_check_asks_psutil(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A kernel built without ``/proc/<pid>/task/<tid>/children``: the tree is walked by psutil.
+
+    Without it the tree would be the ``lake env`` wrapper alone, whose memory
+    never grows, and no session would be started again for its memory.
+    """
+    import subprocess
+
+    pytest.importorskip("psutil")
+    child = "import time; print('ready', flush=True); time.sleep(60)"
+    parent = (
+        "import subprocess, sys, time; "
+        f"p = subprocess.Popen([sys.executable, '-c', {child!r}], stdout=sys.stdout); "
+        "time.sleep(60)"
+    )
+    process = subprocess.Popen([sys.executable, "-c", parent], stdout=subprocess.PIPE, text=True)
+    try:
+        assert process.stdout is not None
+        assert process.stdout.readline().strip() == "ready"
+        monkeypatch.setattr(lean_module, "_children", lambda pid: None)
+        tree = lean_module._process_tree(process.pid)
+        assert tree[0] == process.pid and len(tree) == 2
+    finally:
+        monkeypatch.undo()
+        for pid in reversed(lean_module._process_tree(process.pid)):
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
+        process.wait()
+
+
 # }}}
 
 
@@ -522,12 +670,17 @@ def guarded_grows(n: Int, h: n >= 0) -> n + 1 > 0:
 
 @lanky_claim
 def halves(n: Int, h: n >= 0) -> n // 2 <= n:
-    """Floor division, which both dialects print as ``Int.fdiv``."""
+    """Floor division by a positive literal: ``n / 2``, and ``(n / 2 : ℤ)`` in Mathlib.
+
+    Lean's ``/`` on integers rounds towards minus infinity for a positive
+    divisor, so both texts mean the floor; any other divisor prints as
+    ``Int.fdiv`` in both dialects.
+    """
 
 
 @lanky_claim
 def remainders(n: Int) -> n % 3 >= 0:
-    """A remainder, ``Int.fmod`` in both dialects."""
+    """A remainder by a positive literal: ``n % 3``, and ``(n % 3 : ℤ)`` in Mathlib."""
 
 
 @lanky_claim
@@ -664,11 +817,11 @@ def test_show_lean_says_how_many_parts_the_proof_cache_answered() -> None:
     lines = _row_lean_lines(fact([True, False, True]))
     assert lines[:2] == [
         "  proved by Lean (omega)",
-        "  2 of its 3 parts were read from the proof cache, Lean's answers kept by their text",
+        "  2 of its 3 parts were read from the proof cache, Lean's answers kept by their statement",
     ]
     assert _row_lean_lines(fact([False, False]))[1] == "    theorem"
     assert _row_lean_lines(fact([True]))[1] == (
-        "  its one part was read from the proof cache, Lean's answers kept by their text"
+        "  its one part was read from the proof cache, Lean's answers kept by their statement"
     )
 
 
@@ -725,6 +878,21 @@ def test_lean_does_not_prove_a_mutated_part_its_true_sibling_shares_a_shape_with
     record = mutated.provenance["lean_parts"][0]
     assert not record["proved"] and not record.get("cached")
     assert "no script closed it" in record["reason"]
+
+
+def test_lean_decides_a_text_that_reads_its_own_name_apart_from_its_rename(
+    lean: LeanOracle,
+) -> None:
+    """The seeded collision with a real Lean: proved as ``Lanky.f``, refused as ``Lanky.g``.
+
+    The second is asked of Lean, not read from the first one's record.
+    """
+    other = renamed(READS_ITS_NAME, "Lanky.f", "Lanky.g")
+    closed, _detail, cached, answered = lean._ask(lean.session, READS_ITS_NAME, None)
+    assert closed and answered and not cached
+    closed, detail, cached, answered = lean._ask(lean.session, other, None)
+    assert answered and not cached
+    assert not closed, detail
 
 
 def test_lean_reports_no_linter_warning_and_still_catches_a_sorry(lean: LeanOracle) -> None:
