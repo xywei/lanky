@@ -6,6 +6,8 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
 - The merge of two partial softmax states, exported from the online-softmax
   example as library facts usable on their own: `lanky.known.merged_state`,
   two states of the keys from start to middle and from middle to end, each a
