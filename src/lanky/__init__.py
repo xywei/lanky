@@ -46,6 +46,7 @@ from lanky.rewrites import Rewrite, RewriteTerm, rewrite
 from lanky.surface import by
 from lanky.terms import (
     Abs,
+    Dim,
     Elementary,
     Exists,
     Forall,
@@ -57,6 +58,7 @@ from lanky.terms import (
     Var,
     abs_,
     conj,
+    dims,
     evaluate,
     exists,
     exp,
@@ -85,6 +87,7 @@ __all__ = [
     "Condition",
     "ConditionNotMet",
     "Conditions",
+    "Dim",
     "Elementary",
     "Executor",
     "Exists",
@@ -121,6 +124,7 @@ __all__ = [
     "claim",
     "condition",
     "conj",
+    "dims",
     "evaluate",
     "exists",
     "exp",

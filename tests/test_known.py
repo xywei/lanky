@@ -149,6 +149,41 @@ def test_two_passes_accepts_rectangular_and_empty_families() -> None:
     assert known.two_passes(2, 0, [2, -1], [], [[], []])
 
 
+def test_expand_reduction_holds_at_concrete_tables_and_checks_hypotheses() -> None:
+    expanded = statement_of(known.expand_reduction.term, "expand_reduction", mathlib=True)
+    assert expanded.goal == (
+        "∀ i : Int, 0 ≤ i → i < m → acc i n = (∑ j ∈ Finset.Ico (0 : ℤ) n, f i j)"
+    )
+
+    f = [[1, 2, 3], [4, -1, 5]]
+    acc = [[0, 1, 3, 6], [0, 4, 3, 8]]
+    assert known.expand_reduction(2, 3, acc, f)
+    assert known.expand_reduction(0, 3, [], [])
+    assert known.expand_reduction(2, 0, [[0], [0]], [[], []])
+
+    # Failing zero initialization or step recurrence raises ConditionNotMet
+    bad_start = [[1, 2, 4, 7], [0, 4, 3, 8]]
+    with pytest.raises(ConditionNotMet, match="starts"):
+        known.expand_reduction(2, 3, bad_start, f)
+    bad_step = [[0, 1, 99, 6], [0, 4, 3, 8]]
+    with pytest.raises(ConditionNotMet, match="adds"):
+        known.expand_reduction(2, 3, bad_step, f)
+
+
+@pytest.mark.parametrize(("B", "W"), [(0, 3), (3, 5), (5, 2), (6, 3), (5, 1), (7, 4)])
+def test_strided_partition_sum_never_reads_padding(B: int, W: int) -> None:
+    def value(j: int) -> int:
+        assert 0 <= j < B
+        return 1 << j
+
+    assert known.strided_partition_sum(B, W, value)
+
+
+def test_strided_partition_sum_requires_positive_stride() -> None:
+    with pytest.raises(ConditionNotMet, match="W > 0"):
+        known.strided_partition_sum(0, 0, [])
+
+
 def test_importing_the_library_pins_nothing_and_starts_no_lean() -> None:
     """``from lanky.known import ...`` builds theorems and nothing more."""
     program = (
@@ -402,6 +437,7 @@ def test_a_family_fits_what_the_claim_sums() -> None:
     ) in texts
     # a sum of anything fits fiber_exchange's right side, which is not said
     assert not any(text.startswith("fiber_exchange") for text in texts)
+    assert not any(text.startswith("strided_partition_sum") for text in texts)
 
 
 def test_a_series_from_order_one_fits_the_shifted_sum() -> None:

@@ -208,6 +208,7 @@ from lanky.ledger import FAITHFUL, Fact, Status, fact_id
 from lanky.prelude import FinType, FnType, LankyType, Refined, Sort, SumType
 from lanky.terms import (
     BUILTIN_OVERRIDES,
+    Dim,
     Exists,
     Forall,
     HasSum,
@@ -1132,6 +1133,7 @@ _UNCHANGING: tuple[type, ...] = (
     re.Pattern,
     enum.Enum,
     prim.ExpressionNode,
+    Dim,
     LankyType,
     type,
     types.MethodDescriptorType,
@@ -1178,8 +1180,9 @@ _CACHED = type(functools.lru_cache(maxsize=None)(lambda: None))
 def _unchanging(value: Any) -> bool:
     """Whether ``value`` needs no copy: a number, a text, a term, a lanky type, or code.
 
-    lanky's own objects, ``Fin`` among them, a term built with sympy, and
-    ``typing``'s are values too; a bare ``object()`` holds nothing.
+    lanky's own objects, ``Fin`` and :class:`~lanky.terms.Dim` among them, a
+    term built with sympy, and ``typing``'s are values too; a bare ``object()``
+    holds nothing.
     """
     if isinstance(value, _UNCHANGING) or type(value) is object:
         return True
