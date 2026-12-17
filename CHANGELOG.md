@@ -6,6 +6,22 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-17
+
+- **Reverse-mapped proof-failure diagnostics & `lanky explain` CLI** (#255):
+  - Added `lanky.explain_fact`, `lanky.explain_file`, `FactExplanation`,
+    `ParameterInfo`, `HypothesisInfo`, `CounterexampleInfo`, `LeanStopInfo`,
+    and `HypothesisSuggestion` with human-readable `.render()` and `.to_dict()`
+    JSON output. Maps Lean binders and synthetic hypotheses back to Python
+    parameter names, sorts, hypothesis provenance, violated sub-expressions,
+    and source `file:line` locations.
+  - Added `lanky.suggest_missing_hypotheses` (`lanky.suggest`) to synthesize
+    copy-pasteable Python guard/refinement suggestions (unbounded indices,
+    missing positivity/upper bounds, nonzero divisors, range ordering, real
+    domain guards).
+  - Added `lanky explain <path> [--fact ...] [--all] [--json [OUT]] [--verbose]`
+    CLI verb with `lanky check`-consistent exit codes.
+
 ## [0.8.0] - 2026-12-16
 
 - `lanky.Dim` and `lanky.dims`: immutable symbolic dimension tokens subclassing
