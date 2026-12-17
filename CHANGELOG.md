@@ -6,6 +6,17 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-16
+
+- `lanky.Dim` and `lanky.dims`: immutable symbolic dimension tokens subclassing
+  `Var` for linter- and type-checker-clean annotations (`n, m = dims("n m")`,
+  `Fin[n]`, `Fin[n + 1]`) under both postponed and eager evaluation, with
+  `lanky.faithful` `Snapshot` support and parameter-shadowing semantics.
+- `lanky.known.expand_reduction` and `lanky.known.strided_partition_sum`:
+  Lean 4 + Mathlib-proved reduction identities for distributing outer
+  accumulations over an independent loop and partitioning a finite sum into
+  strided residue classes.
+
 ## [0.7.0] - 2026-12-15
 
 - The merge of two partial softmax states, exported from the online-softmax
