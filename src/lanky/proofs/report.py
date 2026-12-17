@@ -47,6 +47,7 @@ __all__ = [
     "audit",
     "case_text",
     "combination",
+    "explain_failure",
     "failure_of",
     "fix_for",
     "left_over",
@@ -874,6 +875,30 @@ def _instance_bodies(citation: Citation, proof: Proof) -> list[Any]:
 
 
 # }}}
+
+
+def explain_failure(failure: Failure, *, path: str | None = None) -> dict[str, Any]:
+    """Return a reverse-mapped diagnostic summary of a written-proof :class:`Failure`.
+
+    Extracts the source location/snippet (when ``path`` is provided), any branch
+    condition mentioned in the report lines, any ``Left over:`` residual equation,
+    and the concrete fix suggestion, ready for :mod:`lanky.explain` or JSON export.
+    """
+    import re
+
+    record = failure.to_dict(path=path)
+    branches: list[str] = []
+    residual: str | None = None
+    flines = list(failure.lines)
+    for idx, line in enumerate(flines):
+        match = re.match(r"^When\s+(.+?)(?:\s+\([^)]+\))?,\s+the\b", line)
+        if match:
+            branches.append(match.group(1).strip())
+        if line.strip() == "Left over:" and idx + 1 < len(flines):
+            residual = flines[idx + 1].strip()
+    record["branches"] = branches
+    record["residual_goal"] = residual
+    return record
 
 
 def _is_zero(term: Any) -> bool:

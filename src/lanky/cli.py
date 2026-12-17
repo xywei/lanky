@@ -97,6 +97,7 @@ from lanky.surface import RemovedForm
 
 __all__ = [
     "CheckVerb",
+    "ExplainVerb",
     "build_parser",
     "decline_lines",
     "main",
@@ -693,6 +694,149 @@ class CheckVerb:
         detail = fact.provenance.get("unsatisfied_detail")
         if detail:
             print(f"  {detail}")
+
+
+class ExplainVerb:
+    """``lanky explain FILE``: reverse-mapped diagnostics and missing-hypothesis suggestions."""
+
+    name = "explain"
+    help = "explain failed or open obligations with reverse-mapped diagnostics and fix suggestions"
+
+    def add_arguments(self, parser: argparse.ArgumentParser, /) -> None:
+        """Declare the arguments of ``explain``."""
+        parser.add_argument(
+            "path",
+            nargs="?",
+            metavar="FILE",
+            help="a Python file containing lanky claims to explain",
+        )
+        parser.add_argument(
+            "--fact",
+            default=None,
+            metavar="LABEL_OR_INDEX",
+            help="explain a single fact by owner name, id, label, or 0-based index",
+        )
+        parser.add_argument(
+            "--all",
+            action="store_true",
+            dest="all_facts",
+            help="explain all facts in the file, including proved ones",
+        )
+        parser.add_argument(
+            "--json",
+            nargs="?",
+            const="-",
+            default=None,
+            metavar="OUT",
+            help="emit structured JSON explanations (to stdout, or to OUT if a path is given)",
+        )
+        parser.add_argument(
+            "--verbose",
+            action="store_true",
+            help="list the oracles and the facts as they are collected",
+        )
+
+    def run(self, args: argparse.Namespace, /) -> int:
+        """Check ``args.path`` and print structured explanations for matching facts.
+
+        Exit codes mirror :class:`CheckVerb`: ``0`` when all explained facts are
+        non-refuted and non-vacuous, ``1`` when any explained fact is refuted,
+        vacuous, or broken (or when the file fails to import), and ``2`` on
+        CLI/file/selector errors or under ``python -O``.
+        """
+        from lanky.explain import explain_fact, select_facts
+
+        if not __debug__ or sys.flags.optimize:
+            from lanky.check import OPTIMIZED
+
+            print(f"lanky explain: {OPTIMIZED}")
+            return 2
+
+        path = getattr(args, "path", None)
+        json_out = getattr(args, "json", None)
+        if (
+            path is None
+            and isinstance(json_out, str)
+            and json_out != "-"
+            and json_out.endswith(".py")
+            and Path(json_out).is_file()
+        ):
+            path = json_out
+            json_out = "-"
+
+        if not path:
+            print("lanky explain: name a file to explain, as in lanky explain examples/gauss.py")
+            return 2
+        if not Path(path).is_file():
+            print(f"lanky explain: no such file: {path}")
+            return 2
+
+        if args.verbose and json_out != "-":
+            for line in oracle_lines():
+                print(line)
+            print()
+
+        try:
+            ledger = check_path(path, verbose=args.verbose and json_out != "-")
+        except RemovedForm as exc:
+            where = path
+            source = ""
+            if exc.location:
+                loc_path, line = exc.location
+                where = f"{os.path.basename(loc_path)}:{line}"
+                source = linecache.getline(loc_path, line).strip()
+            print(f"REFUSED {where}: a form of lanky 0.5.")
+            if source:
+                print(f"\n  {source}\n")
+            print(f"  {exc.message}")
+            if exc.fix:
+                print(f"  Fix: {exc.fix}")
+            return 1
+        except Exception:  # noqa: BLE001 - surface user file import failures
+            print(f"lanky explain: {path} could not be imported")
+            print(traceback.format_exc().rstrip())
+            return 1
+
+        try:
+            selected = select_facts(
+                ledger,
+                fact=getattr(args, "fact", None),
+                all_facts=bool(getattr(args, "all_facts", False)),
+            )
+        except (IndexError, KeyError) as exc:
+            detail = exc.args[0] if exc.args else str(exc)
+            print(f"lanky explain: {detail}")
+            return 2
+
+        explanations = [explain_fact(entry, ledger=ledger) for entry in selected]
+        code = 1 if any(exp.is_failure for exp in explanations) else 0
+
+        if json_out is not None:
+            payload = json.dumps(
+                [exp.to_dict() for exp in explanations], indent=2, default=str
+            )
+            if json_out == "-":
+                print(payload)
+                return code
+            Path(json_out).write_text(payload, encoding="utf-8")
+
+        if not explanations:
+            primary = [entry for entry in ledger if not entry.is_reading]
+            if not primary:
+                print(f"No facts found in {path}.")
+            else:
+                noun = "fact" if len(primary) == 1 else "facts"
+                print(
+                    f"All {len(primary)} {noun} in {path} are proved "
+                    "(use --all to explain proved facts)."
+                )
+            return code
+
+        for index, explanation in enumerate(explanations):
+            if index:
+                print()
+            print(explanation.render())
+        return code
 
 
 def _count(number: int, noun: str) -> str:
@@ -2204,7 +2348,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Any]]:
     parser.add_argument("--version", action="version", version=f"lanky {__version__}")
     subparsers = parser.add_subparsers(dest="verb")
     verbs: dict[str, Any] = {}
-    for verb in [CheckVerb(), *registry.verbs]:
+    for verb in [CheckVerb(), ExplainVerb(), *registry.verbs]:
         if verb.name in verbs:
             continue
         verbs[verb.name] = verb
