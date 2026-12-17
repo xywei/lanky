@@ -53,6 +53,7 @@ import enum
 import functools
 import inspect
 import itertools
+import keyword
 import math
 import numbers
 import operator
@@ -77,6 +78,7 @@ __all__ = [
     "Call",
     "CodeReads",
     "Comparison",
+    "Dim",
     "ELEMENTARY_FUNCTIONS",
     "EVALUATED_BUILTINS",
     "Elementary",
@@ -111,6 +113,7 @@ __all__ = [
     "conjoin",
     "conjuncts",
     "current_trace",
+    "dims",
     "disjoin",
     "elementary_value",
     "evaluate",
@@ -1422,6 +1425,67 @@ class Var(SymbolicMixin, prim.Variable):
     """A symbolic variable: a :class:`pymbolic.primitives.Variable` that compares."""
 
 
+class Dim(Var):
+    """A symbolic dimension token for naming extents in annotations.
+
+    Declaring ``n = Dim("n")`` (or ``n, m = dims("n m")``) binds symbolic
+    dimension names in Python so that dependent index annotations such as
+    ``Fn[Fin[n + 1], Real]`` work both under ``from __future__ import
+    annotations`` (with no ``F821`` undefined-name lint errors) and under eager
+    annotation evaluation. A function or claim parameter of the same name
+    shadows a module-level ``Dim`` during both symbolic reading and concrete
+    reruns.
+
+    A ``Dim`` represents an integer extent inside an index type or arithmetic
+    expression (``Fin[n]``, ``Fin[n + 1]``, ``2 * n``), not a sort: annotating
+    a parameter directly with a ``Dim`` (``x: n``) is refused.
+    """
+
+    def __init__(self, name: str) -> None:
+        if not isinstance(name, str):
+            raise TypeError(f"Dim name must be a string, got {type(name).__name__}")
+        if not name or not name.isidentifier() or keyword.iskeyword(name):
+            raise ValueError(
+                f"Dim name must be a valid non-empty Python identifier, got {name!r}"
+            )
+        super().__init__(name)
+
+
+def dims(names: str | Sequence[str]) -> tuple[Dim, ...]:
+    """Create a tuple of :class:`Dim` tokens from a name string or sequence.
+
+    A string may separate names by whitespace and/or commas::
+
+        n, m, n_q = dims("n m n_q")
+        n, m, n_q = dims("n, m, n_q")
+
+    Always returns a ``tuple[Dim, ...]`` so tuple unpacking has a precise static
+    type; use ``Dim("n")`` directly for a single dimension token.
+
+    Raises:
+        TypeError: If ``names`` is neither a string nor a sequence of strings.
+        ValueError: If no names are given, any name is not a valid Python
+            identifier, or a name is repeated.
+    """
+    if isinstance(names, str):
+        parts = names.replace(",", " ").split()
+    elif isinstance(names, Sequence) and not isinstance(names, bytes | bytearray):
+        parts = list(names)
+    else:
+        raise TypeError(
+            f"dims() expects a string or sequence of strings, got {type(names).__name__}"
+        )
+    if not parts:
+        raise ValueError("dims() requires at least one dimension name")
+    result = tuple(Dim(part) for part in parts)
+    seen: set[str] = set()
+    for dim in result:
+        if dim.name in seen:
+            raise ValueError(f"duplicate dimension name {dim.name!r} in dims()")
+        seen.add(dim.name)
+    return result
+
+
 class Add(SymbolicMixin, prim.Sum):
     """Addition. Named ``Add`` because :class:`Sum` here is the reduction."""
 
@@ -2619,7 +2683,8 @@ def evaluate_annotations(
     out: dict[str, Any] = {}
     for name, annotation in raw.items():
         if not isinstance(annotation, str):
-            out[name] = annotation
+            _refuse_a_dim_sort_annotation(fn, name, annotation, namespace)
+            out[name] = _evaluate_eager_annotation(annotation, parameters, values)
             continue
         # eval strips the spaces and tabs a string starts with, and compile
         # does not
@@ -2627,17 +2692,149 @@ def evaluate_annotations(
         _refuse_a_shadowed_override(fn, name, code, namespace, own)
         with _reading(code), (_binding_literals() if name in quantified else nullcontext()):
             try:
-                out[name] = eval(code, scope, None)
+                value = eval(code, scope, None)
             except MixedDomains as mixed:
                 # Fin[3] walked beside Fin[n] bound: read it again with every
                 # literal domain a binder, which is what it says; a reading
                 # that cannot be made so is refused as the first was
                 with _binding_literals():
                     try:
-                        out[name] = eval(code, scope, None)
+                        value = eval(code, scope, None)
                     except Exception:  # noqa: BLE001 - the first refusal is the one to name
                         raise mixed from None
+        _refuse_a_dim_sort_annotation(fn, name, value, namespace)
+        out[name] = value
     return out
+
+
+@functools.cache
+def _prelude_types() -> tuple[Any, Any, Any, Any]:
+    """``(FinType, FnType, Refined, SumType)``, imported lazily to avoid a cycle."""
+    from lanky.prelude import FinType, FnType, Refined, SumType
+
+    return FinType, FnType, Refined, SumType
+
+
+def _dim_used_as_sort(annotation: Any) -> Dim | None:
+    """Return a :class:`Dim` misused in a sort position of ``annotation``, or ``None``."""
+    _fin_type, fn_type, refined, sum_type = _prelude_types()
+    if isinstance(annotation, Dim):
+        return annotation
+    if isinstance(annotation, fn_type):
+        return _dim_used_as_sort(annotation.domain) or _dim_used_as_sort(annotation.codomain)
+    if isinstance(annotation, refined):
+        return _dim_used_as_sort(annotation.base)
+    if isinstance(annotation, sum_type):
+        for piece in annotation.pieces:
+            found = _dim_used_as_sort(piece)
+            if found is not None:
+                return found
+    return None
+
+
+def _refuse_a_dim_sort_annotation(
+    fn: Any, parameter: str, annotation: Any, namespace: Any
+) -> None:
+    """Refuse a :class:`Dim` misused as a parameter sort annotation.
+
+    ``Dim("n")`` names an integer extent inside ``Fin[n]`` or an arithmetic
+    expression, not a sort; annotating a parameter as ``x: n`` or
+    ``x: Fn[n, Real]`` would otherwise be misread as a proposition or a
+    malformed family domain.
+    """
+    if parameter == "return":
+        return
+    dim = _dim_used_as_sort(annotation)
+    if dim is None and isinstance(annotation, Var) and annotation.name == parameter:
+        bound = namespace.get(parameter) if hasattr(namespace, "get") else None
+        if isinstance(bound, Dim):
+            dim = bound
+    if dim is None:
+        return
+    where = getattr(fn, "__code__", None)
+    at = (
+        f"{getattr(fn, '__qualname__', fn.__name__)} at "
+        f"{os.path.basename(where.co_filename)}:{where.co_firstlineno}: "
+        if where is not None
+        else ""
+    )
+    if isinstance(annotation, Dim) or (
+        isinstance(annotation, Var) and annotation.name == parameter
+    ):
+        raise TypeError(
+            f"{at}the parameter {parameter} is annotated with Dim({dim.name!r}), "
+            "which is a symbolic dimension token and not a sort or a proposition; "
+            f"write Fin[{dim.name}] for an index below {dim.name}, or Nat for a natural"
+        )
+    raise TypeError(
+        f"{at}the parameter {parameter} is annotated with {annotation}, which uses "
+        f"Dim({dim.name!r}) as a sort; write Fin[{dim.name}] for an index type or "
+        "Nat for a natural"
+    )
+
+
+def _substitute_eager(node: Any, subst: dict[str, Any], *, concrete: bool) -> Any:
+    """Apply parameter shadowing and ``values`` overrides to an eagerly evaluated annotation."""
+    fin_type, fn_type, refined, sum_type = _prelude_types()
+    if isinstance(node, fin_type):
+        return fin_type(_substitute_eager(node.bound, subst, concrete=concrete))
+    if isinstance(node, fn_type):
+        return fn_type(
+            _substitute_eager(node.domain, subst, concrete=concrete),
+            _substitute_eager(node.codomain, subst, concrete=concrete),
+        )
+    if isinstance(node, refined):
+        return refined(
+            _substitute_eager(node.base, subst, concrete=concrete),
+            tuple(_substitute_eager(prop, subst, concrete=concrete) for prop in node.props),
+        )
+    if isinstance(node, sum_type):
+        return sum_type.of(
+            *(_substitute_eager(piece, subst, concrete=concrete) for piece in node.pieces)
+        )
+    if isinstance(node, prim.ExpressionNode):
+        if concrete:
+            free = free_variables(node)
+            if free and all(name in subst and not _holds_symbolic(subst[name]) for name in free):
+                return evaluate(node, subst)
+        if isinstance(node, prim.Variable):
+            return subst.get(node.name, node)
+        if isinstance(node, Forall | Exists | Sum):
+            inner = dict(subst)
+            bound_binders = []
+            for var, domain in node.binders:
+                bound_binders.append((var, _substitute_eager(domain, inner, concrete=concrete)))
+                inner.pop(var.name, None)
+            guard = (
+                None
+                if node.guard is None
+                else _substitute_eager(node.guard, inner, concrete=concrete)
+            )
+            return type(node)(
+                tuple(bound_binders),
+                _substitute_eager(node.body, inner, concrete=concrete),
+                guard,
+            )
+        rebuilt = tuple(
+            tuple(_substitute_eager(item, subst, concrete=concrete) for item in arg)
+            if isinstance(arg, tuple)
+            else _substitute_eager(arg, subst, concrete=concrete)
+            for arg in init_args(node)
+        )
+        return type(node)(*rebuilt)
+    return node
+
+
+def _evaluate_eager_annotation(
+    annotation: Any, parameters: Sequence[str], values: dict[str, Any] | None
+) -> Any:
+    """Normalize an eagerly evaluated annotation for parameter shadowing and ``values``."""
+    subst: dict[str, Any] = {name: Var(name) for name in parameters}
+    if values:
+        subst.update(values)
+    if not subst:
+        return annotation
+    return _substitute_eager(annotation, subst, concrete=bool(values))
 
 
 #: What lanky reads each name of :data:`BUILTIN_OVERRIDES` as in an annotation.

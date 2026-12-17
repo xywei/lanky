@@ -77,6 +77,7 @@ __all__ = [
     "complex_triangle_inequality",
     "distribute",
     "exp_of_a_sum",
+    "expand_reduction",
     "fiber_exchange",
     "geometric_sum",
     "log_of_a_power",
@@ -96,6 +97,7 @@ __all__ = [
     "running_sum_between",
     "shifted_sum",
     "square_root_squared",
+    "strided_partition_sum",
     "sum_exchange",
     "sum_of_a_constant",
     "sum_of_sums",
@@ -499,6 +501,40 @@ def fiber_exchange(n: Nat, m: Nat, c: Fn[Fin[n], Fin[m]], y: Fn[Fin[n], Real]) -
     (Mathlib: Finset.sum_fiberwise_of_maps_to).
 
     The scatter of an assembly loop: c[i] is where term i goes.
+    """
+
+
+@claim
+def expand_reduction(
+    m: Nat,
+    n: Nat,
+    acc: Fn[Fin[m], Fin[n + 1], Real],
+    f: Fn[Fin[m], Fin[n], Real],
+    starts: all(acc[i, 0] == 0 for i in Fin[m]),
+    adds: all(acc[i, j + 1] == acc[i, j] + f[i, j] for j in Fin[n] for i in Fin[m]),
+) -> all(acc[i, n] == sum(f[i, j] for j in Fin[n]) for i in Fin[m]):
+    """Zero-initialize each cell i and accumulate f[i, j] over an outer j loop:
+    every cell holds its own sum (Mathlib: Finset.sum_range_succ, by induction on n).
+
+    The shape of reduction expansion: distributing an independent outer loop over
+    a zero-initialized accumulation sum preserves every cell's sum.
+    """
+
+
+@claim
+def strided_partition_sum(
+    B: Nat, W: Nat, f: Fn[Int, Real], positive: W > 0
+) -> sum(f[j] for j in Fin[B]) == sum(
+    sum(f[tid + k * W] for k in Fin[(B + W - 1) // W] if tid + k * W < B)
+    for tid in Fin[W]
+):
+    """Partition a sum into W strided residue classes, skipping tail indices past B
+    (Mathlib: Finset.sum_sigma', Finset.sum_nbij').
+
+    Each j in 0..B-1 falls in residue class tid = j % W at stride step k = j // W,
+    with tid + k * W == j. The family is indexed by integers, but both sums read
+    only 0 through B - 1. The equality holds over the reals. Floating-point partial
+    sums may round differently.
     """
 
 
