@@ -1405,8 +1405,8 @@ class PropositionMixin(SymbolicMixin):
                     return answer
             raise SymbolicBoolError(
                 f"the truth value of the symbolic proposition {render(self)!r} is "
-                "undefined; evaluate it at concrete values (Theorem.__call__, "
-                "Theorem.test) or keep it symbolic"
+                "undefined; evaluate the @claim at concrete values (claim(...), "
+                "claim.test()) or keep it symbolic"
             )
         context = _asking_context(sys._getframe(1), trace.code, self)
         if context != "guard":

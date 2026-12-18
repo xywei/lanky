@@ -62,8 +62,7 @@ the PDE."
 
 from __future__ import annotations
 
-from lanky import by, claim
-from lanky.prelude import Fin, Fn, Int, Nat, Real
+from lanky import Fin, Fn, Int, Nat, Real, by, claim
 
 
 @claim

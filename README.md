@@ -26,11 +26,30 @@ uv run lanky check examples/gauss.py
 ```
 
 The claim's parameter gives the domain and its return annotation gives
-the statement. Here is the declaration from the example:
+the statement. This snippet runs as-is:
 
 ```python
+from __future__ import annotations
+
+from lanky import Fin, Nat, claim
+
+
 @claim
 def gauss(n: Nat) -> 2 * sum(i for i in Fin[n + 1]) == n * (n + 1):
+    ...
+```
+
+For dependent index sizes without `F821` lint warnings (or under eager
+annotations), declare symbolic dimensions with `Dim` / `dims`:
+
+```python
+from lanky import Fin, Fn, Nat, Real, claim, dims
+
+n, m = dims("n m")
+
+
+@claim
+def bounded(a: Fn[Fin[n], Fin[m], Real]) -> n + m >= 0:
     ...
 ```
 
@@ -62,6 +81,34 @@ WITHOUT MATHLIB: gauss is not proved, since only Lean with Mathlib can state it.
 ```
 
 </details>
+
+## Common workflows
+
+**Check a subset of claims or diagnose failures in one pass:**
+
+```sh
+# Filter claims before dispatching to oracles (fast iteration on large files)
+lanky check examples/online_softmax.py -k sink_step --explain
+
+# Disable Lean or SymPy for quick property-test runs, or fail CI on unproved claims
+lanky check examples/gauss.py --no-lean
+lanky check examples/gauss.py --no-cas
+lanky check examples/gauss.py --strict
+
+# Explain open or refuted obligations across one or more files (text or JSON)
+lanky explain examples/gauss.py examples/upwind.py
+lanky explain examples/gauss.py -k gauss --format json
+```
+
+**Check claims programmatically from Python:**
+
+```python
+import lanky
+
+ledger = lanky.check(gauss)                  # a single @claim
+ledger = lanky.check([gauss, scan_monotone]) # a sequence of @claim / @condition objects
+ledger = lanky.check("examples/gauss.py")    # or a file path
+```
 
 ## Explore
 

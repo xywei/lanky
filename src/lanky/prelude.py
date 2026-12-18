@@ -157,7 +157,7 @@ class FinType(LankyType):
     bound: Any
 
     def __str__(self) -> str:
-        """Print as ``Fin(n)``."""
+        """Print as ``Fin(n)`` in rendered statements (annotations write ``Fin[n]``)."""
         return f"Fin({render(self.bound)})"
 
     def __repr__(self) -> str:

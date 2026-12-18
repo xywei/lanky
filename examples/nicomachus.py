@@ -53,9 +53,8 @@ result enters the ledger before its proof is written.
 
 from __future__ import annotations
 
-from lanky import by, claim
+from lanky import Fin, Nat, by, claim
 from lanky.known import one_more_term
-from lanky.prelude import Fin, Nat
 
 
 @claim

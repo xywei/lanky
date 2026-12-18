@@ -665,7 +665,7 @@ def read(proof: Proof, command: Any, record: Mapping[str, Any]) -> tuple[bool, l
     seen: set[tuple[Any, str]] = set()
     for error in errors:
         origin = command.origin_at(error.get("line"), error.get("column"))
-        failure = _failure(proof, command, origin)
+        failure = _failure(proof, command, origin, error=error)
         key = (failure.line, failure.kind)
         if key in seen:
             continue
@@ -690,14 +690,42 @@ def read(proof: Proof, command: Any, record: Mapping[str, Any]) -> tuple[bool, l
     return False, failures
 
 
-def _failure(proof: Proof, command: Any, origin: Any) -> Failure:
+def _lean_error_summary(error: Mapping[str, Any] | None, *, limit: int = 160) -> str | None:
+    """First non-empty line of a Lean error message, trimmed for a one-line summary."""
+    if not isinstance(error, Mapping):
+        return None
+    data = str(error.get("data") or "").strip()
+    if not data:
+        return None
+    first = next((line.strip() for line in data.splitlines() if line.strip()), "")
+    if not first:
+        return None
+    if len(first) > limit:
+        return f"{first[: limit - 3].rstrip()}..."
+    return first
+
+
+def _lean_hint_lines(error: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """Summary of Lean's error (when recorded) followed by the ``--show-lean`` pointer."""
+    summary = _lean_error_summary(error)
+    if summary:
+        return (f"Lean said: {summary}", "--show-lean shows what Lean said")
+    return ("--show-lean shows what Lean said",)
+
+
+def _failure(
+    proof: Proof,
+    command: Any,
+    origin: Any,
+    error: Mapping[str, Any] | None = None,
+) -> Failure:
     """The report of an error Lean gave at a piece of the proof (see the module)."""
     if origin is None:
         return Failure(
             "lean",
             None,
             "Lean did not accept the proof",
-            ("--show-lean shows what Lean said",),
+            _lean_hint_lines(error),
         )
     detail = origin.detail
     if origin.kind == "condition":
@@ -749,24 +777,24 @@ def _failure(proof: Proof, command: Any, origin: Any) -> Failure:
             "lean",
             origin.line,
             f"Lean could not apply {named}",
-            ("--show-lean shows what Lean said",),
+            _lean_hint_lines(error),
         )
     if origin.kind in ("chain", "link", "asserted", "asserted-end"):
         return Failure(
             "lean",
             origin.line,
             "Lean could not read a step of the chain",
-            ("--show-lean shows what Lean said",),
+            _lean_hint_lines(error),
         )
     if origin.kind in ("split", "pin"):
         return Failure(
             "lean",
             origin.line,
             f"Lean could not split the case on {render(detail.get('condition'))}",
-            ("--show-lean shows what Lean said",),
+            _lean_hint_lines(error),
         )
     return Failure(
-        "lean", origin.line, "Lean did not accept the proof", ("--show-lean shows what Lean said",)
+        "lean", origin.line, "Lean did not accept the proof", _lean_hint_lines(error)
     )
 
 

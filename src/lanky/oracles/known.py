@@ -336,6 +336,7 @@ def entry_name(fact: Any) -> str | None:
 
 def is_library_fact(fact: Any) -> bool:
     """Whether ``fact`` belongs to any registered :class:`~lanky.plugins.LemmaLibrary`."""
+    registry.load_entry_points()
     identifier = getattr(fact, "id", None)
     if not isinstance(identifier, str):
         return False
@@ -358,6 +359,7 @@ def proof_of(fact: Any) -> str | None:
         ValueError: If a registered library's proof does not pass the screen;
             the Lean oracle declines the fact with the reason.
     """
+    registry.load_entry_points()
     owner = getattr(fact, "owner", None) or getattr(fact, "id", "<unknown>")
     for library in registry.lemma_libraries:
         proof = library.proof_of(fact)

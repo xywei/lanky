@@ -62,9 +62,8 @@ from __future__ import annotations
 import math
 import random
 
-from lanky import by, claim, condition, exp, sum
+from lanky import Fin, Fn, Nat, Real, by, claim, condition, exp, sum
 from lanky.known import one_more_block
-from lanky.prelude import Fin, Fn, Nat, Real
 
 # {{{ what attention computes
 

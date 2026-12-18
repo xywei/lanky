@@ -22,13 +22,13 @@ because a citation copied down wrong says something the reference does not.
 
 ``cubes`` is the closed form of the sum of cubes. It follows from
 ``nicomachus`` and ``gauss``, and says so with ``uses=``, which becomes the
-``rests_on`` of its fact.
+``rests_on`` of its fact. Run ``lanky check examples/citation.py`` for the
+ledger.
 """
 
 from __future__ import annotations
 
-from lanky import claim
-from lanky.prelude import Fin, Nat
+from lanky import Fin, Nat, claim
 
 
 @claim

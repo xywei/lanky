@@ -85,11 +85,11 @@ import tempfile
 import threading
 import time
 import traceback
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
-from lanky.check import check_path, oracle_lines, source_roots
+from lanky.check import check_path, oracle_env, oracle_lines, source_roots
 from lanky.ledger import Fact, Ledger, Status
 from lanky.outline import proof_lines, step_lines
 from lanky.plugins import oracle_availability, registry
@@ -169,6 +169,34 @@ class CheckVerb:
                 "or of the claims whose name contains TEXT"
             ),
         )
+        parser.add_argument(
+            "-k",
+            "--fact",
+            dest="fact_filter",
+            default=None,
+            metavar="SUBSTRING",
+            help="only check facts whose owner, id, label, or statement contains SUBSTRING",
+        )
+        parser.add_argument(
+            "--explain",
+            action="store_true",
+            help="print reverse-mapped diagnostics and fix suggestions for failing or open facts",
+        )
+        parser.add_argument(
+            "--no-lean",
+            action="store_true",
+            help="disable the Lean oracle for this check (same as LANKY_LEAN_DISABLE=1)",
+        )
+        parser.add_argument(
+            "--no-cas",
+            action="store_true",
+            help="disable the symbolic algebra oracle for this check (same as LANKY_CAS_DISABLE=1)",
+        )
+        parser.add_argument(
+            "--strict",
+            action="store_true",
+            help="exit non-zero if any fact remains assumed or unproved",
+        )
 
     def run(self, args: argparse.Namespace, /) -> int:
         """Check each file, print its ledger, and report refutations.
@@ -242,32 +270,41 @@ class CheckVerb:
             for file in missing:
                 print(f"lanky check: no such file: {file}")
             return 2
-        if args.verbose:
-            for line in oracle_lines():
-                print(line)
-            print()
-        groups = _by_source_roots(files)
-        show_lean = getattr(args, "show_lean", None)
-        views = {
-            "proofs": getattr(args, "proofs", None),
-            "steps": getattr(args, "steps", None),
-        }
-        if len(groups) == 1:
-            code, checked, facts = self._check_files(
-                files,
-                verbose=args.verbose,
-                headings=len(files) > 1,
-                show_lean=show_lean,
-                **views,
-            )
-        else:
-            code, checked, facts = self._check_in_children(
-                groups,
-                verbose=args.verbose,
-                facts_wanted=bool(args.json),
-                show_lean=show_lean,
-                **views,
-            )
+        no_lean = bool(getattr(args, "no_lean", False))
+        no_cas = bool(getattr(args, "no_cas", False))
+        fact_filter = getattr(args, "fact_filter", None)
+        explain = bool(getattr(args, "explain", False))
+        strict = bool(getattr(args, "strict", False))
+        with oracle_env(no_lean=no_lean, no_cas=no_cas):
+            if args.verbose:
+                for line in oracle_lines():
+                    print(line)
+                print()
+            groups = _by_source_roots(files)
+            show_lean = getattr(args, "show_lean", None)
+            views = {
+                "proofs": getattr(args, "proofs", None),
+                "steps": getattr(args, "steps", None),
+                "fact_filter": fact_filter,
+                "explain": explain,
+                "strict": strict,
+            }
+            if len(groups) == 1:
+                code, checked, facts = self._check_files(
+                    files,
+                    verbose=args.verbose,
+                    headings=len(files) > 1,
+                    show_lean=show_lean,
+                    **views,
+                )
+            else:
+                code, checked, facts = self._check_in_children(
+                    groups,
+                    verbose=args.verbose,
+                    facts_wanted=bool(args.json),
+                    show_lean=show_lean,
+                    **views,
+                )
         if args.json and checked:
             Path(args.json).write_text(json.dumps(facts, indent=2, default=str), encoding="utf-8")
         return code
@@ -282,6 +319,9 @@ class CheckVerb:
         show_lean: str | None = None,
         proofs: str | None = None,
         steps: str | None = None,
+        fact_filter: str | None = None,
+        explain: bool = False,
+        strict: bool = False,
     ) -> tuple[int, int, list[dict]]:
         """Check files in this process, printing each ledger as it is done.
 
@@ -303,7 +343,7 @@ class CheckVerb:
                     print()
                 print(f"==> {file} <==")
             try:
-                ledger = check_path(file, verbose=verbose)
+                ledger = check_path(file, verbose=verbose, fact_filter=fact_filter)
             except RemovedForm as exc:
                 where = file
                 source = ""
@@ -327,7 +367,13 @@ class CheckVerb:
             checked += 1
             facts.extend(ledger.to_dicts())
             if cls._report(
-                ledger, verbose=verbose, show_lean=show_lean, proofs=proofs, steps=steps
+                ledger,
+                verbose=verbose,
+                show_lean=show_lean,
+                proofs=proofs,
+                steps=steps,
+                explain=explain,
+                strict=strict,
             ):
                 code = 1
         return code, checked, facts
@@ -341,6 +387,9 @@ class CheckVerb:
         show_lean: str | None = None,
         proofs: str | None = None,
         steps: str | None = None,
+        fact_filter: str | None = None,
+        explain: bool = False,
+        strict: bool = False,
     ) -> tuple[int, int, list[dict]]:
         """Check each group of files in a child process of its own, one after another.
 
@@ -393,6 +442,9 @@ class CheckVerb:
                     "show_lean": show_lean,
                     "proofs": proofs,
                     "steps": steps,
+                    "fact_filter": fact_filter,
+                    "explain": explain,
+                    "strict": strict,
                     "facts": facts_wanted,
                     "results": str(results),
                     "path": [os.fsdecode(entry) for entry in sys.path if _is_path(entry)],
@@ -436,17 +488,21 @@ class CheckVerb:
         show_lean: str | None = None,
         proofs: str | None = None,
         steps: str | None = None,
+        explain: bool = False,
+        strict: bool = False,
     ) -> bool:
         """Print one ledger and what follows it; whether anything failed.
 
         A fact fails when it is refuted or vacuous, or when another claim had
-        its id (see :meth:`_report_duplicates`). A fact Lean was asked about
+        its id (see :meth:`_report_duplicates`), or under ``--strict`` when a
+        fact remains assumed or unproved. A fact Lean was asked about
         and did not prove, and a refuted one whose counterexample Lean could
         not confirm, is named (see :meth:`_report_unproved`). ``--proofs``
         and ``--steps`` print the proofs lanky found (see
-        :func:`report_proofs` and :func:`report_steps`), and ``--show-lean``
-        prints the Lean last (see :meth:`_report_lean`); none of them fails
-        the check.
+        :func:`report_proofs` and :func:`report_steps`), ``--show-lean``
+        prints the Lean (see :meth:`_report_lean`), and ``--explain`` prints
+        reverse-mapped explanations from the already-computed ledger; none of
+        those views changes the exit code.
         """
         print(ledger.render(columns=terminal_columns()))
         report_proved(ledger)
@@ -487,7 +543,20 @@ class CheckVerb:
             report_steps(ledger, steps)
         if show_lean is not None:
             CheckVerb._report_lean(ledger, show_lean)
-        return bool(refuted) or vacuous or duplicated or broken
+        if explain:
+            from lanky.explain import explain_fact, select_facts
+
+            for entry in select_facts(ledger, all_facts=False):
+                print()
+                print(explain_fact(entry, ledger=ledger).render())
+        unproved = _strict_unproved(ledger) if strict else []
+        if unproved:
+            named = ", ".join(
+                f"{fact.owner or fact.id} ({fact.status.value})" for fact in unproved
+            )
+            print()
+            print(f"STRICT: {_count(len(unproved), 'fact')} not proved: {named}")
+        return bool(refuted) or vacuous or duplicated or broken or bool(unproved)
 
     @staticmethod
     def _report_unproved(ledger: Ledger, *, verbose: bool = False) -> None:
@@ -697,7 +766,7 @@ class CheckVerb:
 
 
 class ExplainVerb:
-    """``lanky explain FILE``: reverse-mapped diagnostics and missing-hypothesis suggestions."""
+    """``lanky explain FILE...``: reverse-mapped diagnostics and missing-hypothesis suggestions."""
 
     name = "explain"
     help = "explain failed or open obligations with reverse-mapped diagnostics and fix suggestions"
@@ -705,16 +774,17 @@ class ExplainVerb:
     def add_arguments(self, parser: argparse.ArgumentParser, /) -> None:
         """Declare the arguments of ``explain``."""
         parser.add_argument(
-            "path",
-            nargs="?",
+            "files",
+            nargs="*",
             metavar="FILE",
-            help="a Python file containing lanky claims to explain",
+            help="a Python file containing lanky claims to explain (several may be listed)",
         )
         parser.add_argument(
+            "-k",
             "--fact",
             default=None,
             metavar="LABEL_OR_INDEX",
-            help="explain a single fact by owner name, id, label, or 0-based index",
+            help="explain matching fact(s) by owner name, id, label, substring, or 0-based index",
         )
         parser.add_argument(
             "--all",
@@ -735,17 +805,27 @@ class ExplainVerb:
             help="also write structured JSON explanations to OUT (use '-' for stdout)",
         )
         parser.add_argument(
+            "--no-lean",
+            action="store_true",
+            help="disable the Lean oracle for this run (same as LANKY_LEAN_DISABLE=1)",
+        )
+        parser.add_argument(
+            "--no-cas",
+            action="store_true",
+            help="disable the symbolic algebra oracle for this run (same as LANKY_CAS_DISABLE=1)",
+        )
+        parser.add_argument(
             "--verbose",
             action="store_true",
             help="list the oracles and the facts as they are collected",
         )
 
     def run(self, args: argparse.Namespace, /) -> int:
-        """Check ``args.path`` and print structured explanations for matching facts.
+        """Check ``args.files`` and print structured explanations for matching facts.
 
         Exit codes mirror :class:`CheckVerb`: ``0`` when all explained facts are
         non-refuted and non-vacuous, ``1`` when any explained fact is refuted,
-        vacuous, or broken (or when the file fails to import), and ``2`` on
+        vacuous, or broken (or when a file fails to import), and ``2`` on
         CLI/file/selector errors or under ``python -O``.
         """
         from lanky.explain import explain_fact, select_facts
@@ -756,61 +836,88 @@ class ExplainVerb:
             print(f"lanky explain: {OPTIMIZED}")
             return 2
 
-        path = getattr(args, "path", None)
+        raw_files = getattr(args, "files", None)
+        if raw_files is not None:
+            files = list(raw_files)
+        else:
+            single = getattr(args, "path", None)
+            files = [single] if single else []
+
         output_format = getattr(args, "format", "text")
         json_out = getattr(args, "json", None)
         json_stdout = output_format == "json" or json_out == "-"
+        fact_query = getattr(args, "fact", None)
+        all_facts = bool(getattr(args, "all_facts", False))
+        no_lean = bool(getattr(args, "no_lean", False))
+        no_cas = bool(getattr(args, "no_cas", False))
 
-        if not path:
+        if not files:
             print("lanky explain: name a file to explain, as in lanky explain examples/gauss.py")
             return 2
-        if not Path(path).is_file():
-            print(f"lanky explain: no such file: {path}")
+        missing = [file for file in files if not Path(file).is_file()]
+        if missing:
+            for file in missing:
+                print(f"lanky explain: no such file: {file}")
             return 2
 
-        if args.verbose and not json_stdout:
-            for line in oracle_lines():
-                print(line)
-            print()
+        code = 0
+        all_explanations: list[Any] = []
+        per_file: list[tuple[str, Ledger, list[Any]]] = []
+        selector_error: str | None = None
 
-        try:
-            ledger = check_path(path, verbose=args.verbose and not json_stdout)
-        except RemovedForm as exc:
-            where = path
-            source = ""
-            if exc.location:
-                loc_path, line = exc.location
-                where = f"{os.path.basename(loc_path)}:{line}"
-                source = linecache.getline(loc_path, line).strip()
-            print(f"REFUSED {where}: a form of lanky 0.5.")
-            if source:
-                print(f"\n  {source}\n")
-            print(f"  {exc.message}")
-            if exc.fix:
-                print(f"  Fix: {exc.fix}")
-            return 1
-        except Exception:  # noqa: BLE001 - surface user file import failures
-            print(f"lanky explain: {path} could not be imported")
-            print(traceback.format_exc().rstrip())
-            return 1
+        with oracle_env(no_lean=no_lean, no_cas=no_cas):
+            if args.verbose and not json_stdout:
+                for line in oracle_lines():
+                    print(line)
+                print()
 
-        try:
-            selected = select_facts(
-                ledger,
-                fact=getattr(args, "fact", None),
-                all_facts=bool(getattr(args, "all_facts", False)),
-            )
-        except (IndexError, KeyError) as exc:
-            detail = exc.args[0] if exc.args else str(exc)
-            print(f"lanky explain: {detail}")
+            for file in files:
+                try:
+                    ledger = check_path(file, verbose=args.verbose and not json_stdout)
+                except RemovedForm as exc:
+                    where = file
+                    source = ""
+                    if exc.location:
+                        loc_path, line = exc.location
+                        where = f"{os.path.basename(loc_path)}:{line}"
+                        source = linecache.getline(loc_path, line).strip()
+                    print(f"REFUSED {where}: a form of lanky 0.5.")
+                    if source:
+                        print(f"\n  {source}\n")
+                    print(f"  {exc.message}")
+                    if exc.fix:
+                        print(f"  Fix: {exc.fix}")
+                    code = 1
+                    continue
+                except Exception:  # noqa: BLE001 - surface user file import failures
+                    print(f"lanky explain: {file} could not be imported")
+                    print(traceback.format_exc().rstrip())
+                    code = 1
+                    continue
+
+                try:
+                    selected = select_facts(ledger, fact=fact_query, all_facts=all_facts)
+                except (IndexError, KeyError) as exc:
+                    detail = exc.args[0] if exc.args else str(exc)
+                    if len(files) == 1:
+                        print(f"lanky explain: {detail}")
+                        return 2
+                    selector_error = detail
+                    continue
+
+                explanations = [explain_fact(entry, ledger=ledger) for entry in selected]
+                if any(exp.is_failure for exp in explanations):
+                    code = 1
+                all_explanations.extend(explanations)
+                per_file.append((file, ledger, explanations))
+
+        if len(files) > 1 and fact_query is not None and not all_explanations and code == 0:
+            print(f"lanky explain: {selector_error or f'no fact matching {fact_query!r}'}")
             return 2
-
-        explanations = [explain_fact(entry, ledger=ledger) for entry in selected]
-        code = 1 if any(exp.is_failure for exp in explanations) else 0
 
         if json_out is not None or output_format == "json":
             payload = json.dumps(
-                [exp.to_dict() for exp in explanations], indent=2, default=str
+                [exp.to_dict() for exp in all_explanations], indent=2, default=str
             )
             if json_out is not None and json_out != "-":
                 Path(json_out).write_text(payload, encoding="utf-8")
@@ -818,23 +925,46 @@ class ExplainVerb:
                 print(payload)
                 return code
 
-        if not explanations:
-            primary = [entry for entry in ledger if not entry.is_reading]
-            if not primary:
-                print(f"No facts found in {path}.")
-            else:
-                noun = "fact" if len(primary) == 1 else "facts"
-                print(
-                    f"All {len(primary)} {noun} in {path} are proved "
-                    "(use --all to explain proved facts)."
-                )
-            return code
-
-        for index, explanation in enumerate(explanations):
-            if index:
-                print()
-            print(explanation.render())
+        headings = len(files) > 1
+        printed_any = False
+        for file, ledger, explanations in per_file:
+            if headings:
+                if printed_any:
+                    print()
+                print(f"==> {file} <==")
+                printed_any = True
+            if not explanations:
+                primary = [entry for entry in ledger if not entry.is_reading]
+                if not primary:
+                    print(f"No facts found in {file}.")
+                else:
+                    noun = "fact" if len(primary) == 1 else "facts"
+                    print(
+                        f"All {len(primary)} {noun} in {file} are proved "
+                        "(use --all to explain proved facts)."
+                    )
+                printed_any = True
+                continue
+            for index, explanation in enumerate(explanations):
+                if index:
+                    print()
+                print(explanation.render())
+            printed_any = True
         return code
+
+
+def _strict_unproved(ledger: Ledger) -> list[Fact]:
+    """Facts that fail ``lanky check --strict`` (assumed or unproved)."""
+    unproved: list[Fact] = []
+    for fact in ledger:
+        if fact.status is Status.REFUTED:
+            continue
+        if fact.is_reading or fact.is_condition:
+            if fact.status is Status.ASSUMED:
+                unproved.append(fact)
+        elif fact.status not in (Status.PROVED, Status.CERTIFIED):
+            unproved.append(fact)
+    return unproved
 
 
 def _count(number: int, noun: str) -> str:
@@ -1543,6 +1673,9 @@ def _check_in_child(spec: dict[str, Any]) -> int:
         show_lean=spec.get("show_lean"),
         proofs=spec.get("proofs"),
         steps=spec.get("steps"),
+        fact_filter=spec.get("fact_filter"),
+        explain=bool(spec.get("explain", False)),
+        strict=bool(spec.get("strict", False)),
     )
     report = {"code": code, "checked": checked, "facts": facts if spec["facts"] else []}
     Path(spec["results"]).write_text(json.dumps(report, default=str), encoding="utf-8")
@@ -2216,22 +2349,63 @@ def _numbered(name: str, index: int) -> str:
     return f"{name}_{index}"
 
 
+def _proof_lean_messages(proof: Mapping[str, Any]) -> list[str]:
+    """Format Lean diagnostic messages recorded on a failed written proof."""
+    raw = proof.get("messages")
+    if not isinstance(raw, list | tuple) or not raw:
+        return []
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, Mapping):
+            severity = item.get("severity")
+            if severity is not None and severity != "error":
+                continue
+            data = str(item.get("data") or "").strip()
+            if not data:
+                continue
+            line = item.get("line")
+            col = item.get("column")
+            loc = ""
+            if line is not None:
+                loc = f" (line {line}:{col})" if col is not None else f" (line {line})"
+            msg_lines = data.splitlines()
+            out.append(f"  Lean error{loc}: {msg_lines[0]}")
+            for extra in msg_lines[1:]:
+                out.append(f"    {extra}")
+        else:
+            data = str(item).strip()
+            if not data:
+                continue
+            msg_lines = data.splitlines()
+            out.append(f"  Lean error: {msg_lines[0]}")
+            for extra in msg_lines[1:]:
+                out.append(f"    {extra}")
+    return out
+
+
 def _lean_lines(fact: Fact) -> list[str]:
     """What ``--show-lean`` prints under one row; empty for a row with no Lean form.
 
     See :meth:`CheckVerb._report_lean`. A claim with a written proof
     (:mod:`lanky.proofs`) shows that proof's command too, after what proved
-    the row, when it is not the same, with whether Lean accepted it.
+    the row, when it is not the same, with whether Lean accepted it and any
+    Lean error messages recorded when Lean rejected it.
     """
     lines = _row_lean_lines(fact)
     proof = fact.provenance.get("proof") if isinstance(fact.provenance, dict) else None
-    if not isinstance(proof, dict) or not _recorded(proof.get("lean_source")):
+    if not isinstance(proof, dict):
         return lines
-    if proof["lean_source"] == fact.provenance.get("lean_source") and lines:
+    has_source = _recorded(proof.get("lean_source"))
+    messages = [] if proof.get("closed") else _proof_lean_messages(proof)
+    if not has_source and not messages:
+        return lines
+    if has_source and proof["lean_source"] == fact.provenance.get("lean_source") and lines:
         return lines
     state = "accepted by Lean" if proof.get("closed") else "not accepted by Lean"
-    return [*lines, f"  its written proof, {proof.get('where')}, {state}",
-            *_indented(proof["lean_source"])]
+    out = [*lines, f"  its written proof, {proof.get('where')}, {state}", *messages]
+    if has_source:
+        out.extend(_indented(proof["lean_source"]))
+    return out
 
 
 def _cached_line(parts: Any) -> list[str]:

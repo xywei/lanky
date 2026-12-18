@@ -24,15 +24,15 @@ hypothesis rather than as a definition.
 
 from __future__ import annotations
 
-from lanky import claim
-from lanky.prelude import Fin, Fn, Nat
+# Symbolic sizes in annotations use postponed evaluation above (or Dim).
+from lanky import Fin, Fn, Nat, claim
 
 
 @claim
 def gauss(n: Nat) -> 2 * sum(i for i in Fin[n + 1]) == n * (n + 1):
     """Twice the sum of ``0 .. n`` is ``n * (n + 1)``.
 
-    The body is a proof script for an oracle and is never executed by lanky.
+    With no body, lanky searches for a proof; a written body is checked as a proof.
     """
 
 
