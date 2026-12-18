@@ -94,7 +94,7 @@ from lanky.theory import (  # noqa: F401 - axiom/theorem kept for RemovedForm er
     theorem,
 )
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 __all__ = [
     "Abs",
