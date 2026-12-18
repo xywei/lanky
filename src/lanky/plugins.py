@@ -28,14 +28,19 @@ from typing import Any, Protocol, runtime_checkable
 __all__ = [
     "ENTRY_POINT_GROUPS",
     "EXECUTOR_GROUP",
+    "LEMMA_LIBRARY_GROUP",
     "ORACLE_GROUP",
+    "TACTIC_STRATEGY_GROUP",
     "THEORY_GROUP",
     "TRUST_STRENGTH",
     "VERB_GROUP",
     "Executor",
+    "LemmaLibrary",
     "ModuleFactProvider",
     "Oracle",
+    "ProvenanceClassifier",
     "Registry",
+    "TacticStrategy",
     "Theory",
     "Verb",
     "oracle_availability",
@@ -54,7 +59,20 @@ EXECUTOR_GROUP = "lanky.executors"
 #: Entry-point group for CLI verbs: subcommands of the ``lanky`` command.
 VERB_GROUP = "lanky.verbs"
 
-ENTRY_POINT_GROUPS = (THEORY_GROUP, ORACLE_GROUP, EXECUTOR_GROUP, VERB_GROUP)
+#: Entry-point group for pre-proved Lean lemma libraries.
+LEMMA_LIBRARY_GROUP = "lanky.lemma_libraries"
+
+#: Entry-point group for Lean tactic strategies consulted by the tactic ladder.
+TACTIC_STRATEGY_GROUP = "lanky.tactic_strategies"
+
+ENTRY_POINT_GROUPS = (
+    THEORY_GROUP,
+    ORACLE_GROUP,
+    EXECUTOR_GROUP,
+    VERB_GROUP,
+    LEMMA_LIBRARY_GROUP,
+    TACTIC_STRATEGY_GROUP,
+)
 
 #: How much a trust class is worth. Oracles are tried strongest first.
 #:
@@ -133,11 +151,14 @@ class Oracle(Protocol):
 
     An oracle may also expose ``availability() -> (bool, str)`` to explain, in
     one line, why it is not going to do anything (no Lean on the PATH, for
-    instance). See :func:`oracle_availability`. And it may expose
+    instance). See :func:`oracle_availability`. It may expose
     ``not_taken(fact) -> dict``, the provenance entries that say why
     :meth:`can_establish` said no to one fact, which the check records on it
     (an empty mapping for nothing to say): Lean's names what its printer
-    could not state (see :func:`lanky.check.establish`).
+    could not state (see :func:`lanky.check.establish`). And an oracle that
+    accepts per-fact script overrides may expose ``refused_scripts() -> dict``
+    and ``forget_scripts(fact_ids) -> None`` so the checker can report and
+    clean up refused scripts without importing oracle implementations directly.
     """
 
     name: str
@@ -184,6 +205,61 @@ class Verb(Protocol):
 
     def run(self, args: Any, /) -> int:
         """Execute the verb and return a process exit code."""
+        ...
+
+
+@runtime_checkable
+class LemmaLibrary(Protocol):
+    """A pre-proved library of Lean tactic proofs for a module's claims.
+
+    Downstream packages can register their own pre-proved lemma libraries via
+    :meth:`Registry.register_lemma_library` or the ``lanky.lemma_libraries``
+    entry-point group without modifying core ``lanky``. Every script returned
+    by :meth:`proof_of` is screened by :func:`lanky.audit.screen` before Lean
+    sees it.
+    """
+
+    name: str
+    module: str
+
+    def proof_of(self, fact: Any, /) -> str | None:
+        """Return the Lean tactic script for ``fact``, or ``None`` if not covered."""
+        ...
+
+
+@runtime_checkable
+class TacticStrategy(Protocol):
+    """A plugin tactic generator consulted by the Lean oracle's tactic ladder.
+
+    Downstream packages can register domain-specific tactic strategies via
+    :meth:`Registry.register_tactic_strategy` or the ``lanky.tactic_strategies``
+    entry-point group. Every script yielded by :meth:`scripts` is screened by
+    :func:`lanky.audit.screen` before Lean sees it.
+    """
+
+    name: str
+
+    def scripts(self, statement: Any, /, *, refuting: bool = False) -> Iterable[str]:
+        """Yield candidate Lean tactic scripts for ``statement``."""
+        ...
+
+
+@runtime_checkable
+class ProvenanceClassifier(Protocol):
+    """A plugin hook that classifies dependency facts and provenance hypotheses for diagnostics.
+
+    :meth:`classify` returns a provenance label string (such as
+    ``"schedule assumption"``) for a dependency ``Fact`` in ``rests_on``, or
+    ``None`` to fall through to default classification. A classifier may also
+    implement ``extra_hypotheses(fact)`` returning an iterable of
+    ``(name, proposition, provenance, source)`` tuples extracted from
+    plugin-specific keys in ``fact.provenance``.
+    """
+
+    name: str
+
+    def classify(self, fact: Any, /) -> str | None:
+        """Classify a dependency ``fact``, or return ``None`` to defer."""
         ...
 
 
@@ -234,6 +310,9 @@ class Registry:
         self.oracles: list[Any] = []
         self.executors: list[Any] = []
         self.verbs: list[Any] = []
+        self.lemma_libraries: list[Any] = []
+        self.tactic_strategies: list[Any] = []
+        self.provenance_classifiers: list[Any] = []
         self.objects: list[Any] = []
         #: Term type to lowering callable; how loopty turns ``Sum`` into a reduction.
         self.term_lowerings: dict[type, Any] = {}
@@ -273,6 +352,18 @@ class Registry:
     def register_verb(self, verb: Any, replace: bool = False) -> Any:
         """Register a CLI verb; returns it, so this works as a decorator."""
         return self._install(self.verbs, verb, replace)
+
+    def register_lemma_library(self, library: Any, replace: bool = False) -> Any:
+        """Register a pre-proved Lean lemma library; returns it."""
+        return self._install(self.lemma_libraries, library, replace)
+
+    def register_tactic_strategy(self, strategy: Any, replace: bool = False) -> Any:
+        """Register a Lean tactic strategy; returns it."""
+        return self._install(self.tactic_strategies, strategy, replace)
+
+    def register_provenance_classifier(self, classifier: Any, replace: bool = False) -> Any:
+        """Register a diagnostic provenance classifier; returns it."""
+        return self._install(self.provenance_classifiers, classifier, replace)
 
     def register_object(self, obj: Any) -> Any:
         """Record a decorated object in import order; returns it.
@@ -332,6 +423,8 @@ class Registry:
             ORACLE_GROUP: self.register_oracle,
             EXECUTOR_GROUP: self.register_executor,
             VERB_GROUP: self.register_verb,
+            LEMMA_LIBRARY_GROUP: self.register_lemma_library,
+            TACTIC_STRATEGY_GROUP: self.register_tactic_strategy,
         }
         for group in ENTRY_POINT_GROUPS:
             if group in self._loaded_groups and not reload:

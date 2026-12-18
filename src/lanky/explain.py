@@ -13,8 +13,9 @@ This module builds a structured :class:`FactExplanation` for any :class:`~lanky.
   Python parameter names, declared sorts (``Int``, ``Nat``, ``Fin[n]``,
   ``Fn[Fin[n], Real]``, ...), and source ``file:line`` + snippet.
 - **Hypothesis provenance**: classifies each hypothesis in scope as one of
-  ``parameter type``, ``precondition / requires``, ``branch / if-guard``,
-  ``known lemma``, or ``schedule assumption``.
+  ``parameter type``, ``precondition``, ``branch / if-guard``,
+  ``known lemma``, or ``assumption`` (with plugin extensibility via
+  :meth:`lanky.plugins.Registry.register_provenance_classifier`).
 - **Counterexample localization**: when a counterexample or witness is recorded,
   evaluates sub-expressions of the goal to display the concrete assignment next
   to the violated sub-expression.
@@ -40,7 +41,9 @@ from typing import Any
 import pymbolic.primitives as prim
 
 from lanky.ledger import Fact, Ledger, Status
+from lanky.plugins import registry
 from lanky.prelude import FinType, FnType, Refined, Sort, SumType
+from lanky.suggest import suggestions as shape_suggestions
 from lanky.terms import (
     Elementary,
     Exists,
@@ -61,11 +64,11 @@ __all__ = [
     "HypothesisInfo",
     "HypothesisSuggestion",
     "LeanStopInfo",
+    "PROVENANCE_ASSUMPTION",
     "PROVENANCE_BRANCH",
     "PROVENANCE_KNOWN_LEMMA",
     "PROVENANCE_PARAMETER_TYPE",
     "PROVENANCE_PRECONDITION",
-    "PROVENANCE_SCHEDULE_ASSUMPTION",
     "ParameterInfo",
     "explain_fact",
     "explain_file",
@@ -75,10 +78,10 @@ __all__ = [
 
 #: Canonical hypothesis provenance labels.
 PROVENANCE_PARAMETER_TYPE = "parameter type"
-PROVENANCE_PRECONDITION = "precondition / requires"
+PROVENANCE_PRECONDITION = "precondition"
 PROVENANCE_BRANCH = "branch / if-guard"
 PROVENANCE_KNOWN_LEMMA = "known lemma"
-PROVENANCE_SCHEDULE_ASSUMPTION = "schedule assumption"
+PROVENANCE_ASSUMPTION = "assumption"
 
 #: Maximum number of finite quantifier points scanned when localizing a counterexample.
 _MAX_COUNTEREXAMPLE_POINTS = 1024
@@ -490,7 +493,7 @@ def _try_lean_statement(fact: Fact) -> Any | None:
     term = fact.term
     if term is None or isinstance(term, bool) or callable(getattr(term, "lean_obligation", None)):
         return None
-    from lanky.oracles.lean import claim_statement
+    from lanky.lean import claim_statement
 
     for mathlib in (False, True):
         try:
@@ -718,21 +721,19 @@ def _extract_parameters_and_hypotheses(
         for failure in proof_info.get("failures") or ():
             if not isinstance(failure, dict):
                 continue
-            for fline in failure.get("lines") or ():
-                match = re.match(r"^When\s+(.+?)(?:\s+\(([^)]+)\))?,\s+the\b", str(fline))
-                if match:
-                    cond_text = match.group(1).strip()
-                    loc = match.group(2)
-                    hypotheses.append(
-                        HypothesisInfo(
-                            name="branch",
-                            proposition=cond_text,
-                            provenance=PROVENANCE_BRANCH,
-                            source=f"proof branch at {loc}" if loc else "proof branch",
-                        )
+            branch = failure.get("branch")
+            if branch:
+                loc = failure.get("branch_location")
+                hypotheses.append(
+                    HypothesisInfo(
+                        name="branch",
+                        proposition=str(branch),
+                        provenance=PROVENANCE_BRANCH,
+                        source=f"proof branch at {loc}" if loc else "proof branch",
                     )
+                )
 
-    # 5. Known lemmas and schedule assumptions from rests_on / provenance.
+    # 5. Known lemmas and external/plugin assumptions from rests_on / provenance.
     seen_rests: set[str] = set()
     for dep_id in fact.rests_on:
         if dep_id in seen_rests:
@@ -744,25 +745,18 @@ def _extract_parameters_and_hypotheses(
         if dep_fact is not None:
             dep_prov = dep_fact.provenance if isinstance(dep_fact.provenance, dict) else {}
             dep_label = dep_prov.get("label")
-            if _is_schedule_assumption(dep_fact):
-                hypotheses.append(
-                    HypothesisInfo(
-                        name=str(dep_label or dep_fact.owner or dep_fact.id),
-                        proposition=dep_fact.statement,
-                        provenance=PROVENANCE_SCHEDULE_ASSUMPTION,
-                        source=f"from {dep_fact.id} ({dep_fact.status.value})",
-                    )
+            classified = _classify_dependency_provenance(dep_fact)
+            hypotheses.append(
+                HypothesisInfo(
+                    name=str(dep_label or dep_fact.owner or dep_fact.id)
+                    if classified != PROVENANCE_KNOWN_LEMMA
+                    else (dep_fact.owner or dep_fact.id),
+                    proposition=dep_fact.statement,
+                    provenance=classified,
+                    source=f"from {dep_fact.id} ({dep_fact.status.value})",
                 )
-            else:
-                hypotheses.append(
-                    HypothesisInfo(
-                        name=dep_fact.owner or dep_fact.id,
-                        proposition=dep_fact.statement,
-                        provenance=PROVENANCE_KNOWN_LEMMA,
-                        source=f"from {dep_fact.id} ({dep_fact.status.value})",
-                    )
-                )
-        elif dep_id.startswith("claim:lanky.known.") or dep_id.startswith("claim:"):
+            )
+        elif dep_id.startswith("claim:"):
             short = dep_id.split(":", 1)[1].split("@", 1)[0]
             hypotheses.append(
                 HypothesisInfo(
@@ -777,40 +771,55 @@ def _extract_parameters_and_hypotheses(
                 HypothesisInfo(
                     name=dep_id,
                     proposition=dep_id,
-                    provenance=PROVENANCE_SCHEDULE_ASSUMPTION,
+                    provenance=PROVENANCE_ASSUMPTION,
                     source="external assumption",
                 )
             )
 
-    for key in ("schedule_assumptions", "assumptions"):
-        extra_assumptions = provenance.get(key)
-        if isinstance(extra_assumptions, str):
-            extra_assumptions = [extra_assumptions]
-        if isinstance(extra_assumptions, list | tuple):
-            for idx, item in enumerate(extra_assumptions):
-                text = render(item) if isinstance(item, prim.ExpressionNode) else str(item)
-                hypotheses.append(
-                    HypothesisInfo(
-                        name=f"assume_{idx}",
-                        proposition=text,
-                        provenance=PROVENANCE_SCHEDULE_ASSUMPTION,
-                        source=f"from provenance[{key!r}]",
-                    )
+    extra_assumptions = provenance.get("assumptions")
+    if isinstance(extra_assumptions, str):
+        extra_assumptions = [extra_assumptions]
+    if isinstance(extra_assumptions, list | tuple):
+        for idx, item in enumerate(extra_assumptions):
+            text = render(item) if isinstance(item, prim.ExpressionNode) else str(item)
+            hypotheses.append(
+                HypothesisInfo(
+                    name=f"assume_{idx}",
+                    proposition=text,
+                    provenance=PROVENANCE_ASSUMPTION,
+                    source="from provenance['assumptions']",
                 )
+            )
+
+    for classifier in registry.provenance_classifiers:
+        extractor = getattr(classifier, "extra_hypotheses", None)
+        if not callable(extractor):
+            continue
+        for hname, prop_item, prov_label, hsource in extractor(fact):
+            text = (
+                render(prop_item) if isinstance(prop_item, prim.ExpressionNode) else str(prop_item)
+            )
+            hypotheses.append(
+                HypothesisInfo(
+                    name=str(hname),
+                    proposition=text,
+                    provenance=str(prov_label),
+                    source=str(hsource) if hsource is not None else None,
+                )
+            )
 
     return tuple(params), tuple(hypotheses), binder_map
 
 
-def _is_schedule_assumption(fact: Fact) -> bool:
-    """Whether ``fact`` represents a schedule or runtime assumption rather than a lemma."""
-    kind = (fact.kind or "").lower()
-    if kind in ("assumption", "schedule", "schedule-assumption", "runtime-check", "assume"):
-        return True
-    prov = fact.provenance if isinstance(fact.provenance, dict) else {}
-    label = prov.get("label")
-    if isinstance(label, str) and label.startswith("assume("):
-        return True
-    return bool(prov.get("runtime_check"))
+def _classify_dependency_provenance(fact: Fact) -> str:
+    """Classify a dependency ``fact`` via registered classifiers or its generic kind."""
+    for classifier in registry.provenance_classifiers:
+        label = classifier.classify(fact)
+        if label is not None:
+            return str(label)
+    if (fact.kind or "").lower() == "assumption":
+        return PROVENANCE_ASSUMPTION
+    return PROVENANCE_KNOWN_LEMMA
 
 
 def _collect_goal_if_guards(expr: Any, out: list[HypothesisInfo], depth: int = 0) -> None:
@@ -1202,12 +1211,11 @@ def _extract_lean_stop(
 
 
 def _residual_from_proof_failures(failures: Sequence[Mapping[str, Any]]) -> str | None:
-    """Extract a ``Left over:`` residual equation from written-proof failure lines."""
+    """Read the structured ``residual`` equation from written-proof failure records."""
     for failure in failures:
-        flines = list(failure.get("lines") or ())
-        for idx, line in enumerate(flines):
-            if str(line).strip() == "Left over:" and idx + 1 < len(flines):
-                return str(flines[idx + 1]).strip()
+        residual = failure.get("residual")
+        if residual:
+            return str(residual)
     return None
 
 
@@ -1243,7 +1251,8 @@ def suggest_missing_hypotheses(
     - **Missing positivity**: ``n - 1 >= 0``, ``n > 0``, ``m >= 1``, ``arr[0]``
       on ``Fn[Fin[n], ...]`` -> add ``n > 0`` / ``n >= 1``.
     - **Missing nonzero divisor**: ``x // d``, ``x % d``, ``x / d`` without
-      ``d != 0`` -> add ``if d != 0:`` / ``@requires(d != 0)`` / ``d != 0``.
+      ``d != 0`` -> add a hypothesis parameter ``h_d_nonzero: d != 0`` to
+      ``@claim`` (or a ``@condition`` block, or refine ``d: Int & (d != 0)``).
     - **Missing upper bound**: ``i < n``, ``i + k < n``, or ``arr[i]`` on
       ``Fn[Fin[n], ...]`` where ``i: Nat`` is not bounded by ``n``.
     - **Range ordering**: ``a <= b`` / ``b - a >= 0`` / ``Fin[b - a]`` without
@@ -1607,8 +1616,8 @@ def _suggest_nonzero_divisors(
                 expression=f"{d_str} != 0",
                 message=f"Divisor `{d_str}` may be zero in `{render(node)}`",
                 fix=(
-                    f"Add guard `if {d_str} != 0:` / `@requires({d_str} != 0)` "
-                    f"or precondition `{h_name}: {d_str} != 0`{refine_hint}"
+                    f"Add hypothesis `{h_name}: {d_str} != 0` to `@claim` "
+                    f"(or a `@condition` block){refine_hint}"
                 ),
                 variables=expr_vars,
             )
@@ -1776,8 +1785,8 @@ def _suggest_from_comparisons(
                         expression=f"{t_str} != 0",
                         message=f"Expression `{t_str}` is not guaranteed nonzero",
                         fix=(
-                            f"Add guard `if {t_str} != 0:` / `@requires({t_str} != 0)` "
-                            f"or precondition `h_nonzero: {t_str} != 0`"
+                            f"Add hypothesis `h_nonzero: {t_str} != 0` to `@claim` "
+                            f"(or a `@condition` block)"
                         ),
                         variables=tuple(sorted(free_variables(target))),
                     )
@@ -1902,8 +1911,8 @@ def _suggest_domain_guards(
                     expression=f"{arg_str} > 0",
                     message=f"`log({arg_str})` requires a positive argument",
                     fix=(
-                        f"Add domain precondition `h_log: {arg_str} > 0` "
-                        f"(or guard `if {arg_str} > 0:`)"
+                        f"Add domain hypothesis `h_log: {arg_str} > 0` to `@claim` "
+                        f"(or a `@condition` block)"
                     ),
                     variables=tuple(sorted(free_variables(arg))),
                 )
@@ -1915,8 +1924,8 @@ def _suggest_domain_guards(
                     expression=f"{arg_str} >= 0",
                     message=f"`sqrt({arg_str})` requires a non-negative argument",
                     fix=(
-                        f"Add domain precondition `h_sqrt: {arg_str} >= 0` "
-                        f"(or guard `if {arg_str} >= 0:`)"
+                        f"Add domain hypothesis `h_sqrt: {arg_str} >= 0` to `@claim` "
+                        f"(or a `@condition` block)"
                     ),
                     variables=tuple(sorted(free_variables(arg))),
                 )
@@ -2009,8 +2018,7 @@ def _emit_upper_bound(
                     ),
                     fix=(
                         f"Narrow `{expr_str}` from `Nat` to `Fin[{bound_str}]`, "
-                        f"or add precondition `h_{expr.name}: {expr_str} < {bound_str}` "
-                        f"(or guard `if {expr_str} < {bound_str}:`)"
+                        f"or add hypothesis `h_{expr.name}: {expr_str} < {bound_str}` to `@claim`"
                     ),
                     variables=vars_involved,
                 )
@@ -2022,10 +2030,7 @@ def _emit_upper_bound(
             kind="upper_bound",
             expression=f"{expr_str} < {bound_str}",
             message=f"Missing upper bound `{expr_str} < {bound_str}`{context}",
-            fix=(
-                f"Add upper-bound precondition `h_bound: {expr_str} < {bound_str}` "
-                f"(or guard `if {expr_str} < {bound_str}:`)"
-            ),
+            fix=f"Add upper-bound hypothesis `h_bound: {expr_str} < {bound_str}` to `@claim`",
             variables=vars_involved,
         )
     )
@@ -2056,8 +2061,8 @@ def _emit_positivity(
                 expression=expr_str,
                 message=f"`{t_str}` is not guaranteed positive{ctx_suffix}",
                 fix=(
-                    f"Add positivity precondition `{h_name}: {t_str} > 0` (or `{t_str} >= 1`), "
-                    f"or guard `if {t_str} > 0:`{refine}"
+                    f"Add positivity hypothesis `{h_name}: {t_str} > 0` (or `{t_str} >= 1`) "
+                    f"to `@claim`{refine}"
                 ),
                 variables=vars_involved,
             )
@@ -2070,10 +2075,7 @@ def _emit_positivity(
                 kind="positivity",
                 expression=expr_str,
                 message=f"`{t_str}` is not guaranteed >= {min_value}{ctx_suffix}",
-                fix=(
-                    f"Add precondition `{h_name}: {t_str} >= {min_value}` "
-                    f"(or guard `if {t_str} >= {min_value}:`)"
-                ),
+                fix=f"Add hypothesis `{h_name}: {t_str} >= {min_value}` to `@claim`",
                 variables=vars_involved,
             )
         )
@@ -2089,10 +2091,7 @@ def _emit_range_ordering(lo: Any, hi: Any, *, strict: bool, add: Any) -> None:
             kind="range_ordering",
             expression=f"{lo_str} {op} {hi_str}",
             message=f"Ordering `{lo_str} {op} {hi_str}` is not guaranteed by the hypotheses",
-            fix=(
-                f"Add ordering precondition `h_order: {lo_str} {op} {hi_str}` "
-                f"(or guard `if {lo_str} {op} {hi_str}:`)"
-            ),
+            fix=f"Add ordering hypothesis `h_order: {lo_str} {op} {hi_str}` to `@claim`",
             variables=vars_involved,
         )
     )
@@ -2328,8 +2327,6 @@ def explain_fact(fact: Fact | Any, ledger: Ledger | None = None) -> FactExplanat
     known_suggestions: tuple[str, ...] = ()
     if state == "OPEN" and fact.kind == "claim" and fact.term is not None:
         try:
-            from lanky.suggest import suggestions as shape_suggestions
-
             own = fact.owner if fact.id.startswith("claim:lanky.known.") else None
             fitting = shape_suggestions(fact.term, exclude=(own,) if own else ())
             known_suggestions = tuple(item.text for item in fitting)

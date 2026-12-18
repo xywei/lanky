@@ -8,7 +8,17 @@ import pytest
 
 from lanky import plugins
 from lanky.oracles.test import TestOracle
-from lanky.plugins import ENTRY_POINT_GROUPS, Executor, Oracle, Registry, Theory, Verb
+from lanky.plugins import (
+    ENTRY_POINT_GROUPS,
+    Executor,
+    LemmaLibrary,
+    Oracle,
+    ProvenanceClassifier,
+    Registry,
+    TacticStrategy,
+    Theory,
+    Verb,
+)
 from lanky.terms import Sum
 
 
@@ -42,8 +52,21 @@ def test_the_entry_point_groups_are_part_of_the_contract() -> None:
         "lanky.oracles",
         "lanky.executors",
         "lanky.verbs",
+        "lanky.lemma_libraries",
+        "lanky.tactic_strategies",
     )
-    assert all(protocol is not None for protocol in (Theory, Oracle, Executor, Verb))
+    assert all(
+        protocol is not None
+        for protocol in (
+            Theory,
+            Oracle,
+            Executor,
+            Verb,
+            LemmaLibrary,
+            TacticStrategy,
+            ProvenanceClassifier,
+        )
+    )
 
 
 def test_in_process_registration() -> None:
@@ -213,3 +236,100 @@ def test_an_availability_probe_that_raises_is_an_unavailable_oracle() -> None:
     assert "ImportError" in reason
     assert "libdemo.so" in reason
     assert plugins.oracle_availability(DemoOracle()) == (True, "")
+
+
+def test_lemma_library_tactic_strategy_and_provenance_classifier_registration() -> None:
+    class DemoLibrary:
+        name = "demo-lemmas"
+        module = "demo.lemmas"
+
+        def proof_of(self, fact, /) -> str | None:
+            return "rfl" if getattr(fact, "owner", None) == "trivial" else None
+
+    class DemoStrategy:
+        name = "demo-strategy"
+
+        def scripts(self, statement, /, *, refuting: bool = False):
+            return () if refuting else ("simp",)
+
+    class DemoClassifier:
+        name = "demo-classifier"
+
+        def classify(self, fact, /) -> str | None:
+            return "custom assumption" if getattr(fact, "kind", None) == "custom" else None
+
+    reg = Registry()
+    lib = DemoLibrary()
+    strat = DemoStrategy()
+    clf = DemoClassifier()
+    assert isinstance(lib, LemmaLibrary)
+    assert isinstance(strat, TacticStrategy)
+    assert isinstance(clf, ProvenanceClassifier)
+    assert reg.register_lemma_library(lib) is lib
+    assert reg.register_lemma_library(DemoLibrary()) is not lib
+    assert reg.lemma_libraries == [lib]
+    assert reg.register_tactic_strategy(strat) is strat
+    assert reg.tactic_strategies == [strat]
+    assert reg.register_provenance_classifier(clf) is clf
+    assert reg.provenance_classifiers == [clf]
+
+
+def test_core_modules_do_not_invert_layering_into_lean_oracle() -> None:
+    """Core modules read Lean statement/norm helpers from lanky.lean, not lanky.oracles.lean."""
+    from pathlib import Path
+
+    from lanky.lean import claim_statement, combination_norm, hypothesis_names, is_plain_number
+
+    assert all(
+        callable(fn)
+        for fn in (claim_statement, combination_norm, hypothesis_names, is_plain_number)
+    )
+    src = Path(__file__).resolve().parents[1] / "src" / "lanky"
+    for rel in ("check.py", "cli.py", "explain.py"):
+        text = (src / rel).read_text(encoding="utf-8")
+        assert "from lanky.oracles.lean import" not in text, rel
+    compile_text = (src / "proofs" / "compile.py").read_text(encoding="utf-8")
+    assert "from lanky.oracles.lean import combination_norm" not in compile_text
+    assert "from lanky.oracles.lean import _is_number" not in compile_text
+
+
+def test_check_path_invokes_generic_oracle_refused_and_forget_hooks(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """check_path reports and clears refused scripts via Oracle lifecycle hooks."""
+    from lanky.check import check_path
+    from lanky.plugins import registry
+
+    target = tmp_path / "hook_demo.py"
+    target.write_text(
+        "from __future__ import annotations\n"
+        "from lanky import claim\n"
+        "from lanky.prelude import Nat\n\n"
+        "@claim\n"
+        "def trivial(n: Nat) -> n + 0 == n:\n"
+        '    """Trivial."""\n',
+        encoding="utf-8",
+    )
+
+    forgotten: list[tuple[str, ...]] = []
+
+    class HookOracle(DemoOracle):
+        name = "hook-oracle"
+
+        def refused_scripts(self) -> dict[str, dict[str, str]]:
+            return {
+                "claim:hook_demo.trivial@5": {
+                    "reason": "custom oracle refused script",
+                    "fix": "remove the forbidden token",
+                }
+            }
+
+        def forget_scripts(self, fact_ids) -> None:
+            forgotten.append(tuple(fact_ids))
+
+    monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
+    monkeypatch.setattr(registry, "oracles", [*registry.oracles, HookOracle()])
+    ledger = check_path(target)
+    fact = next(f for f in ledger if f.owner == "trivial" and not f.is_reading)
+    assert fact.provenance["tactic_refused"]["reason"] == "custom oracle refused script"
+    assert forgotten == [("claim:hook_demo.trivial@5",)]

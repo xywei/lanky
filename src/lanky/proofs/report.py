@@ -80,6 +80,9 @@ class Failure:
     lines: tuple[str, ...] = ()
     fix: str | None = None
     repair: Any = field(default=None, compare=False, repr=False)
+    branch: str | None = None
+    branch_location: str | None = None
+    residual: str | None = None
 
     def to_dict(self, path: str | None = None) -> dict[str, Any]:
         """The failure as the ledger keeps it, with the line's source when ``path`` is given."""
@@ -89,7 +92,11 @@ class Failure:
             "headline": self.headline,
             "lines": list(self.lines),
             "fix": self.fix,
+            "branch": self.branch,
+            "residual": self.residual,
         }
+        if self.branch_location is not None:
+            out["branch_location"] = self.branch_location
         if path and self.line:
             import linecache
 
@@ -339,13 +346,22 @@ def _tidy_argument(argument: Any) -> Any:
 # {{{ the cases and what the facts say
 
 
-def case_text(conditions: Sequence[tuple[Any, int]], path: str) -> str:
-    """``When a + b != 0 and a >= 2 (every_box.py:48, 50)``; empty for no condition."""
+def _branch_info(conditions: Sequence[tuple[Any, int]], path: str) -> tuple[str | None, str | None]:
+    """Structured ``(condition_text, location)`` for ``conditions``; ``(None, None)`` if empty."""
     if not conditions:
-        return ""
+        return None, None
     said = " and ".join(render(condition) for condition, _ in conditions)
     lines = ", ".join(dict.fromkeys(str(line) for _, line in conditions if line))
-    where = f" ({os.path.basename(path)}:{lines})" if lines else ""
+    loc = f"{os.path.basename(path)}:{lines}" if lines else None
+    return said, loc
+
+
+def case_text(conditions: Sequence[tuple[Any, int]], path: str) -> str:
+    """``When a + b != 0 and a >= 2 (every_box.py:48, 50)``; empty for no condition."""
+    said, loc = _branch_info(conditions, path)
+    if said is None:
+        return ""
+    where = f" ({loc})" if loc else ""
     return f"When {said}{where}"
 
 
@@ -690,7 +706,9 @@ def _failure(proof: Proof, command: Any, origin: Any) -> Failure:
         return _step(proof, command, detail["step"])
     if origin.kind == "routine":
         claim = detail.get("claim")
-        case = case_text(detail.get("conditions") or (), proof.path)
+        conditions = detail.get("conditions") or ()
+        branch, branch_loc = _branch_info(conditions, proof.path)
+        case = case_text(conditions, proof.path)
         lead = f"{case}, the" if case else "The"
         lines = [f"{lead} case's claim is {render(claim)}, and lanky could not show it alone."]
         word = "yield" if detail.get("point") else "return"
@@ -706,6 +724,8 @@ def _failure(proof: Proof, command: Any, origin: Any) -> Failure:
             "a case lanky was left to close does not follow",
             tuple(lines),
             fix,
+            branch=branch,
+            branch_location=branch_loc,
         )
     if origin.kind == "measure":
         claim = proof.claim
@@ -814,6 +834,7 @@ def _condition(proof: Proof, origin: Any) -> Failure:
 def _step(proof: Proof, command: Any, step: Any) -> Failure:
     """A step whose facts do not give the case's claim: what each says, and what is left over."""
     leaf: Leaf = step.leaf
+    branch, branch_loc = _branch_info(step.conditions, proof.path)
     case = case_text(step.conditions, proof.path)
     lines = []
     lead = f"{case}, the step needs" if case else "The step needs"
@@ -823,9 +844,11 @@ def _step(proof: Proof, command: Any, step: Any) -> Failure:
     for label, instance in zip(labels, step.instances, strict=True):
         lines.append(f"  {label.ljust(width)} says   {render(tidy(instance.body))}")
     remainder = left_over(step.claim, [instance.body for instance in step.instances], step.types)
+    residual: str | None = None
     if remainder is not None and not _is_zero(remainder):
+        residual = f"{render(tidy(remainder))} == 0"
         lines.append("Left over:")
-        lines.append(f"    {render(tidy(remainder))} == 0")
+        lines.append(f"    {residual}")
     fix = None
     repair: Any = None
     found = fix_for(step, proof, command.measure)
@@ -856,7 +879,15 @@ def _step(proof: Proof, command: Any, step: Any) -> Failure:
             fix = "cite the fact that gives what is left over, or split the step in two"
     del leaf
     return Failure(
-        "step", step.where, "a step of its proof does not follow", tuple(lines), fix, repair
+        "step",
+        step.where,
+        "a step of its proof does not follow",
+        tuple(lines),
+        fix,
+        repair,
+        branch=branch,
+        branch_location=branch_loc,
+        residual=residual,
     )
 
 
@@ -880,24 +911,13 @@ def _instance_bodies(citation: Citation, proof: Proof) -> list[Any]:
 def explain_failure(failure: Failure, *, path: str | None = None) -> dict[str, Any]:
     """Return a reverse-mapped diagnostic summary of a written-proof :class:`Failure`.
 
-    Extracts the source location/snippet (when ``path`` is provided), any branch
-    condition mentioned in the report lines, any ``Left over:`` residual equation,
-    and the concrete fix suggestion, ready for :mod:`lanky.explain` or JSON export.
+    Uses the structured :attr:`Failure.branch` and :attr:`Failure.residual` fields
+    together with the source location/snippet (when ``path`` is provided) and the
+    concrete fix suggestion, ready for :mod:`lanky.explain` or JSON export.
     """
-    import re
-
     record = failure.to_dict(path=path)
-    branches: list[str] = []
-    residual: str | None = None
-    flines = list(failure.lines)
-    for idx, line in enumerate(flines):
-        match = re.match(r"^When\s+(.+?)(?:\s+\([^)]+\))?,\s+the\b", line)
-        if match:
-            branches.append(match.group(1).strip())
-        if line.strip() == "Left over:" and idx + 1 < len(flines):
-            residual = flines[idx + 1].strip()
-    record["branches"] = branches
-    record["residual_goal"] = residual
+    record["branches"] = [failure.branch] if failure.branch else []
+    record["residual_goal"] = failure.residual
     return record
 
 

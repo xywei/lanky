@@ -273,22 +273,27 @@ from lanky.terms import (
 )
 
 __all__ = [
+    "COMBINATION_NORM",
     "ELABORATION_OPTIONS",
     "ROOT_NAMES",
     "LeanStatement",
     "UnsupportedTerm",
     "check_applications",
+    "claim_statement",
+    "combination_norm",
     "dialect",
     "domain_guards",
     "elementary_arguments",
     "global_name",
+    "hypothesis_names",
     "is_natural",
+    "is_plain_number",
     "lean_identifier",
     "lean_type",
     "number_type",
     "print_lean",
-    "render_prop",
     "proof_exponents",
+    "render_prop",
     "render_term",
     "statement_of",
 ]
@@ -3071,6 +3076,71 @@ def _names_of(expr: Any) -> set[str]:
     if isinstance(expr, prim.ExpressionNode):
         return free_names(expr)
     return set()
+
+
+# }}}
+
+
+# {{{ statement helpers shared by core and oracles
+
+
+#: Normalization tactic for ``linear_combination`` over Lean statements (see
+#: :func:`combination_norm`).
+COMBINATION_NORM = (
+    "(first | ((try push_cast) <;> ring1) | ((try push_cast) <;> ring_nf <;> done) "
+    "| ((try push_cast) <;> ring_nf <;> ring_nf <;> done) "
+    "| ((try push_cast) <;> field_simp <;> ring1) "
+    "| ((try push_cast) <;> ring_nf <;> field_simp <;> ring1) "
+    "| ((try simp only [Int.toNat_natCast, div_pow, mul_pow]) <;> (try push_cast) "
+    "<;> field_simp <;> ring_nf <;> ring1))"
+)
+
+
+def combination_norm(statement: LeanStatement) -> str:
+    """:data:`COMBINATION_NORM`, with its root names as ``statement`` names them."""
+    return COMBINATION_NORM.replace(
+        "Int.toNat_natCast", statement.qualified("Int.toNat_natCast")
+    )
+
+
+def is_plain_number(value: Any, number: int) -> bool:
+    """Whether a multiplier is the plain number ``number``, and not a term that equals it."""
+    return not isinstance(value, bool | prim.ExpressionNode) and value == number
+
+
+def hypothesis_names(fact: Any) -> tuple[str, ...] | None:
+    """The Python names of a claim's hypotheses, one per conjunct of its guard, if it has them.
+
+    A theorem records them as ``hypothesis_names`` in its fact's provenance
+    (:attr:`lanky.theory.Theorem.hypothesis_names`), and so may a plugin's
+    claim. ``None`` for a claim that records none, whose hypotheses Lean
+    calls ``h0``, ``h1``, ...
+    """
+    names = fact.provenance.get("hypothesis_names")
+    if not isinstance(names, list | tuple) or not all(isinstance(n, str) for n in names):
+        return None
+    return tuple(names)
+
+
+def claim_statement(fact: Any, mathlib: bool | None) -> LeanStatement:
+    """The statement a claim's command proves: its term, as Lean, in ``mathlib``'s dialect.
+
+    Its hypotheses are named as the file names them (:func:`hypothesis_names`),
+    and the command proves the claim's ``as_cited`` text after it, which a
+    proof or a plugin's part that cites the claim restates
+    (:mod:`lanky.citations`).
+
+    Raises:
+        UnsupportedTerm: If the printer declines the claim's term.
+    """
+    return statement_of(
+        fact.term,
+        fact.owner or fact.id,
+        mathlib=mathlib,
+        hypotheses=hypothesis_names(fact),
+        opaque_premises=tuple(p for p in fact.opaque_premises if p[0] in fact.rests_on),
+        citable=True,
+    )
 
 
 # }}}

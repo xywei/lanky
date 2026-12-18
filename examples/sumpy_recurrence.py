@@ -601,7 +601,10 @@ class Reconstruction:
 
         stored = [self.derivatives[self.identifiers.index(mi)] for mi in self.stored]
         return [
-            simplify_difference(self.combination(index, stored) - self.derivatives[index])
+            simplify_difference(
+                self.combination(index, stored) - self.derivatives[index],
+                expand_func=True,
+            )
             for index in range(len(self.identifiers))
         ]
 

@@ -8,8 +8,8 @@ from fractions import Fraction
 import pytest
 
 from lanky import Fn, Int, Real, Undecided, Var, claim, evaluate, opaque, render
-from lanky.cas import Untranslatable, to_sympy
-from lanky.oracles.lean import claim_statement
+from lanky.cas import Untranslatable, simplify_difference, to_sympy
+from lanky.lean import claim_statement
 from lanky.terms import exact_reading
 
 
@@ -28,18 +28,35 @@ def test_numerical_and_exact_readers():
         opaque("f", 2, signature=Fn[Real, Real])
 
 
-def test_known_hankel_and_unknown_sympy_meanings():
+def test_explicit_sympy_metadata_and_unknown_sympy_meanings():
     mp = pytest.importorskip("mpmath")
     sympy = pytest.importorskip("sympy")
-    h = opaque("H", 2, evaluate=mp.hankel1)
+    h = opaque("H", 2, evaluate=mp.hankel1, sympy_name="hankel1", expand_func=True)
     x, sx = Var("x"), sympy.Symbol("x")
     assert h(0, 1) == mp.hankel1(0, 1)
     assert to_sympy(h(0, x), {"x": sx}) == sympy.hankel1(0, sx)
+    assert h.expand_func is True
+    # General metadata works for any SymPy special function, not just hankel1
+    j = opaque(
+        "J", 2, evaluate=mp.besselj, signature=Fn[Int, Real, Real], sympy_name="besselj"
+    )
+    assert to_sympy(j(0, x), {"x": sx}) == sympy.besselj(0, sx)
     impostor = opaque("hankel1", 2, evaluate=lambda n, z: 0)
     with pytest.raises(Untranslatable, match="no declared SymPy"):
         to_sympy(impostor(0, x), {"x": sx})
     with exact_reading(), pytest.raises(Undecided, match="enclosure"):
         evaluate(h(0, x), {"x": 1})
+    with pytest.raises(ValueError, match="Python identifier"):
+        opaque("bad", 1, sympy_name="not valid")
+    with pytest.raises(TypeError, match="bool"):
+        opaque("bad", 1, expand_func="yes")  # type: ignore[arg-type]
+
+
+def test_simplify_difference_expands_only_when_requested():
+    sympy = pytest.importorskip("sympy")
+    z = sympy.Symbol("z", positive=True)
+    diff = sympy.hankel1(0, z) + sympy.hankel1(2, z) - (2 / z) * sympy.hankel1(1, z)
+    assert simplify_difference(diff, expand_func=True) == 0
 
 
 def test_lean_binds_symbols_hygienically_even_under_shadowing(monkeypatch):
@@ -159,8 +176,12 @@ def test_sympy_reads_back_only_an_unambiguous_recognized_declaration():
     from lanky.cas import Untranslatable, from_sympy
     from lanky.terms import OpaqueCall, Var
 
-    first = opaque("H", 2, evaluate=mpmath.hankel1, signature=Fn[Int, Real, Complex])
-    other = opaque("G", 2, evaluate=mpmath.hankel1, signature=Fn[Int, Real, Complex])
+    first = opaque(
+        "H", 2, evaluate=mpmath.hankel1, signature=Fn[Int, Real, Complex], sympy_name="hankel1"
+    )
+    other = opaque(
+        "G", 2, evaluate=mpmath.hankel1, signature=Fn[Int, Real, Complex], sympy_name="hankel1"
+    )
     fake = opaque("hankel1", 2, evaluate=lambda n, z: z, signature=Fn[Int, Real, Complex])
     n, z = sympy.symbols("n z")
     value = sympy.hankel1(n, z)
@@ -177,12 +198,17 @@ def test_sympy_reads_back_only_an_unambiguous_recognized_declaration():
 
 
 def test_copied_evaluator_preserves_its_declared_special_function():
-    from dataclasses import replace
-
     from lanky import Complex
 
     mp = pytest.importorskip("mpmath")
-    symbol = opaque("H", 2, evaluate=mp.hankel1, signature=Fn[Int, Real, Complex])
+    symbol = opaque(
+        "H",
+        2,
+        evaluate=mp.hankel1,
+        signature=Fn[Int, Real, Complex],
+        sympy_name="hankel1",
+        expand_func=True,
+    )
     frozen = symbol._with_frozen_evaluator(lambda n, z: mp.hankel1(n, z))
     assert frozen.sympy_name == "hankel1"
-    assert replace(frozen, evaluator=lambda n, z: 0).sympy_name is None
+    assert frozen.expand_func is True

@@ -12,7 +12,14 @@ import mpmath
 from lanky import Complex, Fn, Int, Real, claim, opaque
 from lanky.oracles.lean import use_tactic
 
-H = opaque("H", 2, evaluate=mpmath.hankel1, signature=Fn[Int, Real, Complex])
+H = opaque(
+    "H",
+    2,
+    evaluate=mpmath.hankel1,
+    signature=Fn[Int, Real, Complex],
+    sympy_name="hankel1",
+    expand_func=True,
+)
 dH0 = opaque(
     "dH0", 1, evaluate=lambda z: mpmath.diff(lambda t: mpmath.hankel1(0, t), z),
     signature=Fn[Real, Complex],

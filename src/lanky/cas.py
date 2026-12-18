@@ -420,14 +420,13 @@ def _comparisons(term: Any, binders: tuple) -> Iterator[tuple[Any, tuple]]:
 # {{{ sympy to lanky
 
 
-def simplify_difference(difference: Any) -> Any:
-    """Simplify an exact difference, expanding cylindrical functions by their order recurrences."""
+def simplify_difference(difference: Any, *, expand_func: bool = False) -> Any:
+    """Simplify an exact difference, optionally expanding special functions."""
     sympy = sympy_module()
     difference = sympy.simplify(difference)
-    return (
-        sympy.simplify(sympy.expand_func(difference))
-        if difference != 0 and difference.has(sympy.hankel1) else difference
-    )
+    if difference != 0 and expand_func:
+        return sympy.simplify(sympy.expand_func(difference))
+    return difference
 
 
 def from_sympy(
