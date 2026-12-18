@@ -443,7 +443,7 @@ def _format_sort(sort: Any) -> str:
         return " + ".join(_format_sort(piece) for piece in sort.pieces)
     if isinstance(sort, Sort):
         return str(sort)
-    return str(sort)
+    return _normalize_python_sort(str(sort))
 
 
 def _unrefined(sort: Any) -> Any:

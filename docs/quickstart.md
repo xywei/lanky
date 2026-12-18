@@ -636,6 +636,13 @@ or one lanky's strategies find, makes it proved.
   mesh as (...):`, or in Python's parenthesized form over several lines, or
   one `with` inside another. A variable that two conditions both declare,
   with one sort, is one variable.
+- When a condition has many parameters, `@claim(under=cfl)` — or
+  `@claim(under=(cfl, mesh))` for several — puts a claim under those
+  conditions without repeating the `as (...)` tuple or indenting the
+  definition. Every bound variable and named condition is injected into the
+  claim's annotations and proof body (under `from __future__ import
+  annotations`), and `under=` accepts a `@condition`, another claim's
+  `.conditions`, or a whole `@claim`, just like `with`.
 
 ### Three things to assume
 
@@ -1942,6 +1949,7 @@ from lanky import by, claim, condition
 | `@condition def cfl(nu: Real, stable: (0 <= nu) & (nu <= 1)): """..."""` | a named set of assumptions: typed variables and named conditions, a docstring, no goal, no body |
 | `@claim def name(variables, named conditions) -> goal:` | a claim. With no body, lanky's strategies try to prove it; with a body, the body is its proof. |
 | `@claim(cite="Ahlfors 1979, ch. 5")` | a claim taken on a source |
+| `@claim(under=cfl)` / `@claim(under=(cfl, mesh))` | a claim under one or more named conditions (or `.conditions` / `@claim`), binding their variables and hypotheses without repeating `with ... as (...)` |
 | `with cfl as (nu, stable):` | assuming cfl. `as` binds every name of its signature, in order. Every claim defined in the block holds under it. |
 | `with some_claim.conditions as (...)` | assuming another claim's conditions |
 | `with some_claim as (...)` | assuming a whole claim, its goal included |
