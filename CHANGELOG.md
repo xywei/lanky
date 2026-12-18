@@ -6,6 +6,29 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-18
+
+- **General-purpose plugin hooks & core/oracle layering cleanup** (#257):
+  - Added `LemmaLibrary`, `TacticStrategy`, and `ProvenanceClassifier` plugin
+    protocols and `lanky.lemma_libraries` / `lanky.tactic_strategies` entry-point
+    groups (`TableLemmaLibrary`, `register_lemma_library`, lazy entry-point
+    discovery), keeping domain-specific lemmas out of core `lanky.known`.
+  - Generalized `OpaqueFunction` (`sympy_name`, `expand_func`) and removed
+    hardcoded `hankel1` special-casing from core `terms.py` / `cas.py`.
+  - Moved diagnostic exports (`FactExplanation`, `explain_fact`, `explain_file`,
+    `suggest_missing_hypotheses`, etc.) into `lanky.diagnostics`, replaced prose
+    regex-scraping with structured `Failure` fields, fixed invalid fix
+    suggestions, and removed core → `oracles.lean` layering inversions.
+- **DevEx quick wins & unified CLI** (#258):
+  - Surfaced Lean error diagnostics under `lanky check --show-lean` and in
+    1-line `Failure` summaries for failed written proofs.
+  - Added `lanky.check(target)` programmatic API (accepting claims, sequences,
+    or paths), `lanky check -k/--fact`, `--explain`, `--no-lean`, `--no-cas`,
+    `--strict`, and multi-file `lanky explain`.
+  - Fixed copy-paste runnable `README.md` snippet, documented `Dim`/`dims`,
+    `lanky explain`, and `LANKY_*` env vars, and removed 0.5 `theorem`/`axiom`
+    landmines from `lanky.__all__`.
+
 ## [0.9.0] - 2026-12-17
 
 - **Reverse-mapped proof-failure diagnostics & `lanky explain` CLI** (#255):
