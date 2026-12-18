@@ -54,8 +54,37 @@ LANKY_LEAN_MATHLIB=~/mathlib LANKY_LEAN_JOBS=4 python -m pytest
 Four Mathlib sessions fill those 8 GB, so raise `LANKY_LEAN_MATHLIB_JOBS` only
 where there is more memory.
 
+## CLI flags and environment variables
+
+Common `lanky check` / `lanky explain` flags:
+
+- `-k SUBSTRING` / `--fact SUBSTRING`: filter facts before oracle dispatch (in `lanky check`) or select matching facts (in `lanky explain`).
+- `--explain`: print reverse-mapped diagnostics and missing-hypothesis suggestions for failing or open facts directly from the checked ledger without re-running oracles.
+- `--no-lean` / `--no-cas`: disable the Lean or SymPy oracle for a single invocation.
+- `--strict`: exit non-zero in `lanky check` if any claim remains `assumed` or unproved (in addition to refuted or vacuous claims).
+
+Environment variables recognized by the built-in oracles:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `LANKY_LEAN_DISABLE` | unset | Disable the Lean oracle (`1`); same as `--no-lean`. |
+| `LANKY_CAS_DISABLE` | unset | Disable the SymPy CAS oracle (`1`); same as `--no-cas`. |
+| `LANKY_LEAN_MATHLIB` | unset | Path to a compiled Lake/Mathlib project created by `python -m lanky.mathlib DIR`. |
+| `LANKY_LEAN_JOBS` | up to `4` | Max concurrent Lean REPL sessions. |
+| `LANKY_LEAN_MATHLIB_JOBS` | `2` | Max concurrent Mathlib REPL sessions (capped by `LANKY_LEAN_JOBS`). |
+| `LANKY_LEAN_SESSION_MEMORY` | `512` | Restart a Lean REPL after it grows by this many MiB (`0` disables). |
+| `LANKY_LEAN_TIMEOUT` | `60` | Per-attempt Lean tactic timeout in seconds. |
+| `LANKY_LEAN_BUDGET` | `120` | Total Lean tactic-ladder budget per claim in seconds. |
+| `LANKY_LEAN_VACUITY_BUDGET` | `30` | Lean budget for vacuity/guard-emptiness checks in seconds. |
+| `LANKY_LEAN_VERSION` | auto | Pin the Lean toolchain version and skip probing `PATH`. |
+| `LANKY_LEAN_CACHE_DIR` | XDG cache | Directory for Lean REPL build artifacts. |
+| `LANKY_LEAN_PROOF_CACHE` | XDG cache | Proof cache directory, or `off` to disable caching. |
+| `LANKY_CAS_TIMEOUT` | `60` | Per-fact SymPy timeout in seconds. |
+
 ## Read a claim file
 
-A file can use `from __future__ import annotations` for symbolic sizes.
+A file can use `from __future__ import annotations` for symbolic sizes, or
+declare reusable dimension tokens with `Dim` / `dims("n m")` (for example
+`n, m = dims("n m")`) to satisfy static checkers without suppressing `F821`.
 The checker loads Python code, including helpers used by its annotations.
 Use a trusted checkout when running an example.

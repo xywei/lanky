@@ -37,9 +37,8 @@ reader thinks, as Python's ``math.log`` has no value at ``0``.
 
 from __future__ import annotations
 
-from lanky import by, claim, conj, log, real
+from lanky import Complex, by, claim, conj, log, real
 from lanky.known import log_of_a_power, modulus_squared
-from lanky.prelude import Complex
 
 
 @claim

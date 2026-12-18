@@ -68,6 +68,7 @@ claim only Mathlib states, is not checked, and says so.
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -421,7 +422,7 @@ def prove(theorem: Any, fact: Fact, traced: Proof | None = None) -> Fact:
     if said_verdict == CLOSED_WITH_HOLES:
         return _holes(fact, where, proof, command)
     failures = [_checked_fix(failure, proof, command, oracle, fact) for failure in failures]
-    return _failed(fact, where, command, failures, theorem.path)
+    return _failed(fact, where, command, failures, theorem.path, record=record)
 
 
 def _inconsistent_citations(
@@ -939,7 +940,12 @@ def _drawn(
 
 
 def _failed(
-    fact: Fact, where: str, command: Command | None, failures: list[Failure], path: str
+    fact: Fact,
+    where: str,
+    command: Command | None,
+    failures: list[Failure],
+    path: str,
+    record: Mapping[str, Any] | None = None,
 ) -> Fact:
     """``fact`` as it was, with the failures of its written proof; ``lanky check`` fails on them."""
     account: dict[str, Any] = {
@@ -950,6 +956,21 @@ def _failed(
     }
     if command is not None:
         account["lean_source"] = _source(command)
+    if isinstance(record, Mapping):
+        raw_messages = record.get("messages") or ()
+        errors = [
+            {
+                key: item[key]
+                for key in ("severity", "line", "column", "data")
+                if key in item and item[key] is not None
+            }
+            for item in raw_messages
+            if isinstance(item, Mapping)
+            and item.get("severity") == "error"
+            and str(item.get("data") or "").strip()
+        ]
+        if errors:
+            account["messages"] = errors
     return fact.with_status(fact.status, proof=account)
 
 

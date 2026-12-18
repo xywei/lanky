@@ -27,12 +27,16 @@ is what keeps files apart: files with different source roots (see
 
 from __future__ import annotations
 
+import contextlib
 import importlib.machinery
 import importlib.util
 import inspect
 import keyword
+import os
 import sys
 import traceback
+import types
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -45,6 +49,7 @@ from lanky.terms import Forall
 from lanky.testing import goal_unreached_reason
 
 __all__ = [
+    "check",
     "check_path",
     "establish",
     "goal_guard_fact",
@@ -52,9 +57,65 @@ __all__ = [
     "hypotheses_fact",
     "import_path",
     "module_name",
+    "oracle_env",
     "oracle_lines",
     "source_roots",
 ]
+
+
+@contextlib.contextmanager
+def oracle_env(*, no_lean: bool = False, no_cas: bool = False) -> Iterator[None]:
+    """Temporarily disable the Lean and/or CAS oracles via environment variables."""
+    overrides: dict[str, str] = {}
+    if no_lean:
+        overrides["LANKY_LEAN_DISABLE"] = "1"
+    if no_cas:
+        overrides["LANKY_CAS_DISABLE"] = "1"
+    if not overrides:
+        yield
+        return
+    previous = {key: os.environ.get(key) for key in overrides}
+    os.environ.update(overrides)
+    try:
+        yield
+    finally:
+        for key, old in previous.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+
+
+def _matches_filter(fact: Fact, pattern: str) -> bool:
+    """Whether ``fact`` matches a ``-k`` / ``--fact`` substring filter."""
+    provenance = fact.provenance if isinstance(fact.provenance, dict) else {}
+    fields = (
+        fact.owner or "",
+        fact.id or "",
+        fact.statement or "",
+        f"faithful:{fact.owner}" if fact.is_reading and fact.owner else "",
+        str(provenance.get("label", "")),
+    )
+    return any(pattern in field for field in fields)
+
+
+def _filter_facts(facts: list[Fact], pattern: str | None) -> list[Fact]:
+    """Keep facts matching ``pattern``, along with their paired ``faithful`` reading facts."""
+    if not pattern:
+        return facts
+    matched_ids: set[str] = set()
+    reading_ids: set[str] = set()
+    for fact in facts:
+        if _matches_filter(fact, pattern):
+            matched_ids.add(fact.id)
+            reading = fact.provenance.get("faithful") if isinstance(fact.provenance, dict) else None
+            if isinstance(reading, str):
+                reading_ids.add(reading)
+    return [
+        fact
+        for fact in facts
+        if fact.id in matched_ids or (fact.is_reading and fact.id in reading_ids)
+    ]
 
 
 class _PackageSpec(importlib.machinery.ModuleSpec):
@@ -1261,7 +1322,12 @@ def refuse_optimized() -> None:
         raise RuntimeError(OPTIMIZED)
 
 
-def check_path(path: str | Path, verbose: bool = False) -> Ledger:
+def check_path(
+    path: str | Path,
+    verbose: bool = False,
+    *,
+    fact_filter: str | None = None,
+) -> Ledger:
     """Check one file and return the ledger of the claims it defines.
 
     A claim belongs to the file it was written in. An object decorated while
@@ -1333,7 +1399,9 @@ def check_path(path: str | Path, verbose: bool = False) -> Ledger:
     # script taken out of the file is not refused again
     refused = _collect_refused_scripts()
     try:
-        ledger, claimed = _check_imported(path, module, decorated, refused, verbose)
+        ledger, claimed = _check_imported(
+            path, module, decorated, refused, verbose, fact_filter=fact_filter
+        )
     finally:
         _forget_oracle_scripts(refused)
     _suggest_conditions(ledger, claimed)
@@ -1343,6 +1411,81 @@ def check_path(path: str | Path, verbose: bool = False) -> Ledger:
 
     check_written_proofs(ledger, claimed, verbose=verbose)
     return ledger
+
+
+def check(
+    target: Any,
+    *,
+    verbose: bool = False,
+    fact_filter: str | None = None,
+    no_lean: bool = False,
+    no_cas: bool = False,
+) -> Ledger:
+    """Check a claim, a sequence of claims/facts, or a file path and return its :class:`Ledger`.
+
+    This is the programmatic entry point corresponding to ``lanky check``:
+
+    - Pass a :class:`~pathlib.Path` or ``str`` to import and check a file
+      (delegating to :func:`check_path`).
+    - Pass a single :class:`~lanky.theory.Claim` (or ``@condition``,
+      ``@rewrite``, or :class:`~lanky.ledger.Fact`) or a sequence of them to
+      collect their facts (including paired ``faithful`` reading facts),
+      establish them through the registered oracles, attach ``@condition``
+      suggestions, and check any written proofs.
+    """
+    with oracle_env(no_lean=no_lean, no_cas=no_cas):
+        if isinstance(target, str | os.PathLike):
+            return check_path(target, verbose=verbose, fact_filter=fact_filter)
+
+        import lanky.oracles  # noqa: F401 - registers the built-in oracles
+
+        refuse_optimized()
+        registry.load_entry_points()
+
+        is_collection = isinstance(target, Sequence | set | frozenset) and not isinstance(
+            target, str | bytes | bytearray
+        )
+        items = list(target) if is_collection else [target]
+
+        ledger = Ledger()
+        claimed: list[Any] = []
+        seen_objs: set[int] = set()
+
+        def record(fact: Fact) -> None:
+            if fact.id in ledger:
+                if fact.is_reading:
+                    return
+                ledger.add(_with_duplicate(ledger[fact.id], fact))
+                return
+            if verbose:
+                print(f"{fact.where} {fact.owner}: {fact.statement}")
+            ledger.add(establish(fact, verbose=verbose))
+
+        for item in items:
+            if isinstance(item, Fact):
+                for fact in _filter_facts([item], fact_filter):
+                    record(fact)
+                continue
+            if id(item) in seen_objs:
+                continue
+            seen_objs.add(id(item))
+            item_facts: list[Fact] = []
+            for theory in registry.theories:
+                item_facts.extend(theory.facts(item))
+            if not item_facts:
+                raise TypeError(
+                    f"lanky.check() cannot check {type(item).__name__}: expected a Claim, "
+                    "Condition, Rewrite, Fact, sequence of them, or file path"
+                )
+            claimed.append(item)
+            for fact in _filter_facts(item_facts, fact_filter):
+                record(fact)
+
+        _suggest_conditions(ledger, claimed)
+        from lanky.proofs import check_written_proofs
+
+        check_written_proofs(ledger, claimed, verbose=verbose)
+        return ledger
 
 
 def _collect_refused_scripts() -> dict[str, dict[str, str]]:
@@ -1369,7 +1512,13 @@ def _forget_oracle_scripts(fact_ids: Any) -> None:
 
 
 def _check_imported(
-    path: Path, module: Any, decorated: list[Any], refused: dict[str, Any], verbose: bool
+    path: Path,
+    module: Any,
+    decorated: list[Any],
+    refused: dict[str, Any],
+    verbose: bool,
+    *,
+    fact_filter: str | None = None,
 ) -> tuple[Ledger, list[Any]]:
     """The ledger of what importing ``path`` decorated, and the objects it claimed (see above)."""
     ledger = Ledger()
@@ -1404,13 +1553,16 @@ def _check_imported(
             continue
         claimed.append(obj)
         for theory in registry.theories:
-            for fact in theory.facts(obj):
-                if owned is None and not _recorded_in(fact, path):
-                    continue
+            owned_facts = [
+                fact
+                for fact in theory.facts(obj)
+                if not (owned is None and not _recorded_in(fact, path))
+            ]
+            for fact in _filter_facts(owned_facts, fact_filter):
                 record(fact)
     for theory in registry.theories:
         if isinstance(theory, ModuleFactProvider):
-            for fact in theory.module_facts(module):
+            for fact in _filter_facts(list(theory.module_facts(module)), fact_filter):
                 record(fact)
     return ledger, claimed
 
@@ -1451,3 +1603,28 @@ def _with_duplicate(kept: Fact, claim: Fact) -> Fact:
     """
     claims = [*kept.provenance.get("duplicate_claims", ()), claim.statement]
     return kept.with_status(kept.status, duplicate_claims=claims)
+
+
+class _CallableCheckModule(types.ModuleType):
+    """Module subclass so ``lanky.check(target)`` works alongside ``import lanky.check``."""
+
+    def __call__(
+        self,
+        target: Any,
+        *,
+        verbose: bool = False,
+        fact_filter: str | None = None,
+        no_lean: bool = False,
+        no_cas: bool = False,
+    ) -> Ledger:
+        """Check a claim, sequence of claims/facts, or file path (see :func:`check`)."""
+        return check(
+            target,
+            verbose=verbose,
+            fact_filter=fact_filter,
+            no_lean=no_lean,
+            no_cas=no_cas,
+        )
+
+
+sys.modules[__name__].__class__ = _CallableCheckModule

@@ -386,8 +386,48 @@ class FactExplanation:
 # {{{ formatting and source helpers
 
 
+def _normalize_python_sort(text: str) -> str:
+    """Normalize mathematical ``Fin(n)`` notation in sort strings to Python ``Fin[n]`` syntax."""
+    out: list[str] = []
+    i = 0
+    length = len(text)
+    while i < length:
+        if (
+            text.startswith("Fin(", i)
+            and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+        ):
+            out.append("Fin[")
+            i += 4
+            depth = 1
+            start = i
+            while i < length and depth > 0:
+                ch = text[i]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                i += 1
+            inner = _normalize_python_sort(text[start:i])
+            out.append(inner)
+            if i < length and text[i] == ")":
+                out.append("]")
+                i += 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
 def _format_sort(sort: Any) -> str:
-    """Format a lanky sort using Python syntax (``Fin[n]``, ``Fn[Fin[n], Real]``)."""
+    """Format a lanky sort using Python annotation syntax (``Fin[n]``, ``Fn[Fin[n], Real]``).
+
+    While :class:`~lanky.prelude.FinType`'s ``__str__`` renders mathematical
+    notation ``Fin(n)`` for statements and ledgers, ``lanky explain`` formats
+    parameters and copy-pasteable fix suggestions consistently in Python
+    annotation syntax (``Fin[n]``).
+    """
     if isinstance(sort, Refined):
         props = " & ".join(render(prop) for prop in sort.props)
         base = _format_sort(sort.base)
@@ -588,7 +628,7 @@ def _extract_parameters_and_hypotheses(
         for chunk in _split_top_level(sequent["variables"]):
             if ":" in chunk:
                 pname, psort = chunk.split(":", 1)
-                pname, psort = pname.strip(), psort.strip()
+                pname, psort = pname.strip(), _normalize_python_sort(psort.strip())
                 ln, lt = lean_binders.get(pname, (None, None))
                 params.append(ParameterInfo(name=pname, sort=psort, lean_name=ln, lean_type=lt))
                 if ln:
@@ -1245,9 +1285,9 @@ def suggest_missing_hypotheses(
 
     Handles common bound and domain gaps:
 
-    - **Unbounded index**: ``0 <= idx[i] < m`` or ``arr[idx[i]]`` when
+    - **Unbounded index**: ``(0 <= idx[i]) & (idx[i] < m)`` or ``arr[idx[i]]`` when
       ``idx: Fn[Fin[n], Int]`` (or scalar ``i: Int``) is unbounded -> narrow to
-      ``Fin[m]`` or add ``0 <= idx[i] < m``.
+      ``Fin[m]`` or add ``(0 <= idx[i]) & (idx[i] < m)``.
     - **Missing positivity**: ``n - 1 >= 0``, ``n > 0``, ``m >= 1``, ``arr[0]``
       on ``Fn[Fin[n], ...]`` -> add ``n > 0`` / ``n >= 1``.
     - **Missing nonzero divisor**: ``x // d``, ``x % d``, ``x / d`` without
@@ -1310,6 +1350,24 @@ def suggest_missing_hypotheses(
                             fix=fix_text,
                         )
                     )
+
+        # 1b. @condition suggestions recorded by check_path (_suggest_conditions)
+        raw_cond_suggs = prov.get("suggestion")
+        if isinstance(raw_cond_suggs, str):
+            raw_cond_suggs = [raw_cond_suggs]
+        if isinstance(raw_cond_suggs, list | tuple):
+            for entry in raw_cond_suggs:
+                text = str(entry).strip()
+                if not text:
+                    continue
+                add(
+                    HypothesisSuggestion(
+                        kind="condition",
+                        expression=text,
+                        message="Matching @condition in this file excludes every failing draw",
+                        fix=text,
+                    )
+                )
 
     if goal is None or isinstance(goal, bool):
         return suggestions
@@ -1955,11 +2013,11 @@ def _emit_unbounded_index_family(
     add(
         HypothesisSuggestion(
             kind="unbounded_index",
-            expression=f"0 <= {access_str} < {bound_str}",
+            expression=f"(0 <= {access_str}) & ({access_str} < {bound_str})",
             message=f"Index family `{fam_name}` ({old_sort}) is not bounded by `{bound_str}`",
             fix=(
                 f"Narrow `{fam_name}` from `{old_sort}` to `{new_sort}`, "
-                f"or add precondition `0 <= {access_str} < {bound_str}`"
+                f"or add precondition `(0 <= {access_str}) & ({access_str} < {bound_str})`"
             ),
             variables=vars_involved,
         )

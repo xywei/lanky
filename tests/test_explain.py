@@ -212,7 +212,8 @@ def test_explain_refuted_quantified_family_localizes_violated_conjunct(
     assert unbounded
     assert "Fn[Fin[n], Int]" in unbounded[0].fix
     assert "Fn[Fin[n], Fin[m]]" in unbounded[0].fix
-    assert "0 <= idx[i] < m" in unbounded[0].fix
+    assert "(0 <= idx[i]) & (idx[i] < m)" in unbounded[0].fix
+    assert "0 <= idx[i] < m" not in unbounded[0].fix
 
 
 def test_explain_open_fact_with_lean_stop_and_reverse_mapped_residual() -> None:
@@ -460,7 +461,8 @@ def test_suggest_unbounded_index_family_to_fin() -> None:
     assert len(unbounded) == 1
     assert "Fn[Fin[n], Int]" in unbounded[0].fix
     assert "Fn[Fin[n], Fin[m]]" in unbounded[0].fix
-    assert "0 <= idx[i] < m" in unbounded[0].fix
+    assert "(0 <= idx[i]) & (idx[i] < m)" in unbounded[0].fix
+    assert "0 <= idx[i] < m" not in unbounded[0].fix
 
     # Also works when idx[i] is used directly to index arr: Fn[Fin[m], Real]
     @lanky.claim

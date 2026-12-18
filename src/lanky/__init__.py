@@ -37,6 +37,7 @@ point of the conclusion (see :mod:`lanky.proofs`).
 from __future__ import annotations
 
 import lanky.oracles  # noqa: F401 - importing lanky registers the built-in oracles
+from lanky import check
 from lanky.check import check_path
 from lanky.conditions import Condition, ConditionNotMet, Conditions, condition
 from lanky.ledger import Fact, Ledger, Status, Support, fact_id
@@ -83,7 +84,15 @@ from lanky.terms import (
     sqrt,
 )
 from lanky.terms import sum_ as sum  # noqa: A004 - lanky.sum is a reduction term
-from lanky.theory import Axiom, CitedClaim, Claim, Theorem, axiom, claim, theorem
+from lanky.theory import (  # noqa: F401 - axiom/theorem kept for RemovedForm error
+    Axiom,
+    CitedClaim,
+    Claim,
+    Theorem,
+    axiom,
+    claim,
+    theorem,
+)
 
 __version__ = "0.9.0"
 
@@ -131,8 +140,8 @@ __all__ = [
     "Verb",
     "__version__",
     "abs_",
-    "axiom",
     "by",
+    "check",
     "check_path",
     "claim",
     "condition",
@@ -154,5 +163,4 @@ __all__ = [
     "rewrite",
     "sqrt",
     "sum",
-    "theorem",
 ]

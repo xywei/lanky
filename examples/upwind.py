@@ -20,14 +20,14 @@ Run it three ways::
     python examples/upwind.py           # the condition and the claims, at numbers
     pytest examples/upwind.py           # the claims, as property tests
     lanky check examples/upwind.py      # the ledger
+    lanky explain examples/upwind.py    # reverse-mapped diagnostics
 """
 
 from __future__ import annotations
 
 from fractions import Fraction
 
-from lanky import claim, condition
-from lanky.prelude import Real
+from lanky import Real, claim, condition
 
 
 @condition

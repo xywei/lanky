@@ -48,7 +48,8 @@ bijection lets a sum walk the three coordinates of a flattened field (#126).
 The rows and columns are parameters of the theorems rather than quantifiers
 in their goals. That is the same statement, since a theorem's parameters are
 universal, and the property tester then draws a row instead of walking all of
-them, each a sum over all the columns (#125).
+them, each a sum over all the columns (#125). Run
+``lanky check examples/sum_factorization.py`` to print the ledger.
 """
 
 from __future__ import annotations
@@ -57,8 +58,7 @@ from fractions import Fraction
 
 import numpy as np
 
-from lanky import claim
-from lanky.prelude import Fin, Fn, Nat, Real
+from lanky import Fin, Fn, Nat, Real, claim
 
 
 @claim
