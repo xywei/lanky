@@ -1319,7 +1319,6 @@ def check_path(path: str | Path, verbose: bool = False) -> Ledger:
     refuse_optimized()
     registry.load_entry_points()
     path = Path(path).resolve()
-    from lanky.oracles.lean import forget_scripts, refused_scripts
 
     with registry.collecting() as decorated:
         try:
@@ -1327,16 +1326,16 @@ def check_path(path: str | Path, verbose: bool = False) -> Ledger:
         except BaseException:
             # a file that raises after a use_tactic the screen refuses leaves
             # the script behind no more than one that imports does
-            forget_scripts(refused_scripts())
+            _forget_oracle_scripts(_collect_refused_scripts())
             raise
-    # the scripts use_tactic gave that are not sent to Lean, by fact id: each
-    # is said in its claim's row, Lean or no Lean, and forgotten after this
-    # check, so that a script taken out of the file is not refused again
-    refused = refused_scripts()
+    # scripts pinned on an oracle that its screen refuses, by fact id: each
+    # is said in its claim's row and forgotten after this check, so that a
+    # script taken out of the file is not refused again
+    refused = _collect_refused_scripts()
     try:
         ledger, claimed = _check_imported(path, module, decorated, refused, verbose)
     finally:
-        forget_scripts(refused)
+        _forget_oracle_scripts(refused)
     _suggest_conditions(ledger, claimed)
     # last, after every run and draw of the check, so that nothing a proof's
     # body does can change what they read
@@ -1344,6 +1343,29 @@ def check_path(path: str | Path, verbose: bool = False) -> Ledger:
 
     check_written_proofs(ledger, claimed, verbose=verbose)
     return ledger
+
+
+def _collect_refused_scripts() -> dict[str, dict[str, str]]:
+    """Ask registered oracles for any pinned scripts their screen refused."""
+    found: dict[str, dict[str, str]] = {}
+    for oracle in registry.oracles:
+        getter = getattr(oracle, "refused_scripts", None)
+        if not callable(getter):
+            continue
+        for fact_id, account in getter().items():
+            found.setdefault(fact_id, account)
+    return found
+
+
+def _forget_oracle_scripts(fact_ids: Any) -> None:
+    """Ask registered oracles to drop pinned scripts for ``fact_ids``."""
+    ids = tuple(fact_ids)
+    if not ids:
+        return
+    for oracle in registry.oracles:
+        forgetter = getattr(oracle, "forget_scripts", None)
+        if callable(forgetter):
+            forgetter(ids)
 
 
 def _check_imported(

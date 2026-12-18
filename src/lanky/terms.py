@@ -1688,29 +1688,27 @@ class Elementary(SymbolicMixin, prim.ExpressionNode):
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class OpaqueFunction:
-    """A mathematical function declared by its signature, with an optional numerical reader."""
+    """A mathematical function declared by its signature, with an optional numerical reader.
+
+    Optional CAS metadata:
+
+    - ``sympy_name``: name of the corresponding callable on ``sympy`` (for
+      example ``"hankel1"`` or ``"besselj"``) when the CAS bridge should
+      translate applications of this declaration to and from SymPy.
+    - ``expand_func``: whether :func:`lanky.cas.simplify_difference` should
+      follow ``sympy.simplify`` with ``sympy.expand_func`` for identities
+      involving this declaration (useful for special-function order recurrences).
+    """
 
     name: str
     signature: Any
     evaluator: Callable[..., Any] | None
-    _snapshot_name: str | None = dataclasses.field(default=None, init=False, repr=False)
+    sympy_name: str | None = None
+    expand_func: bool = False
 
     def _with_frozen_evaluator(self, evaluator: Callable[..., Any]) -> OpaqueFunction:
-        """Preserve this declaration's interpretation when its callback is snapshotted."""
-        frozen = dataclasses.replace(self, evaluator=evaluator)
-        object.__setattr__(frozen, "_snapshot_name", self.sympy_name)
-        return frozen
-
-    @property
-    def sympy_name(self) -> str | None:
-        if self._snapshot_name is not None:
-            return self._snapshot_name
-        if self.evaluator is not None and any(
-            self.evaluator is getattr(sys.modules.get(lib), "hankel1", None)
-            for lib in ("mpmath", "sympy")
-        ):
-            return "hankel1"
-        return None
+        """Preserve this declaration's metadata when its callback is snapshotted."""
+        return dataclasses.replace(self, evaluator=evaluator)
 
     def __call__(self, *arguments: Any) -> Any:
         if len(arguments) != len(self.signature.indices):
@@ -1757,13 +1755,21 @@ class OpaqueCall(SymbolicMixin, prim.ExpressionNode):
 
 
 def opaque(
-    name: str, arity: int, *, evaluate: Callable[..., Any] | None = None, signature: Any = None
+    name: str,
+    arity: int,
+    *,
+    evaluate: Callable[..., Any] | None = None,
+    signature: Any = None,
+    sympy_name: str | None = None,
+    expand_func: bool = False,
 ) -> OpaqueFunction:
     """Declare a function of complex arguments and values, or give its scalar ``Fn`` signature.
 
     Lean quantifies the function and can use only its declared hypotheses. Python calls
     ``evaluate`` on concrete arguments. The exact tester accepts rationals and validated
-    interval enclosures. A recognized library function also has its native SymPy meaning.
+    interval enclosures. Pass ``sympy_name`` to connect the declaration to a SymPy
+    function in the CAS bridge, and ``expand_func=True`` when simplifying differences
+    involving it should apply ``sympy.expand_func``.
     """
     from lanky.prelude import Complex, Fn, FnType, Sort
 
@@ -1773,6 +1779,12 @@ def opaque(
         raise ValueError("an opaque function needs a positive integer arity")
     if evaluate is not None and not callable(evaluate):
         raise TypeError("evaluate must be callable")
+    if sympy_name is not None and (
+        not isinstance(sympy_name, str) or not sympy_name.isidentifier()
+    ):
+        raise ValueError("sympy_name must be a Python identifier")
+    if not isinstance(expand_func, bool):
+        raise TypeError("expand_func must be a bool")
     if signature is None:
         signature = Fn[(Complex,) * (arity + 1)]
     if not isinstance(signature, FnType) or len(signature.indices) != arity:
@@ -1782,10 +1794,9 @@ def opaque(
         for sort in (*signature.indices, signature.entries)
     ):
         raise TypeError(f"{name} needs scalar argument and value sorts")
-    symbol = OpaqueFunction(name, signature, evaluate)
-    if symbol.sympy_name and signature.entries is not Complex:
-        raise TypeError("the Hankel function has complex values")
-    return symbol
+    return OpaqueFunction(
+        name, signature, evaluate, sympy_name=sympy_name, expand_func=expand_func
+    )
 
 
 #: Plain pymbolic node types and the lanky subclass that replaces them.

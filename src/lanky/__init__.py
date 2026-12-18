@@ -39,19 +39,18 @@ from __future__ import annotations
 import lanky.oracles  # noqa: F401 - importing lanky registers the built-in oracles
 from lanky.check import check_path
 from lanky.conditions import Condition, ConditionNotMet, Conditions, condition
-from lanky.explain import (
-    CounterexampleInfo,
-    FactExplanation,
-    HypothesisInfo,
-    HypothesisSuggestion,
-    LeanStopInfo,
-    ParameterInfo,
-    explain_fact,
-    explain_file,
-    suggest_missing_hypotheses,
-)
 from lanky.ledger import Fact, Ledger, Status, Support, fact_id
-from lanky.plugins import Executor, Oracle, Registry, Theory, Verb, registry
+from lanky.plugins import (
+    Executor,
+    LemmaLibrary,
+    Oracle,
+    ProvenanceClassifier,
+    Registry,
+    TacticStrategy,
+    Theory,
+    Verb,
+    registry,
+)
 from lanky.prelude import Bool, Complex, Fin, Fn, Int, Nat, Prop, Real, Sort
 from lanky.rewrites import Rewrite, RewriteTerm, rewrite
 from lanky.surface import by
@@ -98,27 +97,23 @@ __all__ = [
     "Condition",
     "ConditionNotMet",
     "Conditions",
-    "CounterexampleInfo",
     "Dim",
     "Elementary",
     "Executor",
     "Exists",
     "Fact",
-    "FactExplanation",
     "Fin",
     "Fn",
     "Forall",
     "HasSum",
-    "HypothesisInfo",
-    "HypothesisSuggestion",
-    "MixedPartial",
     "Int",
-    "LeanStopInfo",
     "Ledger",
+    "LemmaLibrary",
+    "MixedPartial",
     "Nat",
     "Oracle",
-    "ParameterInfo",
     "Prop",
+    "ProvenanceClassifier",
     "Real",
     "Registry",
     "Rewrite",
@@ -128,6 +123,7 @@ __all__ = [
     "Status",
     "Sum",
     "Support",
+    "TacticStrategy",
     "Theorem",
     "Theory",
     "Undecided",
@@ -145,8 +141,6 @@ __all__ = [
     "evaluate",
     "exists",
     "exp",
-    "explain_fact",
-    "explain_file",
     "fact_id",
     "forall",
     "has_sum",
@@ -154,12 +148,11 @@ __all__ = [
     "log",
     "mixed_partial",
     "opaque",
+    "real",
     "registry",
     "render",
-    "real",
     "rewrite",
     "sqrt",
-    "suggest_missing_hypotheses",
     "sum",
     "theorem",
 ]

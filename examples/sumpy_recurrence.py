@@ -598,12 +598,12 @@ class Reconstruction:
 
     def simplified(self) -> list[Any]:
         """What sympy simplifies the difference of the two sides of each equation to."""
-
         stored = [self.derivatives[self.identifiers.index(mi)] for mi in self.stored]
-        return [
-            simplify_difference(self.combination(index, stored) - self.derivatives[index])
-            for index in range(len(self.identifiers))
+        diffs = [
+            self.combination(i, stored) - self.derivatives[i]
+            for i in range(len(self.identifiers))
         ]
+        return [simplify_difference(diff, expand_func=True) for diff in diffs]
 
     def draws(self) -> list[tuple[Fraction, Fraction]]:
         """The points mpmath takes the derivatives at: rational, and away from the origin."""

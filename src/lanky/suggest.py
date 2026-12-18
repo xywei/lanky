@@ -37,7 +37,6 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
-from lanky.explain import HypothesisSuggestion, suggest_missing_hypotheses
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
     Abs,
@@ -54,10 +53,8 @@ from lanky.terms import (
 )
 
 __all__ = [
-    "HypothesisSuggestion",
     "Suggestion",
     "known_entries",
-    "suggest_missing_hypotheses",
     "suggestions",
 ]
 

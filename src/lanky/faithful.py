@@ -208,7 +208,6 @@ from lanky.ledger import FAITHFUL, Fact, Status, fact_id
 from lanky.prelude import FinType, FnType, LankyType, Refined, Sort, SumType
 from lanky.terms import (
     BUILTIN_OVERRIDES,
-    Dim,
     Exists,
     Forall,
     HasSum,
@@ -1133,7 +1132,6 @@ _UNCHANGING: tuple[type, ...] = (
     re.Pattern,
     enum.Enum,
     prim.ExpressionNode,
-    Dim,
     LankyType,
     type,
     types.MethodDescriptorType,

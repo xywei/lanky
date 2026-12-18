@@ -95,7 +95,7 @@ from typing import Any
 import pymbolic.primitives as prim
 
 from lanky import mathlib as mathlib_mode
-from lanky.audit import audit_failure, audited, declares, refusal
+from lanky.audit import audit_failure, audited, declares, refusal, screen
 from lanky.citations import Proved, ProvedTexts, restatements
 from lanky.deadline import Expired, deadline
 from lanky.induction import (
@@ -111,15 +111,21 @@ from lanky.induction import (
     substitute_domain,
 )
 from lanky.lean import (
+    COMBINATION_NORM,
     LeanStatement,
     UnsupportedTerm,
+    claim_statement,
+    combination_norm,
     dialect,
     domain_guards,
+    hypothesis_names,
     is_natural,
     lean_identifier,
     number_type,
     render_term,
-    statement_of,
+)
+from lanky.lean import (
+    is_plain_number as _is_number,
 )
 from lanky.ledger import Fact, Status
 from lanky.obligations import (
@@ -2432,45 +2438,6 @@ def conjunction_scripts(statement: LeanStatement) -> list[str]:
 #: How a linear combination is checked once it is moved to one side. The casts
 #: are pushed down to the variables first, since the order a step is at is a
 #: ``Nat`` inside an ``Int`` inside a ``ℝ``. Then ``ring``; ``ring_nf``, which
-#: normalizes the arguments of the families too, where two uses write one
-#: point differently (``R k (b + 2)`` and ``R k (2 + b)`` are different atoms
-#: to ``ring``), twice where once is not enough (``ring_nf`` that rewrites the
-#: bound of one sum, ``B * (t - 1) + B`` to ``B * t``, can leave its terms in
-#: another order than those of a sum it found as it is, and a second pass
-#: agrees); and ``field_simp`` before ``ring`` where the multipliers or
-#: the equations have denominators, on the goal as it is first, whose factored
-#: denominators it knows are not zero, and then normalized. The last arm is
-#: for a power with the order in its exponent (see :func:`combination_norm`).
-COMBINATION_NORM = (
-    "(first | ((try push_cast) <;> ring1) | ((try push_cast) <;> ring_nf <;> done) "
-    "| ((try push_cast) <;> ring_nf <;> ring_nf <;> done) "
-    "| ((try push_cast) <;> field_simp <;> ring1) "
-    "| ((try push_cast) <;> ring_nf <;> field_simp <;> ring1) "
-    "| ((try simp only [Int.toNat_natCast, div_pow, mul_pow]) <;> (try push_cast) "
-    "<;> field_simp <;> ring_nf <;> ring1))"
-)
-
-
-def combination_norm(statement: LeanStatement) -> str:
-    """:data:`COMBINATION_NORM`, with its root names as the statement's source names them.
-
-    The last arm is for a step whose terms have a power of a quotient with
-    the order in its exponent, ``(-β / α) ^ n.toNat`` over ``ℂ``, and the
-    order in a denominator: ``Int.toNat_natCast`` gives the exponent back as
-    the natural it is, ``div_pow`` and ``mul_pow`` split the power so that
-    ``field_simp`` clears ``α ^ (k + 2)`` (it takes a power with a variable
-    exponent whole otherwise, and ``ring_nf`` then leaves ``α⁻¹ ^ k`` it
-    cannot cancel), and ``ring_nf`` comes after it, so that it normalizes the
-    arguments of the families after the denominators are gone and not the
-    denominators ``field_simp`` has to see as products. ``ring1`` ends it, on
-    whatever ``ring_nf`` leaves, so that a combination that is wrong fails
-    with ``ring``'s message, as it does in the arms before.
-    """
-    return COMBINATION_NORM.replace(
-        "Int.toNat_natCast", statement.qualified("Int.toNat_natCast")
-    )
-
-
 #: What discharges a guard of a hypothesis a certificate applies: the search
 #: proposes a use only where the case's bounds show its guards as linear
 #: arithmetic over the integers (see :mod:`lanky.induction`), which is
@@ -3110,11 +3077,6 @@ def _combination(
     return f"linear_combination (norm := {combination_norm(statement)}) {' '.join(parts)}"
 
 
-def _is_number(value: Any, number: int) -> bool:
-    """Whether a multiplier is the plain number ``number``, and not a term that equals it."""
-    return not isinstance(value, bool | prim.ExpressionNode) and value == number
-
-
 def tactic_ladder(
     statement: LeanStatement, finder: Finder | None = None, until: float | None = None
 ) -> list[str]:
@@ -3200,7 +3162,26 @@ def tactic_ladder(
     if not refuting:
         ladder += induction_scripts(statement)
         ladder += reduction_scripts(statement)
+    ladder += _plugin_strategy_scripts(statement, refuting=refuting)
     return ladder
+
+
+def _plugin_strategy_scripts(statement: LeanStatement, *, refuting: bool = False) -> list[str]:
+    """Collect and screen scripts from registered :class:`~lanky.plugins.TacticStrategy` plugins."""
+    from lanky.plugins import registry
+
+    scripts: list[str] = []
+    for strategy in registry.tactic_strategies:
+        produced = strategy.scripts(statement, refuting=refuting)
+        for script in produced:
+            why = screen(script, library=True)
+            if why is not None:
+                strategy_name = getattr(strategy, "name", "<unnamed>")
+                raise ValueError(
+                    f"tactic strategy {strategy_name!r} produced a refused script: {why}"
+                )
+            scripts.append(script)
+    return scripts
 
 
 def _takes_parts(statement: LeanStatement) -> bool:
@@ -3789,41 +3770,6 @@ _LEFT_OPEN = "not answered in the time the check that kept it had"
 # {{{ the oracle
 
 
-def hypothesis_names(fact: Fact) -> tuple[str, ...] | None:
-    """The Python names of a claim's hypotheses, one per conjunct of its guard, if it has them.
-
-    A theorem records them as ``hypothesis_names`` in its fact's provenance
-    (:attr:`lanky.theory.Theorem.hypothesis_names`), and so may a plugin's
-    claim. ``None`` for a claim that records none, whose hypotheses Lean
-    calls ``h0``, ``h1``, ...
-    """
-    names = fact.provenance.get("hypothesis_names")
-    if not isinstance(names, list | tuple) or not all(isinstance(n, str) for n in names):
-        return None
-    return tuple(names)
-
-
-def claim_statement(fact: Fact, mathlib: bool | None) -> LeanStatement:
-    """The statement a claim's command proves: its term, as Lean, in ``mathlib``'s dialect.
-
-    Its hypotheses are named as the file names them (:func:`hypothesis_names`),
-    and the command proves the claim's ``as_cited`` text after it, which a
-    proof or a plugin's part that cites the claim restates
-    (:mod:`lanky.citations`).
-
-    Raises:
-        UnsupportedTerm: If the printer declines the claim's term.
-    """
-    return statement_of(
-        fact.term,
-        fact.owner or fact.id,
-        mathlib=mathlib,
-        hypotheses=hypothesis_names(fact),
-        opaque_premises=tuple(p for p in fact.opaque_premises if p[0] in fact.rests_on),
-        citable=True,
-    )
-
-
 class LeanOracle:
     """Establish facts by proving them in Lean, with core Lean or with Mathlib.
 
@@ -4034,6 +3980,26 @@ class LeanOracle:
                 f"{lean}with {mathlib} from {session.mathlib}"
             )
         return True, f"Lean {session.version} with Mathlib {session.mathlib_revision}"
+
+    def refused_scripts(self) -> dict[str, dict[str, str]]:
+        """Scripts pinned on this oracle via :func:`use_tactic` that the screen refuses."""
+        found: dict[str, dict[str, str]] = {}
+        for fact_id, script in self.tactics.items():
+            said = refused_account(script)
+            if said is not None:
+                found.setdefault(fact_id, said)
+        for fact_id, pins in self.side_tactics.items():
+            for script in pins.values():
+                said = refused_account(script)
+                if said is not None:
+                    found.setdefault(fact_id, said)
+        return found
+
+    def forget_scripts(self, fact_ids: Any) -> None:
+        """Remove scripts pinned for ``fact_ids`` on this oracle."""
+        for fact_id in fact_ids:
+            self.tactics.pop(fact_id, None)
+            self.side_tactics.pop(fact_id, None)
 
     def can_establish(self, fact: Fact, /) -> bool:
         """Whether the fact's statement lands in the fragment the session can read.
@@ -4374,7 +4340,7 @@ class LeanOracle:
             if refused is not None:
                 why, fix = refused
                 if library:
-                    reason = f"the proof lanky.known keeps for it is not sent to Lean: {why}"
+                    reason = f"the library proof kept for it is not sent to Lean: {why}"
                     return fact.with_status(
                         fact.status, lean_declined=reason, declined=f"{self.name}: {reason}"
                     )
@@ -4389,7 +4355,12 @@ class LeanOracle:
                 )
             ladder = [override]
         else:
-            ladder = tactic_ladder(statement, self.certificates.get(fact.id), until)
+            try:
+                ladder = tactic_ladder(statement, self.certificates.get(fact.id), until)
+            except ValueError as exc:
+                return fact.with_status(
+                    fact.status, lean_declined=str(exc), declined=f"{self.name}: {exc}"
+                )
         if mathlib:
             key = _mathlib_key(session.mathlib)
         elif self._pinned is not None:
@@ -5574,11 +5545,11 @@ def refused_scripts() -> dict[str, dict[str, str]]:
     """Each script ``use_tactic`` gave the registered Lean oracles that the screen refuses.
 
     By fact id, as :func:`refused_account` says it. :func:`lanky.check.check_path`
-    reads them once the file is imported, records each in its claim's row
-    whether or not Lean is here to be asked, and then forgets them
-    (:func:`forget_scripts`), so that a script taken out of the file, or
-    corrected, is not still refused when the file is checked again in the
-    same process.
+    reads them via the oracle lifecycle hook once the file is imported, records
+    each in its claim's row whether or not Lean is here to be asked, and then
+    forgets them (:func:`forget_scripts`), so that a script taken out of the
+    file, or corrected, is not still refused when the file is checked again in
+    the same process.
     """
     import lanky.oracles  # noqa: F401 - importing registers the built-in oracles
     from lanky.plugins import registry
@@ -5587,15 +5558,8 @@ def refused_scripts() -> dict[str, dict[str, str]]:
     for oracle in registry.oracles:
         if not isinstance(oracle, LeanOracle):
             continue
-        for fact_id, script in oracle.tactics.items():
-            said = refused_account(script)
-            if said is not None:
-                found.setdefault(fact_id, said)
-        for fact_id, pins in oracle.side_tactics.items():
-            for script in pins.values():
-                said = refused_account(script)
-                if said is not None:
-                    found.setdefault(fact_id, said)
+        for fact_id, said in oracle.refused_scripts().items():
+            found.setdefault(fact_id, said)
     return found
 
 
@@ -5605,9 +5569,7 @@ def forget_scripts(fact_ids: Any) -> None:
 
     for oracle in registry.oracles:
         if isinstance(oracle, LeanOracle):
-            for fact_id in fact_ids:
-                oracle.tactics.pop(fact_id, None)
-                oracle.side_tactics.pop(fact_id, None)
+            oracle.forget_scripts(fact_ids)
 
 
 def use_certificate(claim: Any, finder: Finder) -> None:

@@ -2596,7 +2596,7 @@ class _Compiler:
 
     def _norm(self) -> str:
         """lanky's normalization for ``linear_combination``, as this command names its roots."""
-        from lanky.oracles.lean import combination_norm
+        from lanky.lean import combination_norm
 
         return combination_norm(
             LeanStatement(
@@ -2606,7 +2606,7 @@ class _Compiler:
 
     def _combination(self, step: Step) -> str | None:
         """``linear_combination (norm := ...) f₁ - f₂ + (m : ℝ) * f₃``, Python's multipliers."""
-        from lanky.oracles.lean import _is_number, combination_norm
+        from lanky.lean import combination_norm, is_plain_number
 
         claim = step.claim
         try:
@@ -2615,14 +2615,14 @@ class _Compiler:
             return None
         parts: list[str] = []
         pairs = list(zip(step.multipliers or (), step.instances, strict=True))
-        pairs.sort(key=lambda pair: not _is_number(pair[0], 1))
+        pairs.sort(key=lambda pair: not is_plain_number(pair[0], 1))
         for multiplier, instance in pairs:
             name = lean_identifier(instance.lean_name)
-            if _is_number(multiplier, 0):
+            if is_plain_number(multiplier, 0):
                 continue
-            if _is_number(multiplier, 1):
+            if is_plain_number(multiplier, 1):
                 term = name
-            elif _is_number(multiplier, -1) and parts:
+            elif is_plain_number(multiplier, -1) and parts:
                 parts.append(f"- {name}")
                 continue
             else:
@@ -2772,7 +2772,7 @@ def compile_proof(proof: Proof, mathlib: bool, as_cited: str | None = None) -> C
     """The Lean command a traced proof compiles to (see the module).
 
     ``as_cited`` is the text a proof that cites the theorem restates, as the
-    ladder's command states it (:func:`lanky.oracles.lean.claim_statement`):
+    ladder's command states it (:func:`lanky.lean.claim_statement`):
     the command proves it as ``Lanky.<name>.as_cited`` after the theorem.
 
     Raises:

@@ -63,8 +63,6 @@ values (:mod:`lanky.suggest`)::
 
 from __future__ import annotations
 
-from typing import Any
-
 from lanky.prelude import Complex, Fin, Fn, Int, Nat, Real
 from lanky.terms import conj, exp, log, real, sqrt
 from lanky.theory import claim
@@ -77,16 +75,10 @@ __all__ = [
     "complex_triangle_inequality",
     "distribute",
     "exp_of_a_sum",
-    "expand_reduction",
     "fiber_exchange",
     "geometric_sum",
     "log_of_a_power",
     "log_of_a_product",
-    "merge_is_associative",
-    "merge_is_commutative",
-    "merge_with_nothing",
-    "merged_parts",
-    "merged_state",
     "modulus_of_a_product",
     "modulus_squared",
     "one_more_block",
@@ -97,7 +89,6 @@ __all__ = [
     "running_sum_between",
     "shifted_sum",
     "square_root_squared",
-    "strided_partition_sum",
     "sum_exchange",
     "sum_of_a_constant",
     "sum_of_sums",
@@ -387,113 +378,6 @@ def rescaled_running_sum_between(
 
 
 @claim
-def merged_state(
-    n: Nat,
-    s: Fn[Int, Real],
-    v: Fn[Int, Real],
-    start: Int,
-    middle: Int,
-    end: Int,
-    m1: Real,
-    l1: Real,
-    O1: Real,
-    m2: Real,
-    l2: Real,
-    O2: Real,
-    m: Real,
-    ordered: (start <= middle) & (middle <= end),
-    first_mass: l1 == sum(exp(s[j] - m1) for j in Fin[n] if (start <= j) & (j < middle)),
-    first_numerator: O1
-    == sum(exp(s[j] - m1) * v[j] for j in Fin[n] if (start <= j) & (j < middle)),
-    second_mass: l2 == sum(exp(s[j] - m2) for j in Fin[n] if (middle <= j) & (j < end)),
-    second_numerator: O2
-    == sum(exp(s[j] - m2) * v[j] for j in Fin[n] if (middle <= j) & (j < end)),
-) -> (
-    exp(m1 - m) * l1 + exp(m2 - m) * l2
-    == sum(exp(s[j] - m) for j in Fin[n] if (start <= j) & (j < end))
-) & (
-    exp(m1 - m) * O1 + exp(m2 - m) * O2
-    == sum(exp(s[j] - m) * v[j] for j in Fin[n] if (start <= j) & (j < end))
-):
-    """Two partial states of a softmax, merged: each a peak m, a mass l and a weighted
-    numerator O over its keys, the keys from start to middle and from middle to end;
-    rescale each by exp(its peak - m) and add, and the merge is the state of all the
-    keys at the peak m, any m (Mathlib: Finset.sum_union, Real.exp_add).
-
-    Split-K decode merges the parts of a long key axis this way. A part's keys past
-    n are not there, so a part may end in a masked tail; a part of no keys is the
-    state (any peak, 0, 0), merge_with_nothing.
-    """
-
-
-def _merged(x: Any, y: Any, m: Any) -> tuple[Any, Any, Any]:
-    """Two partial states ``(peak, mass, numerator)`` merged at the peak ``m``."""
-    m1, l1, O1 = x
-    m2, l2, O2 = y
-    return (m, exp(m1 - m) * l1 + exp(m2 - m) * l2, exp(m1 - m) * O1 + exp(m2 - m) * O2)
-
-
-def _same_state(x: Any, y: Any) -> Any:
-    """Two states are one: the same peak, mass and numerator."""
-    return (x[0] == y[0]) & (x[1] == y[1]) & (x[2] == y[2])
-
-
-@claim
-def merge_is_associative(
-    m1: Real,
-    l1: Real,
-    O1: Real,
-    m2: Real,
-    l2: Real,
-    O2: Real,
-    m3: Real,
-    l3: Real,
-    O3: Real,
-    m12: Real,
-    m23: Real,
-    m: Real,
-) -> _same_state(
-    _merged(_merged((m1, l1, O1), (m2, l2, O2), m12), (m3, l3, O3), m),
-    _merged((m1, l1, O1), _merged((m2, l2, O2), (m3, l3, O3), m23), m),
-):
-    """Three partial states merged in either grouping, at any peaks in between, are one
-    state (Mathlib: Real.exp_add, ring): the parts of split-K merge in a tree."""
-
-
-@claim
-def merge_is_commutative(
-    m1: Real, l1: Real, O1: Real, m2: Real, l2: Real, O2: Real, m: Real
-) -> _same_state(
-    _merged((m1, l1, O1), (m2, l2, O2), m), _merged((m2, l2, O2), (m1, l1, O1), m)
-):
-    """Two partial states merged in either order are one state (Mathlib: add_comm)."""
-
-
-@claim
-def merge_with_nothing(m1: Real, l1: Real, O1: Real, m0: Real) -> _same_state(
-    _merged((m1, l1, O1), (m0, 0, 0), m1), (m1, l1, O1)
-):
-    """A state of no keys, mass and numerator 0 at any peak m0, changes nothing it is
-    merged with (Mathlib: Real.exp_zero): the empty start of a merge."""
-
-
-@claim
-def merged_parts(
-    K: Nat,
-    top: Real,
-    peak: Fn[Int, Real],
-    kept: Fn[Int, Real],
-    total: Fn[Int, Real],
-    scaled: all(kept[k] == exp(-peak[k]) * total[k] for k in Fin[K]),
-) -> sum(exp(peak[k] - top) * kept[k] for k in Fin[K]) == exp(-top) * sum(
-    total[k] for k in Fin[K]
-):
-    """K parts, each kept at its own peak, merged at any top: rescale each by
-    exp(peak - top) and add, and the merge is the total kept at the top
-    (Mathlib: Finset.mul_sum, Real.exp_add). merged_state over any number of parts."""
-
-
-@claim
 def fiber_exchange(n: Nat, m: Nat, c: Fn[Fin[n], Fin[m]], y: Fn[Fin[n], Real]) -> (
     sum(sum(y[i] for i in Fin[n] if c[i] == j) for j in Fin[m]) == sum(y[i] for i in Fin[n])
 ):
@@ -501,40 +385,6 @@ def fiber_exchange(n: Nat, m: Nat, c: Fn[Fin[n], Fin[m]], y: Fn[Fin[n], Real]) -
     (Mathlib: Finset.sum_fiberwise_of_maps_to).
 
     The scatter of an assembly loop: c[i] is where term i goes.
-    """
-
-
-@claim
-def expand_reduction(
-    m: Nat,
-    n: Nat,
-    acc: Fn[Fin[m], Fin[n + 1], Real],
-    f: Fn[Fin[m], Fin[n], Real],
-    starts: all(acc[i, 0] == 0 for i in Fin[m]),
-    adds: all(acc[i, j + 1] == acc[i, j] + f[i, j] for j in Fin[n] for i in Fin[m]),
-) -> all(acc[i, n] == sum(f[i, j] for j in Fin[n]) for i in Fin[m]):
-    """Zero-initialize each cell i and accumulate f[i, j] over an outer j loop:
-    every cell holds its own sum (Mathlib: Finset.sum_range_succ, by induction on n).
-
-    The shape of reduction expansion: distributing an independent outer loop over
-    a zero-initialized accumulation sum preserves every cell's sum.
-    """
-
-
-@claim
-def strided_partition_sum(
-    B: Nat, W: Nat, f: Fn[Int, Real], positive: W > 0
-) -> sum(f[j] for j in Fin[B]) == sum(
-    sum(f[tid + k * W] for k in Fin[(B + W - 1) // W] if tid + k * W < B)
-    for tid in Fin[W]
-):
-    """Partition a sum into W strided residue classes, skipping tail indices past B
-    (Mathlib: Finset.sum_sigma', Finset.sum_nbij').
-
-    Each j in 0..B-1 falls in residue class tid = j % W at stride step k = j // W,
-    with tid + k * W == j. The family is indexed by integers, but both sums read
-    only 0 through B - 1. The equality holds over the reals. Floating-point partial
-    sums may round differently.
     """
 
 

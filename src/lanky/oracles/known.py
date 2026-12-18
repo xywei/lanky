@@ -28,11 +28,21 @@ word.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from lanky.audit import screen
+from lanky.plugins import registry
 
-__all__ = ["MODULE", "PROOFS", "entry_name", "proof_of"]
+__all__ = [
+    "MODULE",
+    "PROOFS",
+    "TableLemmaLibrary",
+    "entry_name",
+    "is_library_fact",
+    "proof_of",
+    "register_lemma_library",
+]
 
 #: The module whose facts this table proves.
 MODULE = "lanky.known"
@@ -247,128 +257,70 @@ PROOFS: dict[str, str] = {
         "have ends : first + (last + 1 - first) = last + 1 := by ring\n"
         "rwa [ends] at whole"
     ),
-    "merged_state": (
-        "have parts : ∀ f : ℤ → ℝ, (∑ j ∈ Finset.Ico (0 : ℤ) n with start ≤ j ∧ j < «end», f j)\n"
-        "    = (∑ j ∈ Finset.Ico (0 : ℤ) n with start ≤ j ∧ j < middle, f j)\n"
-        "      + ∑ j ∈ Finset.Ico (0 : ℤ) n with middle ≤ j ∧ j < «end», f j := by\n"
-        "  intro f\n"
-        "  rw [← Finset.sum_union]\n"
-        "  · apply Finset.sum_congr _ (fun _ _ => rfl)\n"
-        "    ext j\n"
-        "    simp only [Finset.mem_union, Finset.mem_filter, Finset.mem_Ico]\n"
-        "    omega\n"
-        "  · rw [Finset.disjoint_filter]\n"
-        "    intro j _ a b\n"
-        "    omega\n"
-        "have moved : ∀ (p q : ℝ) (f : ℤ → ℝ) (A : Finset ℤ),\n"
-        "    Real.exp (p - q) * (∑ j ∈ A, Real.exp (s j - p) * f j)\n"
-        "      = ∑ j ∈ A, Real.exp (s j - q) * f j := by\n"
-        "  intro p q f A\n"
-        "  rw [Finset.mul_sum]\n"
-        "  refine Finset.sum_congr rfl (fun j _ => ?_)\n"
-        "  rw [← mul_assoc, ← Real.exp_add]\n"
-        "  congr 2\n"
-        "  ring\n"
-        "have moved_one : ∀ (p q : ℝ) (A : Finset ℤ),\n"
-        "    Real.exp (p - q) * (∑ j ∈ A, Real.exp (s j - p)) = ∑ j ∈ A, Real.exp (s j - q) := by\n"
-        "  intro p q A\n"
-        "  have := moved p q (fun _ => 1) A\n"
-        "  simpa only [mul_one] using this\n"
-        "constructor\n"
-        "· rw [‹l1 = _›, ‹l2 = _›, moved_one, moved_one, parts]\n"
-        "· rw [‹O1 = _›, ‹O2 = _›, moved, moved, parts]"
-    ),
-    "merge_is_associative": (
-        "have e : ∀ a b c : ℝ, Real.exp (b - c) * Real.exp (a - b) = Real.exp (a - c) := by\n"
-        "  intro a b c\n"
-        "  rw [← Real.exp_add]\n"
-        "  congr 1\n"
-        "  ring\n"
-        "refine ⟨⟨rfl, ?_⟩, ?_⟩ <;>\n"
-        "  simp only [mul_add, ← mul_assoc, e] <;> ring"
-    ),
-    "merge_is_commutative": (
-        "refine ⟨⟨rfl, ?_⟩, ?_⟩ <;> ring"
-    ),
-    "merge_with_nothing": (
-        "refine ⟨⟨rfl, ?_⟩, ?_⟩ <;> simp"
-    ),
-    "merged_parts": (
-        "rw [Finset.mul_sum]\n"
-        "refine Finset.sum_congr rfl (fun k held => ?_)\n"
-        "rw [Finset.mem_Ico] at held\n"
-        "have scaled : kept k = Real.exp ((-1) * peak k) * total k := by\n"
-        "  apply_assumption <;> omega\n"
-        "rw [scaled, ← mul_assoc, ← Real.exp_add]\n"
-        "congr 2\n"
-        "ring"
-    ),
     "fiber_exchange": (
         "refine Finset.sum_fiberwise_of_maps_to (fun i held => ?_) _\n"
         "rw [Finset.mem_Ico] at held ⊢\n"
         "exact ⟨by omega, by simp_all⟩"
     ),
-    "expand_reduction": (
-        "intro i hi0 him\n"
-        "have key : ∀ k : ℕ, (k : ℤ) ≤ n →\n"
-        "    acc i k = ∑ j ∈ Finset.Ico (0 : ℤ) k, f i j := by\n"
-        "  intro k\n"
-        "  induction k with\n"
-        "  | zero =>\n"
-        "    intro _\n"
-        "    have start : acc i 0 = 0 := by apply_assumption <;> omega\n"
-        "    simpa using start\n"
-        "  | succ k earlier =>\n"
-        "    intro within\n"
-        "    have step : acc i (k + 1) = acc i k + f i k := by\n"
-        "      apply_assumption <;> omega\n"
-        "    have last : Finset.Ico (0 : ℤ) ((k + 1 : ℕ) : ℤ)\n"
-        "        = insert (k : ℤ) (Finset.Ico (0 : ℤ) (k : ℤ)) := by\n"
-        "      ext x\n"
-        "      simp only [Finset.mem_Ico, Finset.mem_insert]\n"
-        "      omega\n"
-        "    rw [last, Finset.sum_insert (by simp)]\n"
-        "    push_cast\n"
-        "    rw [step, earlier (by omega)]\n"
-        "    ring\n"
-        "have := key n.toNat (by omega)\n"
-        "rwa [Int.toNat_of_nonneg ‹0 ≤ n›] at this"
-    ),
-    "strided_partition_sum": (
-        "have pos : 0 < W := ‹W > 0›\n"
-        "have nz := ne_of_gt pos\n"
-        "have hdiv : Int.fdiv (B + W - 1) W = (B + W - 1) / W :=\n"
-        "  Int.fdiv_eq_ediv_of_nonneg _ pos.le\n"
-        "simp_rw [hdiv]\n"
-        "rw [Finset.sum_sigma']\n"
-        "refine Finset.sum_nbij' (fun j => ⟨j % W, j / W⟩)\n"
-        "  (fun p => p.1 + p.2 * W) ?_ ?_ ?_ ?_ ?_\n"
-        "· intro j hj\n"
-        "  simp only [Finset.mem_sigma, Finset.mem_Ico, Finset.mem_filter] at hj ⊢\n"
-        "  refine ⟨⟨Int.emod_nonneg j nz, Int.emod_lt_of_pos j pos⟩,\n"
-        "    ⟨Int.ediv_nonneg hj.1 pos.le, ?_⟩, ?_⟩\n"
-        "  · apply Int.add_one_le_iff.mp\n"
-        "    rw [Int.le_ediv_iff_mul_le pos, add_mul, one_mul]\n"
-        "    have := Int.ediv_mul_le j nz\n"
-        "    omega\n"
-        "  · rw [add_comm, Int.ediv_mul_add_emod]\n"
-        "    exact hj.2\n"
-        "· rintro ⟨tid, k⟩ h\n"
-        "  simp only [Finset.mem_sigma, Finset.mem_Ico, Finset.mem_filter] at h ⊢\n"
-        "  exact ⟨add_nonneg h.1.1 (mul_nonneg h.2.1.1 pos.le), h.2.2⟩\n"
-        "· intro j _\n"
-        "  dsimp only\n"
-        "  rw [add_comm]\n"
-        "  exact Int.ediv_mul_add_emod j W\n"
-        "· rintro ⟨tid, k⟩ h\n"
-        "  simp only [Finset.mem_sigma, Finset.mem_Ico, Finset.mem_filter] at h\n"
-        "  simp only [Int.add_mul_emod_self_right, Int.emod_eq_of_lt h.1.1 h.1.2,\n"
-        "    Int.add_mul_ediv_right _ _ nz, Int.ediv_eq_zero_of_lt h.1.1 h.1.2, zero_add]\n"
-        "· intro j _\n"
-        "  exact congrArg f (by rw [add_comm]; exact (Int.ediv_mul_add_emod j W).symm)"
-    ),
     # }}}
 }
+
+
+class TableLemmaLibrary:
+    """A pre-proved Lean lemma library backed by a ``name -> tactic script`` mapping.
+
+    Matches claims whose fact id starts with ``claim:<module>.<owner>@`` and
+    whose owner name is present in ``proofs``. Satisfies
+    :class:`lanky.plugins.LemmaLibrary`.
+    """
+
+    def __init__(
+        self,
+        module: str,
+        proofs: Mapping[str, str],
+        *,
+        name: str | None = None,
+    ) -> None:
+        self.module = module
+        self.proofs = proofs
+        self.name = name if name is not None else module
+
+    def entry_name(self, fact: Any) -> str | None:
+        """The Python name of the fact in :attr:`module` that ``fact`` claims, or ``None``."""
+        if getattr(fact, "kind", None) != "claim":
+            return None
+        owner = getattr(fact, "owner", None)
+        identifier = getattr(fact, "id", None)
+        if not isinstance(owner, str) or not isinstance(identifier, str):
+            return None
+        if not identifier.startswith(f"claim:{self.module}.{owner}@"):
+            return None
+        return owner if owner in self.proofs else None
+
+    def proof_of(self, fact: Any, /) -> str | None:
+        """Return the unscreened Lean tactic script for ``fact``, or ``None``."""
+        owner = self.entry_name(fact)
+        if owner is None:
+            return None
+        return self.proofs[owner]
+
+
+#: The built-in lemma library for :mod:`lanky.known`.
+_BUILTIN_LIBRARY = TableLemmaLibrary(MODULE, PROOFS, name=MODULE)
+registry.register_lemma_library(_BUILTIN_LIBRARY)
+
+
+def register_lemma_library(
+    module: str,
+    proofs: Mapping[str, str],
+    *,
+    name: str | None = None,
+    replace: bool = False,
+) -> TableLemmaLibrary:
+    """Register a table-backed :class:`~lanky.plugins.LemmaLibrary` on the global registry."""
+    library = TableLemmaLibrary(module, proofs, name=name)
+    registry.register_lemma_library(library, replace=replace)
+    return library
 
 
 def entry_name(fact: Any) -> str | None:
@@ -379,30 +331,41 @@ def entry_name(fact: Any) -> str | None:
     of a user's own named like an entry, ``log_of_a_power`` in ``mine.py``,
     is not one, and gets the ladder.
     """
-    if getattr(fact, "kind", None) != "claim":
-        return None
-    owner = getattr(fact, "owner", None)
+    return _BUILTIN_LIBRARY.entry_name(fact)
+
+
+def is_library_fact(fact: Any) -> bool:
+    """Whether ``fact`` belongs to any registered :class:`~lanky.plugins.LemmaLibrary`."""
     identifier = getattr(fact, "id", None)
-    if not isinstance(owner, str) or not isinstance(identifier, str):
-        return None
-    if not identifier.startswith(f"claim:{MODULE}.{owner}@"):
-        return None
-    return owner if owner in PROOFS else None
+    if not isinstance(identifier, str):
+        return False
+    for library in registry.lemma_libraries:
+        module = getattr(library, "module", None)
+        if isinstance(module, str) and identifier.startswith(f"claim:{module}."):
+            return True
+    return False
 
 
 def proof_of(fact: Any) -> str | None:
-    """The table's Lean proof of ``fact``, if it is a fact of :mod:`lanky.known`.
+    """The screened Lean proof of ``fact`` from any registered lemma library, or ``None``.
+
+    Checks every :class:`~lanky.plugins.LemmaLibrary` registered in
+    :data:`lanky.plugins.registry` (including the built-in :mod:`lanky.known`
+    table). Every non-``None`` script is screened by :func:`lanky.audit.screen`
+    before it is returned.
 
     Raises:
-        ValueError: If the table's proof does not pass the screen, which a
-            change to the table, never a user, can cause; the oracle declines
-            the fact with the reason.
+        ValueError: If a registered library's proof does not pass the screen;
+            the Lean oracle declines the fact with the reason.
     """
-    name = entry_name(fact)
-    if name is None:
-        return None
-    proof = PROOFS[name]
-    refused = screen(proof, library=True)
-    if refused is not None:
-        raise ValueError(f"lanky.known's Lean proof of {name} is refused: {refused}")
-    return proof
+    owner = getattr(fact, "owner", None) or getattr(fact, "id", "<unknown>")
+    for library in registry.lemma_libraries:
+        proof = library.proof_of(fact)
+        if proof is None:
+            continue
+        refused = screen(proof, library=True)
+        if refused is not None:
+            lib_name = getattr(library, "name", "lemma library")
+            raise ValueError(f"{lib_name}'s Lean proof of {owner} is refused: {refused}")
+        return proof
+    return None

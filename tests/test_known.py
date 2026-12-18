@@ -30,7 +30,7 @@ from lanky.lean import render_term, statement_of
 from lanky.ledger import Status
 from lanky.oracles import known as table
 from lanky.oracles.lean import LeanOracle, LeanSession
-from lanky.prelude import Complex, Fin, Fn, Nat, Real
+from lanky.prelude import Complex, Fin, Fn, Int, Nat, Real
 from lanky.suggest import suggestions
 from lanky.terms import Var
 from lanky.theory import Theorem
@@ -149,39 +149,139 @@ def test_two_passes_accepts_rectangular_and_empty_families() -> None:
     assert known.two_passes(2, 0, [2, -1], [], [[], []])
 
 
-def test_expand_reduction_holds_at_concrete_tables_and_checks_hypotheses() -> None:
-    expanded = statement_of(known.expand_reduction.term, "expand_reduction", mathlib=True)
-    assert expanded.goal == (
-        "∀ i : Int, 0 ≤ i → i < m → acc i n = (∑ j ∈ Finset.Ico (0 : ℤ) n, f i j)"
+def test_domain_specific_gpu_and_attention_lemmas_are_evicted_from_core_known() -> None:
+    """Core lanky.known keeps general mathematics; domain libraries plug in via LemmaLibrary."""
+    evicted = {
+        "expand_reduction",
+        "strided_partition_sum",
+        "merged_state",
+        "merge_is_associative",
+        "merge_is_commutative",
+        "merge_with_nothing",
+        "merged_parts",
+    }
+    assert evicted.isdisjoint(set(known.__all__))
+    assert evicted.isdisjoint(set(table.PROOFS))
+    general = {
+        "running_sum",
+        "blocked_sum",
+        "fiber_exchange",
+        "running_sum_between",
+        "rescaled_running_sum_between",
+        "one_more_block",
+    }
+    assert general <= set(known.__all__)
+
+
+def test_plugin_lemma_library_hook_proves_domain_lemmas_and_screens_proofs(
+    asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Downstream packages register pre-proved lemma libraries without modifying core lanky."""
+    from lanky.ledger import Fact
+    from lanky.oracles.known import TableLemmaLibrary
+    from lanky.plugins import registry
+
+    oracle, sent = asked
+
+    @claim
+    def strided_partition_sum(
+        B: Nat, W: Nat, f: Fn[Int, Real], positive: W > 0
+    ) -> sum(f[j] for j in Fin[B]) == sum(
+        sum(f[tid + k * W] for k in Fin[(B + W - 1) // W] if tid + k * W < B)
+        for tid in Fin[W]
+    ):
+        """Domain-specific GPU strided partition lemma shipped by an external plugin."""
+
+    plugin_fact = Fact(
+        id="claim:demo_gpu.known.strided_partition_sum@1",
+        kind="claim",
+        statement=strided_partition_sum.fact().statement,
+        term=strided_partition_sum.term,
+        status=Status.ASSUMED,
+        where="demo_gpu/known.py:1",
+        owner="strided_partition_sum",
     )
+    plugin_proof = "exact rfl"
+    plugin_lib = TableLemmaLibrary(
+        "demo_gpu.known",
+        {"strided_partition_sum": plugin_proof},
+        name="demo_gpu.known",
+    )
+    monkeypatch.setattr(registry, "lemma_libraries", [*registry.lemma_libraries, plugin_lib])
 
-    f = [[1, 2, 3], [4, -1, 5]]
-    acc = [[0, 1, 3, 6], [0, 4, 3, 8]]
-    assert known.expand_reduction(2, 3, acc, f)
-    assert known.expand_reduction(0, 3, [], [])
-    assert known.expand_reduction(2, 0, [[0], [0]], [[], []])
+    assert table.proof_of(plugin_fact) == plugin_proof
+    proved = oracle.establish(plugin_fact)
+    assert proved.status is Status.PROVED
+    assert proved.provenance["tactic"] == plugin_proof
+    assert len(sent) == 1
 
-    # Failing zero initialization or step recurrence raises ConditionNotMet
-    bad_start = [[1, 2, 4, 7], [0, 4, 3, 8]]
-    with pytest.raises(ConditionNotMet, match="starts"):
-        known.expand_reduction(2, 3, bad_start, f)
-    bad_step = [[0, 1, 99, 6], [0, 4, 3, 8]]
-    with pytest.raises(ConditionNotMet, match="adds"):
-        known.expand_reduction(2, 3, bad_step, f)
+    # Screening applies identically to plugin lemma libraries
+    bad_lib = TableLemmaLibrary(
+        "demo_gpu.bad",
+        {"strided_partition_sum": "native_decide"},
+        name="demo_gpu.bad",
+    )
+    bad_fact = Fact(
+        id="claim:demo_gpu.bad.strided_partition_sum@1",
+        kind="claim",
+        statement=plugin_fact.statement,
+        term=plugin_fact.term,
+        status=Status.ASSUMED,
+        where="demo_gpu/bad.py:1",
+        owner="strided_partition_sum",
+    )
+    monkeypatch.setattr(registry, "lemma_libraries", [*registry.lemma_libraries, bad_lib])
+    sent.clear()
+    declined = oracle.establish(bad_fact)
+    assert declined.status is Status.ASSUMED
+    assert "demo_gpu.bad" in declined.provenance["lean_declined"]
+    assert "native_decide" in declined.provenance["lean_declined"]
+    assert not sent
 
 
-@pytest.mark.parametrize(("B", "W"), [(0, 3), (3, 5), (5, 2), (6, 3), (5, 1), (7, 4)])
-def test_strided_partition_sum_never_reads_padding(B: int, W: int) -> None:
-    def value(j: int) -> int:
-        assert 0 <= j < B
-        return 1 << j
+def test_plugin_tactic_strategy_hook_extends_ladder_and_screens_scripts(
+    asked, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Downstream packages can register domain-specific tactic strategies via Registry."""
+    from lanky.oracles.lean import tactic_ladder
+    from lanky.plugins import registry
 
-    assert known.strided_partition_sum(B, W, value)
+    oracle, sent = asked
 
+    class CustomStrategy:
+        name = "demo-custom-strategy"
 
-def test_strided_partition_sum_requires_positive_stride() -> None:
-    with pytest.raises(ConditionNotMet, match="W > 0"):
-        known.strided_partition_sum(0, 0, [])
+        def scripts(self, statement, /, *, refuting: bool = False):
+            if not refuting and statement.name == "demo_goal":
+                return ("-- custom domain tactic\nomega",)
+            return ()
+
+    @claim
+    def demo_goal(n: Nat) -> n + 0 == n:
+        """Simple claim exercising a registered tactic strategy."""
+
+    monkeypatch.setattr(
+        registry, "tactic_strategies", [*registry.tactic_strategies, CustomStrategy()]
+    )
+    stmt = statement_of(demo_goal.term, "demo_goal", mathlib=True)
+    ladder = tactic_ladder(stmt)
+    assert "-- custom domain tactic\nomega" in ladder
+
+    # Unsafe scripts from a plugin strategy are refused before Lean runs
+    class UnsafeStrategy:
+        name = "demo-unsafe-strategy"
+
+        def scripts(self, statement, /, *, refuting: bool = False):
+            return ("native_decide",)
+
+    monkeypatch.setattr(
+        registry, "tactic_strategies", [*registry.tactic_strategies, UnsafeStrategy()]
+    )
+    declined = oracle.establish(demo_goal.fact())
+    assert declined.status is Status.ASSUMED
+    assert "demo-unsafe-strategy" in declined.provenance["lean_declined"]
+    assert "native_decide" in declined.provenance["lean_declined"]
+    assert not sent
 
 
 def test_importing_the_library_pins_nothing_and_starts_no_lean() -> None:

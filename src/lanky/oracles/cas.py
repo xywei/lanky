@@ -63,6 +63,7 @@ import pymbolic.primitives as prim
 from lanky.cas import Untranslatable, check_shape, equations, simplify_difference, sympy_module
 from lanky.deadline import Expired, deadline
 from lanky.ledger import Fact, Status
+from lanky.opaque_parameters import symbols_of
 from lanky.terms import render
 
 __all__ = ["DEFAULT_TIMEOUT", "CasOracle"]
@@ -199,9 +200,12 @@ class CasOracle:
         try:
             with _deadline(seconds, owner):
                 found = equations(fact.term)
+                expand = any(symbol.expand_func for symbol in symbols_of(fact.term))
                 translating = False
                 for equation in found:
-                    difference = simplify_difference(equation.left - equation.right)
+                    difference = simplify_difference(
+                        equation.left - equation.right, expand_func=expand
+                    )
                     if difference != 0:
                         return self._declined(
                             fact,

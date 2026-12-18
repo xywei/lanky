@@ -723,12 +723,16 @@ class ExplainVerb:
             help="explain all facts in the file, including proved ones",
         )
         parser.add_argument(
+            "--format",
+            choices=("text", "json"),
+            default="text",
+            help="output format for stdout (default: text)",
+        )
+        parser.add_argument(
             "--json",
-            nargs="?",
-            const="-",
             default=None,
             metavar="OUT",
-            help="emit structured JSON explanations (to stdout, or to OUT if a path is given)",
+            help="also write structured JSON explanations to OUT (use '-' for stdout)",
         )
         parser.add_argument(
             "--verbose",
@@ -753,16 +757,9 @@ class ExplainVerb:
             return 2
 
         path = getattr(args, "path", None)
+        output_format = getattr(args, "format", "text")
         json_out = getattr(args, "json", None)
-        if (
-            path is None
-            and isinstance(json_out, str)
-            and json_out != "-"
-            and json_out.endswith(".py")
-            and Path(json_out).is_file()
-        ):
-            path = json_out
-            json_out = "-"
+        json_stdout = output_format == "json" or json_out == "-"
 
         if not path:
             print("lanky explain: name a file to explain, as in lanky explain examples/gauss.py")
@@ -771,13 +768,13 @@ class ExplainVerb:
             print(f"lanky explain: no such file: {path}")
             return 2
 
-        if args.verbose and json_out != "-":
+        if args.verbose and not json_stdout:
             for line in oracle_lines():
                 print(line)
             print()
 
         try:
-            ledger = check_path(path, verbose=args.verbose and json_out != "-")
+            ledger = check_path(path, verbose=args.verbose and not json_stdout)
         except RemovedForm as exc:
             where = path
             source = ""
@@ -811,14 +808,15 @@ class ExplainVerb:
         explanations = [explain_fact(entry, ledger=ledger) for entry in selected]
         code = 1 if any(exp.is_failure for exp in explanations) else 0
 
-        if json_out is not None:
+        if json_out is not None or output_format == "json":
             payload = json.dumps(
                 [exp.to_dict() for exp in explanations], indent=2, default=str
             )
-            if json_out == "-":
+            if json_out is not None and json_out != "-":
+                Path(json_out).write_text(payload, encoding="utf-8")
+            if json_stdout:
                 print(payload)
                 return code
-            Path(json_out).write_text(payload, encoding="utf-8")
 
         if not explanations:
             primary = [entry for entry in ledger if not entry.is_reading]
@@ -2285,7 +2283,7 @@ def _row_lean_lines(fact: Fact) -> list[str]:
     term = fact.term
     if term is None or callable(getattr(term, "lean_obligation", None)):
         return []
-    from lanky.oracles.lean import claim_statement
+    from lanky.lean import claim_statement
 
     statement = None
     for mathlib in (False, True):

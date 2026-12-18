@@ -8,30 +8,31 @@ synthesis, and the ``lanky explain`` CLI verb & public Python API.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 import lanky
-from lanky import (
-    FactExplanation,
-    cli,
-    explain_fact,
-    explain_file,
-    suggest_missing_hypotheses,
-)
+import lanky.diagnostics as diagnostics
+from lanky import cli
 from lanky.check import check_path
-from lanky.explain import (
+from lanky.diagnostics import (
+    PROVENANCE_ASSUMPTION,
     PROVENANCE_BRANCH,
     PROVENANCE_KNOWN_LEMMA,
     PROVENANCE_PARAMETER_TYPE,
     PROVENANCE_PRECONDITION,
-    PROVENANCE_SCHEDULE_ASSUMPTION,
+    FactExplanation,
+    explain_fact,
+    explain_file,
+    suggest_missing_hypotheses,
 )
 from lanky.ledger import Fact, Ledger, Status
+from lanky.plugins import registry
 from lanky.prelude import Fin, Fn, Int, Nat, Real
 from lanky.proofs.report import Failure, explain_failure
-from lanky.suggest import suggest_missing_hypotheses as suggest_from_suggest
 from lanky.terms import Forall, Var, log, sqrt
 
 # {{{ helper files
@@ -102,12 +103,33 @@ with positive_n as (n, n_pos):
 # {{{ reverse-mapped diagnostics for OPEN, REFUTED, and PROVED facts
 
 
-def test_public_exports() -> None:
-    assert "explain_fact" in lanky.__all__
-    assert "explain_file" in lanky.__all__
-    assert "FactExplanation" in lanky.__all__
-    assert "suggest_missing_hypotheses" in lanky.__all__
-    assert suggest_from_suggest is suggest_missing_hypotheses
+def test_public_exports_and_acyclic_imports() -> None:
+    diagnostic_exports = {
+        "CounterexampleInfo",
+        "FactExplanation",
+        "HypothesisInfo",
+        "HypothesisSuggestion",
+        "LeanStopInfo",
+        "ParameterInfo",
+        "explain_fact",
+        "explain_file",
+        "suggest_missing_hypotheses",
+    }
+    assert diagnostic_exports <= set(diagnostics.__all__)
+    assert diagnostic_exports.isdisjoint(set(lanky.__all__))
+    # Direct imports from lanky.explain still work, and suggest <-> explain is acyclic
+    for order in (
+        "import lanky.suggest, lanky.explain",
+        "import lanky.explain, lanky.suggest",
+    ):
+        done = subprocess.run(
+            [sys.executable, "-c", f"{order}; print('ok')"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == "ok"
 
 
 def test_explain_refuted_fact_with_counterexample_and_snippet(
@@ -261,16 +283,16 @@ def test_hypothesis_provenance_classification(
     path.write_text(PROVENANCE_FILE, encoding="utf-8")
 
     ledger = check_path(path)
-    # Add a synthetic schedule assumption fact to the ledger and attach it via rests_on
-    sched = Fact(
-        id="assumption:sched.tile@1",
+    # Generic assumption fact in rests_on + generic provenance["assumptions"]
+    generic_assumption = Fact(
+        id="assumption:demo.divisible@1",
         kind="assumption",
         statement="n % 4 == 0",
         status=Status.ASSUMED,
-        owner="tile_kernel",
-        provenance={"label": "assume('n % 4 == 0')"},
+        owner="divisible_check",
+        provenance={"label": "n % 4 == 0"},
     )
-    ledger.add(sched)
+    ledger.add(generic_assumption)
     target = next(f for f in ledger if f.owner == "guarded_claim" and not f.is_reading)
     target = Fact(
         id=target.id,
@@ -279,10 +301,10 @@ def test_hypothesis_provenance_classification(
         term=target.term,
         status=target.status,
         decided_by=target.decided_by,
-        provenance={**target.provenance, "schedule_assumptions": ["tile_size == 4"]},
+        provenance={**target.provenance, "assumptions": ["tile_size == 4"]},
         where=target.where,
         owner=target.owner,
-        rests_on=(*target.rests_on, sched.id),
+        rests_on=(*target.rests_on, generic_assumption.id),
     )
     ledger.add(target)
 
@@ -292,7 +314,7 @@ def test_hypothesis_provenance_classification(
     assert PROVENANCE_PRECONDITION in provs
     assert PROVENANCE_BRANCH in provs
     assert PROVENANCE_KNOWN_LEMMA in provs
-    assert PROVENANCE_SCHEDULE_ASSUMPTION in provs
+    assert PROVENANCE_ASSUMPTION in provs
 
     # Check specific entries
     assert any(
@@ -310,8 +332,61 @@ def test_hypothesis_provenance_classification(
         for h in exp.hypotheses
     )
     assert any(
-        h.provenance == PROVENANCE_SCHEDULE_ASSUMPTION and "n % 4 == 0" in h.proposition
+        h.provenance == PROVENANCE_ASSUMPTION and "n % 4 == 0" in h.proposition
         for h in exp.hypotheses
+    )
+    assert any(
+        h.provenance == PROVENANCE_ASSUMPTION and "tile_size == 4" in h.proposition
+        for h in exp.hypotheses
+    )
+
+    # Custom plugin ProvenanceClassifier hook classifies plugin assumptions cleanly
+    class PluginAssumptionClassifier:
+        name = "demo-schedule-classifier"
+
+        def classify(self, dep: Fact, /) -> str | None:
+            if dep.provenance.get("plugin_tag") == "schedule":
+                return "schedule assumption"
+            return None
+
+        def extra_hypotheses(self, fact: Fact, /):
+            for idx, item in enumerate(fact.provenance.get("plugin_assumptions") or ()):
+                yield (f"plugin_{idx}", item, "schedule assumption", "from plugin")
+
+    plugin_dep = Fact(
+        id="plugin:sched.tile@1",
+        kind="plugin-check",
+        statement="block_size == 16",
+        status=Status.ASSUMED,
+        owner="sched_tile",
+        provenance={"plugin_tag": "schedule"},
+    )
+    ledger.add(plugin_dep)
+    plugin_target = Fact(
+        id=target.id,
+        kind=target.kind,
+        statement=target.statement,
+        term=target.term,
+        status=target.status,
+        decided_by=target.decided_by,
+        provenance={**target.provenance, "plugin_assumptions": ["stride == 1"]},
+        where=target.where,
+        owner=target.owner,
+        rests_on=(*target.rests_on, plugin_dep.id),
+    )
+    monkeypatch.setattr(
+        registry,
+        "provenance_classifiers",
+        [*registry.provenance_classifiers, PluginAssumptionClassifier()],
+    )
+    plugin_exp = explain_fact(plugin_target, ledger=ledger)
+    assert any(
+        h.provenance == "schedule assumption" and "block_size == 16" in h.proposition
+        for h in plugin_exp.hypotheses
+    )
+    assert any(
+        h.provenance == "schedule assumption" and "stride == 1" in h.proposition
+        for h in plugin_exp.hypotheses
     )
 
 
@@ -326,7 +401,14 @@ def test_explain_written_proof_failure_integration() -> None:
             "    D[a] - R[a] == 0",
         ),
         fix="yield by(recurrence, pde)",
+        branch="a >= 2",
+        branch_location="demo.py:40",
+        residual="D[a] - R[a] == 0",
     )
+    record = failure.to_dict()
+    assert record["branch"] == "a >= 2"
+    assert record["branch_location"] == "demo.py:40"
+    assert record["residual"] == "D[a] - R[a] == 0"
     summary = explain_failure(failure)
     assert summary["branches"] == ["a >= 2"]
     assert summary["residual_goal"] == "D[a] - R[a] == 0"
@@ -340,7 +422,7 @@ def test_explain_written_proof_failure_integration() -> None:
         where="demo.py:30",
         owner="step_fail",
         provenance={
-            "proof": {"closed": False, "where": "demo.py:31", "failures": [failure.to_dict()]}
+            "proof": {"closed": False, "where": "demo.py:31", "failures": [record]}
         },
     )
     exp = explain_fact(fact)
@@ -349,7 +431,10 @@ def test_explain_written_proof_failure_integration() -> None:
     assert exp.lean_stop.status == "written proof failed"
     assert exp.lean_stop.residual_goal == "D[a] - R[a] == 0"
     assert any(
-        h.provenance == PROVENANCE_BRANCH and h.proposition == "a >= 2" for h in exp.hypotheses
+        h.provenance == PROVENANCE_BRANCH
+        and h.proposition == "a >= 2"
+        and h.source == "proof branch at demo.py:40"
+        for h in exp.hypotheses
     )
     assert any(
         s.kind == "written_proof_fix" and "yield by(recurrence, pde)" in s.fix
@@ -431,8 +516,10 @@ def test_suggest_missing_nonzero_divisor() -> None:
     nz = [s for s in suggs if s.kind == "nonzero_divisor"]
     assert len(nz) == 1
     assert nz[0].expression == "d != 0"
-    assert "if d != 0:" in nz[0].fix
-    assert "@requires(d != 0)" in nz[0].fix
+    assert "h_d_nonzero: d != 0" in nz[0].fix
+    assert "@claim" in nz[0].fix
+    assert "@requires" not in nz[0].fix
+    assert "if d != 0:" not in nz[0].fix
 
     # Guarded by d != 0 -> no nonzero_divisor suggestion
     @lanky.claim
@@ -532,8 +619,8 @@ def test_cli_explain_json_stdout_and_file(
     path = tmp_path / "mixed.py"
     path.write_text(MIXED_FILE, encoding="utf-8")
 
-    # --json without filename prints pure JSON to stdout
-    code = cli.main(["explain", str(path), "--fact", "needs_positive", "--json"])
+    # --format json prints pure JSON to stdout
+    code = cli.main(["explain", str(path), "--fact", "needs_positive", "--format", "json"])
     out = capsys.readouterr().out
     assert code == 1
     payload = json.loads(out)
@@ -544,14 +631,21 @@ def test_cli_explain_json_stdout_and_file(
     assert item["counterexample"]["assignments"] == {"n": 0}
     assert any(s["kind"] == "positivity" for s in item["suggestions"])
 
-    # --json before path also works
-    code2 = cli.main(["explain", "--json", str(path), "--fact", "gauss_ok"])
+    # --format json before path also works without ambiguity
+    code2 = cli.main(["explain", "--format", "json", str(path), "--fact", "gauss_ok"])
     out2 = capsys.readouterr().out
     assert code2 == 0
     payload2 = json.loads(out2)
     assert len(payload2) == 1 and payload2[0]["owner"] == "gauss_ok"
 
-    # --json OUT writes JSON to OUT and prints human output
+    # --json - writes pure JSON to stdout
+    code_dash = cli.main(["explain", str(path), "--fact", "gauss_ok", "--json", "-"])
+    out_dash = capsys.readouterr().out
+    assert code_dash == 0
+    payload_dash = json.loads(out_dash)
+    assert len(payload_dash) == 1 and payload_dash[0]["owner"] == "gauss_ok"
+
+    # --json OUT writes JSON to OUT and prints human output (matching lanky check)
     json_path = tmp_path / "explain.json"
     code3 = cli.main(["explain", str(path), "--fact", "gauss_ok", "--json", str(json_path)])
     out3 = capsys.readouterr().out

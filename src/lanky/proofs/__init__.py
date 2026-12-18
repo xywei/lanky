@@ -354,8 +354,7 @@ def prove(theorem: Any, fact: Fact, traced: Proof | None = None) -> Fact:
             fact, where, proof, "Lean", f"Lean is not available here ({reason})", ran
         )
     mathlib = oracle.session.mathlib is not None
-    from lanky.lean import UnsupportedTerm
-    from lanky.oracles.lean import claim_statement
+    from lanky.lean import UnsupportedTerm, claim_statement
 
     try:
         as_cited = claim_statement(fact, mathlib).as_cited
