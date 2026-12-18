@@ -179,6 +179,14 @@ def test_explain_normalizes_fin_parentheses_in_sequent_fallback() -> None:
     exp = explain_fact(fact)
     sorts = {p.name: p.sort for p in exp.parameters}
     assert sorts["a"] == "Fn[Fin[n + 1], Real]"
+    # Custom/plugin sort objects whose __str__ prints Fin(n) are normalized too.
+    from lanky.explain import _format_sort
+
+    class _CustomSort:
+        def __str__(self) -> str:
+            return "Tile[Fin(n), Fin(m + 1)]"
+
+    assert _format_sort(_CustomSort()) == "Tile[Fin[n], Fin[m + 1]]"
 
 
 # }}}

@@ -299,47 +299,44 @@ def online_loop(
     of keys: seen[t] counts the keys before it, so seen[t + 1] = seen[t] + width[t]."""
 
 
-with online_loop as (
-    T, first, s, v, width, seen, m, l, O, start_empty, keys_seen, rescale_l, rescale_O
+@claim(under=online_loop)
+def every_key_seen() -> all(
+    state_of_keys_after(first, seen[t], s, v, m[t], l[t], O[t]) for t in Fin[T + 1]
 ):
+    """After t blocks, (m[t], l[t], O[t]) is the state of the seen[t] keys from ``first``."""
+    for t in every_key_seen.conclusion.domain:
+        if t == 0:
+            yield by(start_empty)
+        else:
+            assert seen[t] == seen[t - 1] + width[t - 1], by(keys_seen[t - 1])
+            yield by(
+                every_key_seen.conclusion[t - 1],
+                rescale_l[t - 1],
+                rescale_O[t - 1],
+                online_step(
+                    first,
+                    seen[t - 1],
+                    width[t - 1],
+                    seen[t],
+                    s,
+                    v,
+                    m[t - 1],
+                    l[t - 1],
+                    O[t - 1],
+                    m[t],
+                    l[t],
+                    O[t],
+                ),
+            )
 
-    @claim
-    def every_key_seen() -> all(
-        state_of_keys_after(first, seen[t], s, v, m[t], l[t], O[t]) for t in Fin[T + 1]
-    ):
-        """After t blocks, (m[t], l[t], O[t]) is the state of the seen[t] keys from ``first``."""
-        for t in every_key_seen.conclusion.domain:
-            if t == 0:
-                yield by(start_empty)
-            else:
-                assert seen[t] == seen[t - 1] + width[t - 1], by(keys_seen[t - 1])
-                yield by(
-                    every_key_seen.conclusion[t - 1],
-                    rescale_l[t - 1],
-                    rescale_O[t - 1],
-                    online_step(
-                        first,
-                        seen[t - 1],
-                        width[t - 1],
-                        seen[t],
-                        s,
-                        v,
-                        m[t - 1],
-                        l[t - 1],
-                        O[t - 1],
-                        m[t],
-                        l[t],
-                        O[t],
-                    ),
-                )
 
-    @claim
-    def online_softmax() -> O[T] / l[T] == softmax_after(s, v, first, seen[T]):
-        """After the T blocks, O / l is attention over every key the blocks held."""
-        assert O[T] / l[T] == outputs_after(s, v, first, seen[T], m[T]) / weights_after(
-            s, first, seen[T], m[T]
-        ), by(every_key_seen.conclusion[T])
-        return by(any_offset_after)
+@claim(under=online_loop)
+def online_softmax() -> O[T] / l[T] == softmax_after(s, v, first, seen[T]):
+    """After the T blocks, O / l is attention over every key the blocks held."""
+    assert O[T] / l[T] == outputs_after(s, v, first, seen[T], m[T]) / weights_after(
+        s, first, seen[T], m[T]
+    ), by(every_key_seen.conclusion[T])
+    return by(any_offset_after)
 
 
 # }}}
@@ -615,48 +612,45 @@ def online_loop_with_sink(
     that is the kernel's start (m, l, O) = (z, 1, 0)."""
 
 
-with online_loop_with_sink as (
-    T, first, s, v, z, width, seen, m, l, O, start_with_the_sink, keys_seen, rescale_l, rescale_O
+@claim(under=online_loop_with_sink)
+def every_key_seen_with_sink() -> all(
+    state_with_sink_after(first, seen[t], s, v, z, m[t], l[t], O[t]) for t in Fin[T + 1]
 ):
+    """After t blocks, the state holds the sink and the seen[t] keys from ``first``."""
+    for t in every_key_seen_with_sink.conclusion.domain:
+        if t == 0:
+            yield by(start_with_the_sink)
+        else:
+            assert seen[t] == seen[t - 1] + width[t - 1], by(keys_seen[t - 1])
+            yield by(
+                every_key_seen_with_sink.conclusion[t - 1],
+                rescale_l[t - 1],
+                rescale_O[t - 1],
+                sink_step(
+                    first,
+                    seen[t - 1],
+                    width[t - 1],
+                    seen[t],
+                    s,
+                    v,
+                    z,
+                    m[t - 1],
+                    l[t - 1],
+                    O[t - 1],
+                    m[t],
+                    l[t],
+                    O[t],
+                ),
+            )
 
-    @claim
-    def every_key_seen_with_sink() -> all(
-        state_with_sink_after(first, seen[t], s, v, z, m[t], l[t], O[t]) for t in Fin[T + 1]
-    ):
-        """After t blocks, the state holds the sink and the seen[t] keys from ``first``."""
-        for t in every_key_seen_with_sink.conclusion.domain:
-            if t == 0:
-                yield by(start_with_the_sink)
-            else:
-                assert seen[t] == seen[t - 1] + width[t - 1], by(keys_seen[t - 1])
-                yield by(
-                    every_key_seen_with_sink.conclusion[t - 1],
-                    rescale_l[t - 1],
-                    rescale_O[t - 1],
-                    sink_step(
-                        first,
-                        seen[t - 1],
-                        width[t - 1],
-                        seen[t],
-                        s,
-                        v,
-                        z,
-                        m[t - 1],
-                        l[t - 1],
-                        O[t - 1],
-                        m[t],
-                        l[t],
-                        O[t],
-                    ),
-                )
 
-    @claim
-    def sink_softmax() -> O[T] / l[T] == softmax_with_sink_after(s, v, first, seen[T], z):
-        """After the T blocks, O / l is attention with the sink over every key the blocks held."""
-        assert O[T] / l[T] == outputs_after(s, v, first, seen[T], m[T]) / (
-            exp(z - m[T]) + weights_after(s, first, seen[T], m[T])
-        ), by(every_key_seen_with_sink.conclusion[T])
-        return by(sink_any_offset_after)
+@claim(under=online_loop_with_sink)
+def sink_softmax() -> O[T] / l[T] == softmax_with_sink_after(s, v, first, seen[T], z):
+    """After the T blocks, O / l is attention with the sink over every key the blocks held."""
+    assert O[T] / l[T] == outputs_after(s, v, first, seen[T], m[T]) / (
+        exp(z - m[T]) + weights_after(s, first, seen[T], m[T])
+    ), by(every_key_seen_with_sink.conclusion[T])
+    return by(sink_any_offset_after)
 
 
 @claim

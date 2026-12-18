@@ -63,7 +63,8 @@ import dis
 import inspect
 import os
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
@@ -79,6 +80,8 @@ __all__ = [
     "Conditions",
     "Under",
     "anything_bound",
+    "assume_under",
+    "assuming_in_force",
     "bound_by",
     "condition",
     "in_force",
@@ -147,6 +150,34 @@ _BOUND: dict[tuple[int, str], tuple[dict, Any, Any]] = {}
 def in_force() -> tuple[Under, ...]:
     """What the ``with`` blocks running here assume, outermost first."""
     return _IN_FORCE.get()
+
+
+@contextmanager
+def assuming_in_force(entries: tuple[Under, ...]) -> Iterator[None]:
+    """Temporarily set ``entries`` as the active :func:`in_force` tuple."""
+    token = _IN_FORCE.set(entries)
+    try:
+        yield
+    finally:
+        _IN_FORCE.reset(token)
+
+
+def assume_under(
+    outer: Sequence[Under],
+    items: Sequence[Assuming],
+) -> tuple[Under, ...]:
+    """Validate and append ``items`` (from ``@claim(under=...)``) after ``outer``.
+
+    Applies the same composition rules as nested ``with`` statements: no
+    condition assumed twice, every condition an assumed claim or its
+    ``.conditions`` requires already in force (either from an enclosing
+    ``with`` block or earlier in ``under=``), and no name collision except a
+    shared variable declared with the same sort.
+    """
+    active = list(outer)
+    for assumed in items:
+        active.append(assumed._make_under(active, via_with=False))
+    return tuple(active)
 
 
 def anything_bound() -> bool:
@@ -260,6 +291,50 @@ class Assuming:
             stack = self.__dict__["_with_tokens"] = []
         return stack
 
+    def _make_under(self, outer: Sequence[Under], *, via_with: bool) -> Under:
+        """Build an :class:`Under` entry for ``self`` after ``outer``, validating composition."""
+        line = with_line(self) if via_with else f"@claim(under={self.__name__})"
+        if any(entry.condition is self for entry in outer):
+            if via_with:
+                raise TypeError(
+                    f"{line} is inside a with block of {self.__name__} already; a claim "
+                    f"inside it holds under {self.__name__} once"
+                )
+            raise TypeError(
+                f"{line} assumes {self.__name__}, which is already in force here; a claim "
+                f"holds under {self.__name__} once"
+            )
+        missing = [
+            needed
+            for needed in self.required
+            if not any(entry.condition is needed for entry in outer)
+        ]
+        if missing:
+            raise TypeError(
+                self._not_in_force(missing, line)
+                if via_with
+                else self._not_in_force_under(missing, line)
+            )
+        values: list[tuple[str, Any]] = []
+        sorts = dict(self.assumed_variables)
+        props = dict(self.assumed_hypotheses)
+        for name in self.names:
+            for entry in outer:
+                if name not in entry.parts:
+                    continue
+                other = entry.condition
+                theirs = dict(other.assumed_variables).get(name)
+                if name in sorts and theirs is not None and str(theirs) == str(sorts[name]):
+                    continue  # one variable both are about
+                where = f"with {other.__name__}" if via_with else other.__name__
+                raise TypeError(
+                    f"{line} binds {name}, which {where} binds already, "
+                    f"as {other.signature} names it; give one of the two another name"
+                )
+            value = Var(name) if name in sorts else props[name]
+            values.append((name, value))
+        return Under(self, tuple(values))
+
     def __enter__(self) -> tuple[Any, ...]:
         """Put it in force, and bind its variables and named conditions.
 
@@ -286,40 +361,13 @@ class Assuming:
         if targets is not None and not bare and not nothing and targets != list(names):
             raise TypeError(self._wrong_targets(targets, line))
         outer = in_force()
-        if any(entry.condition is self for entry in outer):
-            raise TypeError(
-                f"{line} is inside a with block of {self.__name__} already; a claim "
-                f"inside it holds under {self.__name__} once"
-            )
-        missing = [
-            needed
-            for needed in self.required
-            if not any(entry.condition is needed for entry in outer)
-        ]
-        if missing:
-            raise TypeError(self._not_in_force(missing, line))
-        values: list[tuple[str, Any]] = []
-        sorts = dict(self.assumed_variables)
-        props = dict(self.assumed_hypotheses)
-        for name in names:
-            for entry in outer:
-                if name not in entry.parts:
-                    continue
-                other = entry.condition
-                theirs = dict(other.assumed_variables).get(name)
-                if name in sorts and theirs is not None and str(theirs) == str(sorts[name]):
-                    continue  # one variable both are about
-                raise TypeError(
-                    f"{line} binds {name}, which with {other.__name__} binds already, "
-                    f"as {other.signature} names it; give one of the two another name"
-                )
-            value = Var(name) if name in sorts else props[name]
-            values.append((name, value))
+        entry = self._make_under(outer, via_with=True)
+        values = entry.values
         if frame.f_locals is frame.f_globals:
             # a module's top level, where a claim after the block could read them
             for name, value in values:
                 _BOUND[(id(frame.f_globals), name)] = (frame.f_globals, value, self)
-        self._token_stack().append(_IN_FORCE.set((*outer, Under(self, tuple(values)))))
+        self._token_stack().append(_IN_FORCE.set((*outer, entry)))
         if bare:
             return values[0][1]
         return tuple(value for _, value in values)
@@ -339,6 +387,16 @@ class Assuming:
         return (
             f"{line} assumes {owner.__name__}, which holds under {held}, and {held} is "
             f"not in force here; write with {', '.join(lines)}:"
+        )
+
+    def _not_in_force_under(self, missing: Sequence[Any], line: str) -> str:
+        """Why ``@claim(under=...)`` refuses a claim or its conditions without its prerequisites."""
+        owner = getattr(self, "claim", self)
+        held = ", ".join(needed.__name__ for needed in missing)
+        items = ", ".join(needed.__name__ for needed in (*missing, self))
+        return (
+            f"{line} assumes {owner.__name__}, which holds under {held}, and {held} is "
+            f"not in force here; write @claim(under=({items}))"
         )
 
     def _wrong_targets(self, targets: list[str] | str, line: str) -> str:

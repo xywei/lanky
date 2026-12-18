@@ -1393,6 +1393,268 @@ def test_the_quickstart_shows_the_ledger_of_the_upwind_example(capsys, monkeypat
 # }}}
 
 
+# {{{ @claim(under=...)
+
+
+def test_claim_under_single_condition_matches_with_block(tmp_path) -> None:
+    """``@claim(under=cond)`` produces the same statement, draws, faithfulness, and native call."""
+    source = HEAD + textwrap.dedent(
+        '''
+        @condition
+        def cfl(nu: Real, stable: (0 <= nu) & (nu <= 1)):
+            """The Courant number lies in [0, 1]."""
+
+
+        @claim(under=cfl)
+        def convex_weight(u0: Real, u1: Real) -> (
+            (u0 - nu * (u0 - u1) - u0) * (u0 - nu * (u0 - u1) - u1) <= 0
+        ):
+            """One upwind step lands between u0 and u1."""
+
+
+        @claim(under=cfl, cite="LeVeque, Finite Volume Methods")
+        def cited_under_cfl() -> nu >= 0:
+            """Cited claim under a condition."""
+        '''
+    )
+    mod = _module(tmp_path, source, "under_single")
+    cw = mod.convex_weight
+    assert cw.held_under == (mod.cfl,)
+    assert [name for name, _ in cw.variables] == ["nu", "u0", "u1"]
+    assert [name for name, _ in cw.hypotheses] == ["stable"]
+    assert [name for name, _ in cw.own_variables] == ["u0", "u1"]
+    assert cw.own_hypotheses == ()
+    assert cw.statement.startswith("under cfl (stable): u0 : Real, u1 : Real |- ")
+    assert cw.cited_under == "under cfl"
+    assert cw.report().ok
+    assert cw.faithful_fact().status is Status.TESTED
+    # native call takes condition variables first, then own variables
+    assert cw(Fraction(1, 2), 1, 3) is True
+    assert cw(nu=Fraction(1, 2), u0=1, u1=3) is True
+    with pytest.raises(ConditionNotMet, match="its condition stable of cfl"):
+        cw(nu=2, u0=1, u1=3)
+    # cited claim under a condition
+    cited = mod.cited_under_cfl
+    assert cited.held_under == (mod.cfl,)
+    assert cited.fact().is_cited
+    assert cited.statement == "under cfl (stable): nu >= 0"
+
+
+def test_claim_under_multiple_conditions_and_claim_parts(tmp_path) -> None:
+    """``@claim(under=(c1, c2))``, ``.conditions``, whole claims, and combining with ``with``."""
+    source = HEAD + textwrap.dedent(
+        '''
+        @condition
+        def forward(h: Int, positive: h > 0):
+            """Positive step."""
+
+
+        @condition
+        def upper(h: Int, cap: h <= 10):
+            """Bounded step, sharing h with forward."""
+
+
+        @claim(under=(forward, upper))
+        def both_bounds() -> (h > 0) & (h <= 10):
+            """Holds under both conditions; shared h appears once."""
+            return by(positive, cap)
+
+
+        @claim(under=forward)
+        def moves(x: Int, small: x <= 3) -> x + h > x:
+            """One step moves forward."""
+            return by(positive)
+
+
+        @claim(under=(forward, moves.conditions))
+        def below() -> x - h < 3:
+            """Assumes moves's conditions without its goal."""
+            return by(positive, small)
+
+
+        @claim(under=(forward, moves))
+        def twice() -> x + 2 * h > x:
+            """Assumes moves whole (rests on moves and binds its goal)."""
+            assert x + 2 * h == (x + h) + h
+            return by(moves, positive)
+
+
+        with forward as (h, positive):
+
+            @claim(under=upper)
+            def mixed_with_and_under() -> h <= 10:
+                """Combines an enclosing with block and @claim(under=...)."""
+                return by(cap)
+        '''
+    )
+    mod = _module(tmp_path, source, "under_multi")
+    assert [name for name, _ in mod.both_bounds.variables] == ["h"]
+    assert [name for name, _ in mod.both_bounds.hypotheses] == ["positive", "cap"]
+    assert mod.both_bounds.held_under == (mod.forward, mod.upper)
+    assert mod.both_bounds.report().ok
+    assert mod.both_bounds.faithful_fact().status is Status.TESTED
+
+    assert mod.below.held_under == (mod.forward, mod.moves.conditions)
+    assert mod.below.uses == ()
+    assert [name for name, _ in mod.below.hypotheses] == ["positive", "small"]
+    assert mod.below.report().ok
+    assert mod.below.faithful_fact().status is Status.TESTED
+
+    assert mod.twice.held_under == (mod.forward, mod.moves)
+    assert mod.twice.uses == (mod.moves.fact_id,)
+    assert [name for name, _ in mod.twice.hypotheses] == ["positive", "small", "moves"]
+    assert mod.twice.report().ok
+    assert mod.twice.faithful_fact().status is Status.TESTED
+
+    assert mod.mixed_with_and_under.held_under == (mod.forward, mod.upper)
+    assert [name for name, _ in mod.mixed_with_and_under.variables] == ["h"]
+    assert [name for name, _ in mod.mixed_with_and_under.hypotheses] == ["positive", "cap"]
+
+
+def test_claim_under_written_proof_tracing_native_and_sibling_citation(tmp_path) -> None:
+    """Written proofs under ``@claim(under=...)`` trace, run natively, and cite siblings."""
+    source = HEAD + textwrap.dedent(
+        '''
+        @condition
+        def shift(n: Nat, m: Nat, pos: m > 0):
+            """A positive shift m and length n."""
+
+
+        @claim(under=shift)
+        def stepped() -> all(k + m > k for k in Nat):
+            """Adding m moves strictly forward."""
+            for k in stepped.conclusion.domain:
+                yield by(pos)
+
+
+        @claim(under=shift)
+        def uses_sibling() -> n + m > n:
+            """Cites sibling stepped.conclusion[n] without repeating shift inputs."""
+            return by(stepped.conclusion[n])
+        '''
+    )
+    mod = _module(tmp_path, source, "under_proof")
+    proof1 = trace_proof(mod.stepped)
+    assert len(proof1.leaves) == 1
+    proof2 = trace_proof(mod.uses_sibling)
+    assert len(proof2.leaves) == 1
+    # native execution injects condition variables and hypotheses into the body
+    mod.stepped.run_proof(n=3, m=2)
+    mod.uses_sibling.run_proof(n=3, m=2)
+    assert mod.stepped.faithful_fact().status is Status.TESTED
+    assert mod.uses_sibling.faithful_fact().status is Status.TESTED
+
+
+def test_claim_under_can_be_used_after_with_block_of_same_condition(tmp_path) -> None:
+    """A claim after ``with cond as (...):`` that explicitly passes ``under=cond`` is accepted."""
+    source = HEAD + textwrap.dedent(
+        '''
+        @condition
+        def forward(h: Int, positive: h > 0):
+            """Positive step."""
+
+
+        with forward as (h, positive):
+
+            @claim
+            def first() -> h > 0:
+                """Inside with."""
+                return by(positive)
+
+
+        @claim(under=forward)
+        def second() -> h + 1 > 1:
+            """After with, using @claim(under=forward)."""
+            return by(positive)
+        '''
+    )
+    mod = _module(tmp_path, source, "under_after_with")
+    assert mod.second.held_under == (mod.forward,)
+    assert mod.second.report().ok
+
+
+def test_claim_under_refusals(tmp_path) -> None:
+    """Bad ``under=`` values, duplicates, missing prerequisites, conflicts, and bound params."""
+    head = HEAD + textwrap.dedent(
+        '''
+        @condition
+        def forward(h: Int, positive: h > 0):
+            """Positive step."""
+
+
+        @condition
+        def conflicting(h: Real, pos2: h > 0):
+            """Same variable name h with a different sort."""
+
+
+        @claim(under=forward)
+        def moves(x: Int, small: x <= 3) -> x + h > x:
+            """Depends on forward."""
+        '''
+    )
+    assert "under=None" in _refused(
+        tmp_path, head + "\n@claim(under=None)\ndef bad(x: Int) -> x == x:\n    pass\n"
+    )
+    assert "under= takes a @condition" in _refused(
+        tmp_path, head + '\n@claim(under="forward")\ndef bad(x: Int) -> x == x:\n    pass\n'
+    )
+    assert "is none of them" in _refused(
+        tmp_path, head + "\n@claim(under=[42])\ndef bad(x: Int) -> x == x:\n    pass\n"
+    )
+    assert "already in force here" in _refused(
+        tmp_path,
+        head + "\n@claim(under=(forward, forward))\ndef bad() -> h > 0:\n    pass\n",
+    )
+    assert "write @claim(under=(forward, moves))" in _refused(
+        tmp_path, head + "\n@claim(under=moves)\ndef bad() -> x + h > x:\n    pass\n"
+    )
+    assert "binds h, which forward binds already" in _refused(
+        tmp_path,
+        head + "\n@claim(under=(forward, conflicting))\ndef bad() -> h > 0:\n    pass\n",
+    )
+    assert "drop the parameter h" in _refused(
+        tmp_path,
+        head + "\n@claim(under=forward)\ndef bad(h: Int) -> h > 0:\n    pass\n",
+    )
+    assert "under=forward" in _refused(
+        tmp_path, head + "\n@claim(forward)\ndef bad() -> h > 0:\n    pass\n"
+    )
+
+
+def test_lean_checks_written_proof_under_claim_under_decorator(tmp_path) -> None:
+    """Lean verifies a written proof declared with ``@claim(under=...)`` end to end."""
+    _lean_or_skip()
+    source = HEAD + textwrap.dedent(
+        '''
+        @condition
+        def shift(n: Nat, m: Nat, pos: m > 0):
+            """A positive shift."""
+
+
+        @claim(under=shift)
+        def stepped() -> all(k + m > k for k in Nat):
+            """Adding m moves strictly forward."""
+            for k in stepped.conclusion.domain:
+                yield by(pos)
+
+
+        @claim(under=shift)
+        def uses_sibling() -> n + m > n:
+            """Cites sibling stepped.conclusion[n]."""
+            return by(stepped.conclusion[n])
+        '''
+    )
+    path = tmp_path / "lean_under_decorator.py"
+    path.write_text(textwrap.dedent(source), encoding="utf-8")
+    ledger = check_path(path)
+    rows = {fact.owner: fact for fact in claims(ledger)}
+    assert rows["stepped"].status is Status.PROVED
+    assert rows["uses_sibling"].status is Status.PROVED
+
+
+# }}}
+
+
 def test_lanky_exports_condition() -> None:
     import lanky
 

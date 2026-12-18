@@ -55,6 +55,8 @@ from lanky.conditions import (
     Conditions,
     _call_arguments,
     _holds_term,
+    assume_under,
+    assuming_in_force,
     with_clause,
     with_line,
 )
@@ -83,7 +85,6 @@ __all__ = [
     "Claim",
     "ClaimTheory",
     "Theorem",
-    "TheoremTheory",
     "axiom",
     "claim",
     "fact_ids",
@@ -102,6 +103,41 @@ def _module_of(fn: Any) -> str:
     code = getattr(fn, "__code__", None)
     derived = module_name(code.co_filename) if code is not None else None
     return derived or getattr(fn, "__module__", "") or ""
+
+
+def _under_entries(under: Any) -> tuple[Assuming, ...]:
+    """Validate and normalize the ``under=`` argument to ``@claim(under=...)``.
+
+    Accepts a single :class:`~lanky.conditions.Assuming` (a ``@condition``,
+    another claim's ``.conditions``, or a whole ``@claim``), or a sequence of
+    them. Refuses ``None`` and anything else with a ``TypeError``.
+    """
+    if under is None:
+        raise TypeError(
+            "under=None names no condition, which is what a name bound to nothing by "
+            "mistake holds; a claim that holds under nothing leaves under= out"
+        )
+    if isinstance(under, Assuming):
+        return (under,)
+    if isinstance(under, str | bytes):
+        raise TypeError(
+            "under= takes a @condition, a claim's .conditions, or a @claim "
+            f"(or a tuple/list of them); got {under!r}"
+        )
+    try:
+        items = tuple(under)
+    except TypeError:
+        raise TypeError(
+            "under= takes a @condition, a claim's .conditions, or a @claim "
+            f"(or a tuple/list of them); got {under!r}"
+        ) from None
+    for item in items:
+        if not isinstance(item, Assuming):
+            raise TypeError(
+                "under= takes a @condition, a claim's .conditions, or a @claim; "
+                f"{item!r} is none of them"
+            )
+    return items
 
 
 def _entries(uses: Any) -> tuple[Any, ...]:
@@ -368,7 +404,7 @@ class Claim(Assuming):
     #: What a refusal of ``with`` calls its parts.
     what = "variables and conditions"
 
-    def __init__(self, fn: Any, *, uses: Any = ()) -> None:
+    def __init__(self, fn: Any, *, uses: Any = (), under: Any = ()) -> None:
         self.fn = fn
         functools.update_wrapper(self, fn)
         from lanky.opaque_parameters import cited
@@ -379,13 +415,16 @@ class Claim(Assuming):
         from lanky.conditions import in_force
         from lanky.faithful import capture
 
-        self.under = in_force()
+        outer = in_force()
+        extra = _under_entries(under)
+        self.under = assume_under(outer, extra) if extra else outer
+        explicit_under = frozenset(id(item) for item in extra)
         bound = _bound_values(self.under)
         parts = [name for entry in self.under for name in entry.parts]
         self.bound = tuple(dict.fromkeys((*bound, *parts)))
         rests = [fact for entry in self.under for fact in entry.condition.rests_on]
         self.uses = tuple(dict.fromkeys((*given, *rests)))
-        _refuse_a_bound_parameter(fn, self.under)
+        _refuse_a_bound_parameter(fn, self.under, explicit_under=explicit_under)
         #: Each hypothesis written as a call of a condition, ``ok: cfl(c, dt, h)``,
         #: by its name: the text as written, which the statement prints.
         self.written: dict[str, str] = {}
@@ -397,7 +436,11 @@ class Claim(Assuming):
         # changes what it reads
         self.snapshot = capture(fn, bound=(*self.bound, *(name for name, _ in brought)))
         self.namespace = self.snapshot.namespace
-        annotations = evaluate_annotations(fn, bound or None)
+        if extra:
+            with assuming_in_force(self.under):
+                annotations = evaluate_annotations(fn, bound or None)
+        else:
+            annotations = evaluate_annotations(fn, bound or None)
         self.goal = annotations.pop("return", None)
         if self.goal is None:
             code = fn.__code__
@@ -1175,14 +1218,17 @@ def _where(fn: Any) -> str:
     return f"{name} at {os.path.basename(code.co_filename)}:{code.co_firstlineno}"
 
 
-def _refuse_a_bound_parameter(fn: Any, under: Any) -> None:
-    """Refuse a claim in a ``with`` block that declares one of the block's names itself.
+def _refuse_a_bound_parameter(
+    fn: Any, under: Any, *, explicit_under: frozenset[int] = frozenset()
+) -> None:
+    """Refuse a claim under a condition that declares one of its bound names itself.
 
-    ``with away_from_zero as (alpha, beta, nonzero):`` binds ``alpha``, and
-    the claims in the block take it from there; a parameter ``alpha`` would
-    be a second variable of the same name, and which one an annotation means
-    would not show. A whole claim assumed by ``with`` holds in the block
-    under its own name, which a parameter cannot take either.
+    ``with away_from_zero as (alpha, beta, nonzero):`` and
+    ``@claim(under=away_from_zero)`` both bind ``alpha``, and the claim takes
+    it from there; a parameter ``alpha`` would be a second variable of the
+    same name, and which one an annotation means would not show. A whole claim
+    assumed via ``with`` or ``under=`` holds under its own name, which a
+    parameter cannot take either.
     """
     if not under:
         return
@@ -1191,6 +1237,12 @@ def _refuse_a_bound_parameter(fn: Any, under: Any) -> None:
         for name in entry.parts:
             if name in parameters:
                 condition = entry.condition
+                if id(condition) in explicit_under:
+                    raise TypeError(
+                        f"{_where(fn)}: {name} is {condition.__name__}'s, which "
+                        f"@claim(under={condition.__name__}) assumes for {fn.__name__}; "
+                        f"drop the parameter {name}"
+                    )
                 raise TypeError(
                     f"{_where(fn)}: {name} is {condition.__name__}'s, which with "
                     f"{with_clause(condition)} assumes for every "
@@ -1390,10 +1442,10 @@ class CitedClaim(Claim):
 
     kind = "cited"
 
-    def __init__(self, fn: Any, *, cite: Any, uses: Any = ()) -> None:
+    def __init__(self, fn: Any, *, cite: Any, uses: Any = (), under: Any = ()) -> None:
         name = getattr(fn, "__qualname__", None) or getattr(fn, "__name__", None) or repr(fn)
         self.cite = _citation(name, cite)
-        super().__init__(fn, uses=uses)
+        super().__init__(fn, uses=uses, under=under)
 
     def fact(self, reading: Fact | None = None) -> Fact:
         """This claim as a ledger entry: ``assumed``, with its source."""
@@ -1443,16 +1495,12 @@ class ClaimTheory:
         return (obj.fact(reading), reading)
 
 
-#: lanky 0.5's name of the theory.
-TheoremTheory = ClaimTheory
-
 #: The theory itself, also usable as the ``@claim`` decorator.
 claim_theory = ClaimTheory()
-theorem_theory = claim_theory
 registry.register_theory(claim_theory)
 
 
-def claim(fn: Any = None, /, *, cite: Any = None, uses: Any = ()) -> Any:
+def claim(fn: Any = None, /, *, cite: Any = None, uses: Any = (), under: Any = ()) -> Any:
     """Turn a typed function into a :class:`Claim` and register it.
 
     Parameters annotated with sorts are the variables, parameters annotated
@@ -1463,14 +1511,20 @@ def claim(fn: Any = None, /, *, cite: Any = None, uses: Any = ()) -> Any:
         def gauss(n: Nat) -> 2 * sum(i for i in Fin[n + 1]) == n * (n + 1):
             \"\"\"Twice the sum of the first n numbers is n times n + 1.\"\"\"
 
-    Written bare, ``@claim``; with the facts the claim rests on,
+    Written bare, ``@claim``; under a named :func:`~lanky.conditions.condition`
+    (or another claim's ``.conditions`` or a whole claim, or a tuple/list of
+    them), ``@claim(under=cfl)`` or ``@claim(under=(cfl, mesh))``, which binds
+    every variable and named condition of those assumptions into the claim's
+    annotations and proof body without repeating their parameter list (needs
+    ``from __future__ import annotations``); with the facts the claim rests on,
     ``@claim(uses=[jump, compact])``: claims, facts or fact ids (see
     :func:`fact_ids`), which become its fact's ``rests_on``; and on a source,
     ``@claim(cite="Ahlfors 1979, ch. 5")``, a :class:`CitedClaim`, which
     lanky takes on that source and never establishes. A bad entry is refused
     where the decorator is written, not when the file is checked, and so is a
     positional argument that is not the function to decorate:
-    ``@claim(gauss)`` is ``@claim(uses=[gauss])`` written wrong, and
+    ``@claim(gauss)`` is ``@claim(uses=[gauss])`` written wrong,
+    ``@claim(cfl)`` is ``@claim(under=cfl)`` written wrong, and
     ``@claim("Kress")`` is ``@claim(cite="Kress")``.
 
     Raises:
@@ -1481,13 +1535,16 @@ def claim(fn: Any = None, /, *, cite: Any = None, uses: Any = ()) -> Any:
     _refuse_inside_a_proof(fn)
     _refuse_a_misplaced_argument(fn)
     rests_on = fact_ids(uses)
+    assumed = _under_entries(under)
     if cite is not None:
         _citation("@claim", cite)
 
     def decorate(fn: Any) -> Claim:
         if cite is not None:
-            return registry.register_object(CitedClaim(fn, cite=cite, uses=rests_on))
-        return registry.register_object(Claim(fn, uses=rests_on))
+            return registry.register_object(
+                CitedClaim(fn, cite=cite, uses=rests_on, under=assumed)
+            )
+        return registry.register_object(Claim(fn, uses=rests_on, under=assumed))
 
     return decorate if fn is None else decorate(fn)
 
@@ -1555,6 +1612,11 @@ def _refuse_a_misplaced_argument(fn: Any) -> None:
         raise TypeError(
             f'@claim decorates a typed function, and {fn!r} is not one; a claim\'s source '
             f'goes in cite="..."'
+        )
+    if isinstance(fn, Condition | Conditions):
+        raise TypeError(
+            f"@claim decorates a typed function, and {fn!r} is not one; what a claim holds "
+            f"under goes in under={fn.__name__}"
         )
     raise TypeError(
         f"@claim decorates a typed function, and {fn!r} is not one; what a claim rests on "
