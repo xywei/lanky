@@ -60,3 +60,76 @@ testers for it while preserving the first verdict, decider and sample counts.
 A later counterexample is recorded as a semantics disagreement. Zero coverage
 triggers the existing guard-emptiness check and warning; it is not by itself a
 proof that the goal is vacuous.
+
+## Plugin extension hooks
+
+Alongside `Theory`, `Oracle`, `Executor`, and `Verb`, `lanky` provides three
+general-purpose extension protocols in `lanky.plugins` so downstream packages
+can add domain-specific Lean lemmas, tactic strategies, and diagnostic
+classifiers without modifying core `lanky`:
+
+| Protocol | `Registry` method | Entry-point group | Purpose |
+| --- | --- | --- | --- |
+| `Theory` | `register_theory` | `lanky.theories` | Statement vocabulary and decorators (`module_facts` via `ModuleFactProvider`). |
+| `Oracle` | `register_oracle` | `lanky.oracles` | Fact checker (`can_establish`, `establish`, `trust_class`). |
+| `Executor` | `register_executor` | `lanky.executors` | Runtime execution backend for decorated objects. |
+| `Verb` | `register_verb` | `lanky.verbs` | Custom `lanky <verb>` CLI subcommands. |
+| `LemmaLibrary` | `register_lemma_library` | `lanky.lemma_libraries` | Pre-proved Lean tactic proofs for a module's claims. |
+| `TacticStrategy` | `register_tactic_strategy` | `lanky.tactic_strategies` | Candidate Lean tactic scripts tried by the Lean tactic ladder. |
+| `ProvenanceClassifier` | `register_provenance_classifier` | `lanky.provenance_classifiers` | Dependency provenance labels and extra hypotheses for `lanky explain`. |
+
+Each entry point in `pyproject.toml` may point to either an instance or a
+no-argument class (which `Registry.load_entry_points()` instantiates). Plugins
+are deduplicated by their `name` attribute unless registered with
+`replace=True`.
+
+### Pre-proved lemma libraries (`LemmaLibrary`)
+
+Keep domain-specific mathematical lemmas in downstream packages rather than
+core `lanky.known`. A `LemmaLibrary` exposes `name: str`, `module: str`, and
+`proof_of(fact) -> str | None`. For table-backed libraries, use
+`TableLemmaLibrary` or `register_lemma_library` from `lanky.oracles.known`:
+
+```python
+from lanky.oracles.known import TableLemmaLibrary, register_lemma_library
+
+PROOFS = {
+    "my_identity": "ring",
+}
+
+# Register in-process (or expose `TableLemmaLibrary("my_pkg.known", PROOFS)`
+# under the `lanky.lemma_libraries` entry-point group):
+register_lemma_library("my_pkg.known", PROOFS)
+```
+
+`TableLemmaLibrary` matches claims whose fact ID starts with
+`claim:<module>.<owner>@` and whose owner appears in `proofs`. Every non-`None`
+script returned by `proof_of` is screened by `lanky.audit.screen(..., library=True)`
+before Lean executes it; a script that declares axioms, adds definitions, or
+leaves holes raises `ValueError` and causes the Lean oracle to decline the fact
+with the reason.
+
+### Custom Lean tactic strategies (`TacticStrategy`)
+
+A `TacticStrategy` exposes `name: str` and
+`scripts(statement, *, refuting=False) -> Iterable[str]`. Register it with
+`registry.register_tactic_strategy(strategy)` or under the
+`lanky.tactic_strategies` entry-point group. The Lean oracle appends candidate
+scripts from registered strategies to its tactic ladder and screens every
+yielded script through `lanky.audit.screen(..., library=True)` before passing
+it to Lean. Because Lean checks every accepted proof in its kernel, tactic
+strategies expand proof automation without enlarging the trusted base.
+
+### Diagnostic provenance classifiers (`ProvenanceClassifier`)
+
+A `ProvenanceClassifier` lets `lanky explain` and `lanky.diagnostics` surface
+plugin-specific assumptions without hardcoding downstream vocabulary in core
+`lanky`. It exposes `name: str` and `classify(fact) -> str | None`, returning a
+human-readable provenance label (such as `"schedule assumption"`) for a
+dependency fact in `rests_on`, or `None` to fall through to default
+classification. A classifier may also implement an optional
+`extra_hypotheses(fact)` method returning an iterable of
+`(name, proposition, provenance, source)` tuples extracted from plugin-specific
+keys in `fact.provenance`. Register it with
+`registry.register_provenance_classifier(classifier)` or under the
+`lanky.provenance_classifiers` entry-point group.

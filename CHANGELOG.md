@@ -6,6 +6,19 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **`@claim(under=...)` ergonomic conditions, `Fin[n]` formatting, and `_subproc` extraction** (#260):
+  - Added `@claim(under=...)` to attach one or more `@condition` objects (or
+    other claims / `.conditions`) directly to a claim without repeating
+    `with cond as (...):` parameter tuples, sharing `Assuming` validation and
+    composition semantics and dogfooded in `examples/online_softmax.py`.
+  - Hardened `explain._format_sort` fallback for custom/plugin sort objects
+    when normalizing `Fin[n]` formatting.
+  - Removed unused `TheoremTheory` / `theorem_theory` dead code from
+    `lanky.theory`.
+  - Extracted low-level child-process and non-blocking pipe streaming helpers
+    from `lanky.cli` into `lanky._subproc` while preserving re-exports and
+    monkeypatch targets.
+
 ## [0.10.0] - 2026-12-18
 
 - **General-purpose plugin hooks & core/oracle layering cleanup** (#257):
