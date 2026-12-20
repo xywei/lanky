@@ -1421,7 +1421,7 @@ def attempts(part: Part, statement: LeanStatement) -> list[tuple[str, str]]:
             script = []
         if script:
             if isinstance(goal, Forall):
-                from lanky.oracles.lean import _goal_intro
+                from lanky.lean import _goal_intro
 
                 with dialect(mathlib):
                     names = _goal_intro(statement)[0]

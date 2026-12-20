@@ -309,10 +309,15 @@ def _restate_from_proved(ledger: Ledger, oracle: Any, verbose: bool) -> None:
 
 def _lean_oracle() -> Any:
     """The registered Lean oracle, or ``None``."""
-    from lanky.oracles.lean import LeanOracle
     from lanky.plugins import registry
 
-    return next((oracle for oracle in registry.oracles if isinstance(oracle, LeanOracle)), None)
+    for oracle in registry.oracles:
+        if getattr(oracle, "name", None) == "lean" and callable(getattr(oracle, "written", None)):
+            return oracle
+    return next(
+        (oracle for oracle in registry.oracles if callable(getattr(oracle, "written", None))),
+        None,
+    )
 
 
 def prove(theorem: Any, fact: Fact, traced: Proof | None = None) -> Fact:

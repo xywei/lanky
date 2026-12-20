@@ -240,6 +240,7 @@ statement and keeps each proof for replay.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -281,9 +282,11 @@ __all__ = [
     "check_applications",
     "claim_statement",
     "combination_norm",
+    "default_proof_cache_dir",
     "dialect",
     "domain_guards",
     "elementary_arguments",
+    "exponential_laws",
     "global_name",
     "hypothesis_names",
     "is_natural",
@@ -296,6 +299,7 @@ __all__ = [
     "render_prop",
     "render_term",
     "statement_of",
+    "sum_scripts",
 ]
 
 
@@ -3141,6 +3145,246 @@ def claim_statement(fact: Any, mathlib: bool | None) -> LeanStatement:
         opaque_premises=tuple(p for p in fact.opaque_premises if p[0] in fact.rests_on),
         citable=True,
     )
+
+
+def default_proof_cache_dir() -> str | None:
+    """Where Lean's answers about obligations are kept; ``None`` when nowhere.
+
+    ``$LANKY_LEAN_PROOF_CACHE`` when it is set, and not kept at all when it is
+    ``off``; else ``proofs`` beside the REPL's build, under
+    ``$XDG_CACHE_HOME/lanky`` or ``~/.cache/lanky``.
+    """
+    chosen = os.environ.get("LANKY_LEAN_PROOF_CACHE")
+    if chosen is not None:
+        return None if chosen.strip().lower() in ("", "off", "0", "no") else chosen
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "lanky", "proofs")
+
+
+def _fresh(stem: str, used: set[str]) -> str:
+    """A name like ``stem`` that nothing in ``used`` already answers to."""
+    name = stem
+    index = 1
+    while name in used:
+        name = f"{stem}_{index}"
+        index += 1
+    used.add(name)
+    return name
+
+
+#: The names ``intro`` and an ``rcases`` pattern read as a pattern rather than
+#: as a name: ``rfl`` substitutes the equation it is given, and ``_`` (which the
+#: printer writes ``«_»``, the same name) introduces nothing a script can name.
+_PATTERN_NAMES = frozenset({"rfl", "_"})
+
+
+def _goal_intro(
+    statement: LeanStatement,
+) -> tuple[list[str], list[Var], list[Any], dict[str, str], dict[str, str]]:
+    """What ``intro`` must name to strip the goal's own quantifier.
+
+    The printer emits one binder at a time with its guards right after it
+    (``∀ a : Int, 0 ≤ a → a < n + 1 → ...``), so the names are a variable, its
+    guards, the next variable, its guards, and the generator's own guard comes
+    last. Returning the binder variables and the guards as terms as well is
+    what lets a strategy decide which variable to induce on, and the fourth
+    value names, for each natural variable, the hypothesis ``0 ≤ a`` that makes
+    it one, which is what an induction on it has to start from. The names are
+    Lean source, so a variable named like a keyword is quoted, as the printer
+    quotes it (:func:`lanky.lean.lean_identifier`); the fourth value is keyed
+    by the lanky name, and so is the fifth, the name each variable is
+    introduced as.
+
+    That is its own name, unless it is one that ``intro`` and ``rcases`` read
+    as a pattern (:data:`_PATTERN_NAMES`): ``intro rfl`` substitutes, and fails
+    on a variable, so a variable named ``rfl`` is introduced under a fresh
+    name, ``x``, and a strategy names it so. Nor is it a variable named like a
+    hypothesis of the statement, which keeps its Python name, ``k`` say: the
+    variable would hide it from every step after the ``intro``, so it is
+    introduced as ``k_1``.
+
+    The guards are rendered to be counted, and rendering a bound such as
+    ``Fin[2 ** n]`` needs to know that ``n`` is a natural, so each binder's
+    guards are rendered with the statement's own binders and the goal's
+    earlier ones in scope, as the printer rendered them.
+    """
+    goal = statement.goal_term
+    if not isinstance(goal, Forall):
+        return [], [], [], {}, {}
+    used = {name for name, _ in statement.binders} | {name for name, _ in statement.hypotheses}
+    # every binder's name is taken before a guard is named, so that a guard of
+    # an earlier binder is never named like a later one, which would shadow it
+    used |= {lean_identifier(var.name) for var, _ in goal.binders}
+    names: list[str] = []
+    variables: list[Var] = []
+    naturals: dict[str, str] = {}
+    introduced: dict[str, str] = {}
+    guards = list(conjuncts(goal.guard))
+    scope = dict(statement.types)
+    hypotheses = {name for name, _ in statement.hypotheses}
+    for position, (var, domain) in enumerate(goal.binders):
+        if var.name in _PATTERN_NAMES:
+            introduced[var.name] = _fresh("x", used)
+        elif lean_identifier(var.name) in hypotheses:
+            index = 1
+            while lean_identifier(f"{var.name}_{index}") in used:
+                index += 1
+            introduced[var.name] = lean_identifier(f"{var.name}_{index}")
+            used.add(introduced[var.name])
+        else:
+            introduced[var.name] = lean_identifier(var.name)
+        names.append(introduced[var.name])
+        variables.append(var)
+        conditions = domain_guards(var, domain, scope)
+        scope = {**scope, var.name: domain}
+        for index, _ in enumerate(conditions):
+            names.append(_fresh("hd", used))
+            if index == 0 and is_natural(domain):
+                naturals[var.name] = names[-1]
+        if position == len(goal.binders) - 1:
+            for _ in guards:
+                names.append(_fresh("hg", used))
+    return names, variables, guards, naturals, introduced
+
+
+#: What a compound attempt falls back through once the context is set up. Each
+#: arm has to close the goal: a ``simp_all`` that only simplifies would end the
+#: ``first`` with the goal still open, and the arms after it would never run.
+_CLOSERS = "first | omega | (simp_all; done) | (simp_all <;> omega)"
+
+#: :data:`_CLOSERS`, with Mathlib's closing tactics after the core ones.
+_MATHLIB_CLOSERS = (
+    f"{_CLOSERS} | linarith | nlinarith | positivity | (ring_nf; done) "
+    "| (push_cast; ring) | (norm_num; done)"
+)
+
+
+def _closers(statement: LeanStatement) -> str:
+    """What an attempt falls back through, with Mathlib's tactics where it is imported."""
+    return _MATHLIB_CLOSERS if statement.mathlib else _CLOSERS
+
+
+#: The laws of the exponential that turn a sum or a difference in its argument
+#: into a product or a quotient: what :func:`exponential_laws` rewrites with.
+#: ``neg_one_mul`` comes first because the printer writes ``exp(-c)`` as
+#: ``Real.exp ((-1) * c)``, which ``Real.exp_neg`` does not match as it stands.
+_EXPONENTIAL_LEMMAS = (
+    "neg_one_mul",
+    "Real.exp_add",
+    "Real.exp_sub",
+    "Real.exp_neg",
+    "Complex.exp_add",
+    "Complex.exp_sub",
+    "Complex.exp_neg",
+)
+
+
+def exponential_laws(lemmas: tuple[str, ...] = _EXPONENTIAL_LEMMAS, *, split: bool = False) -> str:
+    """An identity between products of exponentials: split each one, clear them, and compare.
+
+    ``exp(a - b) * exp(s - a) == exp(s - b)`` is not an identity of ``ring``,
+    whose atoms ``exp(a - b)``, ``exp(s - a)`` and ``exp(s - b)`` are three
+    unknowns. Rewritten by the laws of the exponential, ``exp(x + y) ==
+    exp(x) * exp(y)``, ``exp(x - y) == exp(x) / exp(y)`` and ``exp(-x) == 1 /
+    exp(x)``, each is a quotient of the exponentials of the variables, whose
+    denominators ``field_simp`` knows are not zero, and what is left is an
+    identity of ``ring``. That is the algebra of a softmax over shifted
+    scores: moving the offset of a sum, ``exp(a - b) * sum(exp(s[j] - a) ...)``,
+    and merging two partial sums at a new offset.
+
+    ``split`` is for a goal that is a conjunction, as a claim about the parts
+    of a state is: each conjunct is taken alone after the rewrite, and one
+    the rewrite left ``True`` (``m == m``) is closed as it stands. Every arm
+    closes its goal or fails.
+    """
+    rewrite = f"simp only [{', '.join(lemmas)}]"
+    close = "((try field_simp) <;> ring1)"
+    if split:
+        return f"({rewrite} <;> (repeat' apply And.intro) <;> (first | trivial | {close}))"
+    return f"({rewrite} <;> {close})"
+
+
+def sum_scripts(
+    statement: LeanStatement, until: float | None = None, *, products_only: bool = False
+) -> list[str]:
+    """Exchange finite sums: distribute, put the sums in one order, and compare the summands.
+
+    Mathlib mode only, for a goal that is an equation, under any universals,
+    between two sides that are sums, products of sums or quotients of a sum
+    (see :mod:`lanky.sums`). Python reads both sides as ``simp only`` leaves
+    them once it has distributed the products into the sums
+    (:func:`lanky.sums.spread`), and finds the order of the left side's sums
+    under which its summand is the right side's (:func:`lanky.sums.orders`).
+    The script distributes with ``Finset.mul_sum``, ``Finset.sum_mul`` and
+    ``Finset.sum_div``, exchanges adjacent sums of the left side with
+    ``Finset.sum_comm`` until they are in that order, one exchange per
+    ``conv``, and then compares the summands under every sum at once with
+    ``Finset.sum_congr`` and ``ring``, or the closers after it, or the laws of
+    the exponential (:func:`exponential_laws`), which is how the summands of
+    ``exp(a - b) * sum(exp(s[j] - a) ...)`` and ``sum(exp(s[j] - b) ...)``
+    agree. One script per
+    order Python proposes; Lean checks each, so an order that is wrong costs
+    an attempt and never a proof. Sum factorization, ``sum(H[c, r] * G[b, q]
+    * F[a, p] * u[p, q, r] for p ... for q ... for r ...)`` against the three
+    one-axis passes, is proved this way for every size.
+
+    ``until``, a time on :func:`time.monotonic`'s clock, ends the search for
+    the order, which is Python and counts against the claim's budget, as the
+    family induction's search does.
+    """
+    if not statement.mathlib:
+        return []
+    from lanky import sums
+    from lanky.outline import Script, SumPlan
+
+    goal = statement.goal_term
+    body = goal.body if isinstance(goal, Forall) else goal
+    if not (isinstance(body, prim.Comparison) and body.operator == "=="):
+        return []
+    with dialect(statement.mathlib):
+        names, _, _, _, _ = _goal_intro(statement)
+    taken = sums.mentioned(goal) | set(statement.types)
+    left = sums.spread(body.left, taken)
+    right = sums.spread(body.right, taken)
+    if left is None or right is None or not left.binders:
+        return []
+    found = sums.orders(left, right, until, products_only=products_only)
+    if not found:
+        return []
+    used = set(names) | {name for name, _ in statement.binders}
+    used |= {name for name, _ in statement.hypotheses}
+    binders = [_fresh("x", used) for _ in left.binders]
+    commute = statement.qualified("Finset.sum_comm")
+    congruence = statement.qualified("Finset.sum_congr")
+    distribute = ", ".join(statement.qualified(name) for name in sums.DISTRIBUTE)
+    # each step after the first may find the goal closed already: simp and
+    # conv close it by rfl once the two sides are one term
+    head = [f"intro {' '.join(names)}"] if names else []
+    head.append(f"try simp only [{distribute}]")
+    exponential = exponential_laws(tuple(map(statement.qualified, _EXPONENTIAL_LEMMAS)))
+    tail = [
+        "all_goals refine "
+        + " ".join(f"{congruence} rfl fun {name} _ =>" for name in binders)
+        + " ?_",
+        # the laws come before the closers, whose `ring` succeeds without closing
+        f"all_goals first | ring1 | {exponential} | ({_closers(statement)})",
+    ]
+    scripts = []
+    for order in found:
+        current = list(range(len(order)))
+        exchanges = []
+        for place, wanted in enumerate(order):
+            at = current.index(wanted)
+            for depth in range(at - 1, place - 1, -1):
+                current[depth], current[depth + 1] = current[depth + 1], current[depth]
+                path = ", ".join(f"2, {name}" for name in binders[:depth])
+                enter = f"enter [{path}]; " if path else ""
+                exchanges.append(f"all_goals (conv_lhs => {enter}rw [{commute}])")
+        # the order found, for lanky check --proofs (see lanky.outline)
+        plan = SumPlan(goal, left, tuple(order))
+        script = "\n".join([*head, *exchanges, *tail])
+        scripts.append(Script(script, "by putting the sums in one order", plan))
+    return scripts
 
 
 # }}}

@@ -12,7 +12,14 @@ import pymbolic.primitives as prim
 
 from lanky import sums
 from lanky.induction import substitute
-from lanky.lean import LeanStatement, lean_identifier, number_type, render_term
+from lanky.lean import (
+    LeanStatement,
+    _fresh,
+    lean_identifier,
+    number_type,
+    render_term,
+    sum_scripts,
+)
 from lanky.outline import Script
 from lanky.prelude import FinType
 from lanky.terms import Comparison, Forall, Sum, Var, free_variables, structurally_equal
@@ -71,8 +78,6 @@ def identity_sum_scripts(statement: LeanStatement, until: float | None = None) -
     expansions whose distributed products differ. Lean checks the reordering,
     membership, and both diagonal hypotheses before removing each inserted row.
     """
-    from lanky.oracles.lean import _fresh, sum_scripts
-
     goal = statement.goal_term
     if not statement.mathlib or not isinstance(goal, prim.Comparison) or goal.operator != "==":
         return []
@@ -118,8 +123,6 @@ def _contract(
     rearrange: str,
     used: set[str],
 ) -> Script:
-    from lanky.oracles.lean import _fresh
-
     chosen = set(used) | {name for name, _ in statement.hypotheses}
     single, row, col, weight, low, high, member, other, pair = (
         _fresh(stem, chosen)

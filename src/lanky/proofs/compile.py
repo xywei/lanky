@@ -1310,8 +1310,7 @@ class _Compiler:
 
     def _intro(self, statement: LeanStatement) -> tuple[list[_Line], Any]:
         """``intro`` of the goal's variables and guard, and the goal's body under the names."""
-        from lanky.lean import dialect
-        from lanky.oracles.lean import _goal_intro
+        from lanky.lean import _goal_intro, dialect
 
         goal = self.goal
         if not isinstance(goal, Forall):
@@ -1329,8 +1328,7 @@ class _Compiler:
 
     def _apply_claim(self, main: LeanStatement, claim_params: list[_Param]) -> list[_Line]:
         """The theorem's proof: introduce the goal's variables, and apply the claim to them."""
-        from lanky.lean import dialect
-        from lanky.oracles.lean import _goal_intro
+        from lanky.lean import _goal_intro, dialect
 
         origin = Origin("main", self.proof.claim.line if self.proof.claim else None)
         lines: list[_Line] = []
@@ -2162,7 +2160,7 @@ class _Compiler:
 
     def _cleared(self) -> str:
         """Split the exponentials, clear the denominators, and compare by ``ring``."""
-        from lanky.oracles.lean import _EXPONENTIAL_LEMMAS
+        from lanky.lean import _EXPONENTIAL_LEMMAS
 
         lemmas = ", ".join(map(self._qualified, _EXPONENTIAL_LEMMAS))
         return f"(try simp only [{lemmas}]) <;> (try field_simp) <;> ring1"
@@ -2200,8 +2198,8 @@ class _Compiler:
         ]
 
     def _exponential(self, *, split: bool = False) -> str:
-        """The laws of the exponential as an arm (:func:`lanky.oracles.lean.exponential_laws`)."""
-        from lanky.oracles.lean import _EXPONENTIAL_LEMMAS, exponential_laws
+        """The laws of the exponential as an arm (:func:`lanky.lean.exponential_laws`)."""
+        from lanky.lean import _EXPONENTIAL_LEMMAS, exponential_laws
 
         lemmas = tuple(map(self._qualified, _EXPONENTIAL_LEMMAS))
         return exponential_laws(lemmas, split=split)
