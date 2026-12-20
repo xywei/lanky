@@ -1,18 +1,21 @@
 """Plugin interfaces and the registry.
 
-The design idea. lanky is a thin host. It owns the ledger and four extension
+The design idea. lanky is a thin host. It owns the ledger and its extension
 points, and knows nothing about any particular mathematics. A theory turns
 decorated Python objects into facts; an oracle establishes facts and says how
 much it should be trusted; an executor runs decorated objects; a verb is a
-subcommand of the ``lanky`` command. The sister project loopty is a plugin: it
-registers a kernel theory, an isl oracle, a loopy executor and a ``run`` verb,
-and lanky never imports it.
+subcommand of the ``lanky`` command; a lemma library supplies pre-proved Lean
+proofs for a module's claims; a tactic strategy contributes candidate Lean
+scripts to the tactic ladder; and a provenance classifier labels dependency
+facts and plugin provenance for diagnostics. The sister project loopty is a
+plugin: it registers a kernel theory, an isl oracle, a loopy executor and a
+``run`` verb, and lanky never imports it.
 
-Two mechanisms make that work. Discovery is by entry points, in the four groups
-named below, so installing loopty is all it takes. Registration is also possible
-in process, which is what the decorators do: ``@claim`` records the decorated
-object in :data:`registry` in import order, and ``lanky check FILE`` imports the
-file and then reads the registry.
+Two mechanisms make that work. Discovery is by entry points, in the groups
+named below (:data:`ENTRY_POINT_GROUPS`), so installing loopty is all it takes.
+Registration is also possible in process, which is what the decorators do:
+``@claim`` records the decorated object in :data:`registry` in import order,
+and ``lanky check FILE`` imports the file and then reads the registry.
 
 The protocols are structural. A plugin satisfies one by having the right
 methods; importing lanky at run time is not required of it.
@@ -30,6 +33,7 @@ __all__ = [
     "EXECUTOR_GROUP",
     "LEMMA_LIBRARY_GROUP",
     "ORACLE_GROUP",
+    "PROVENANCE_CLASSIFIER_GROUP",
     "TACTIC_STRATEGY_GROUP",
     "THEORY_GROUP",
     "TRUST_STRENGTH",
@@ -65,6 +69,9 @@ LEMMA_LIBRARY_GROUP = "lanky.lemma_libraries"
 #: Entry-point group for Lean tactic strategies consulted by the tactic ladder.
 TACTIC_STRATEGY_GROUP = "lanky.tactic_strategies"
 
+#: Entry-point group for diagnostic provenance classifiers.
+PROVENANCE_CLASSIFIER_GROUP = "lanky.provenance_classifiers"
+
 ENTRY_POINT_GROUPS = (
     THEORY_GROUP,
     ORACLE_GROUP,
@@ -72,6 +79,7 @@ ENTRY_POINT_GROUPS = (
     VERB_GROUP,
     LEMMA_LIBRARY_GROUP,
     TACTIC_STRATEGY_GROUP,
+    PROVENANCE_CLASSIFIER_GROUP,
 )
 
 #: How much a trust class is worth. Oracles are tried strongest first.
@@ -248,12 +256,14 @@ class TacticStrategy(Protocol):
 class ProvenanceClassifier(Protocol):
     """A plugin hook that classifies dependency facts and provenance hypotheses for diagnostics.
 
-    :meth:`classify` returns a provenance label string (such as
-    ``"schedule assumption"``) for a dependency ``Fact`` in ``rests_on``, or
-    ``None`` to fall through to default classification. A classifier may also
-    implement ``extra_hypotheses(fact)`` returning an iterable of
-    ``(name, proposition, provenance, source)`` tuples extracted from
-    plugin-specific keys in ``fact.provenance``.
+    Downstream packages can register domain-specific provenance classifiers via
+    :meth:`Registry.register_provenance_classifier` or the
+    ``lanky.provenance_classifiers`` entry-point group. :meth:`classify` returns
+    a provenance label string (such as ``"schedule assumption"``) for a
+    dependency ``Fact`` in ``rests_on``, or ``None`` to fall through to default
+    classification. A classifier may also implement ``extra_hypotheses(fact)``
+    returning an iterable of ``(name, proposition, provenance, source)`` tuples
+    extracted from plugin-specific keys in ``fact.provenance``.
     """
 
     name: str
@@ -290,8 +300,8 @@ def oracle_availability(oracle: Any) -> tuple[bool, str]:
 class Registry:
     """What is installed and what has been decorated, in import order.
 
-    The registry is deliberately plain: four lists, a list of decorated objects,
-    and a table of term lowerings. ``lanky check FILE`` imports the file, which
+    The registry is deliberately plain: seven plugin lists, a list of decorated
+    objects, and a table of term lowerings. ``lanky check FILE`` imports the file, which
     runs the decorators, which fill ``objects``; the theories then turn those
     objects into facts.
 
@@ -412,7 +422,7 @@ class Registry:
         )
 
     def load_entry_points(self, reload: bool = False) -> None:
-        """Discover installed plugins through the four entry-point groups.
+        """Discover installed plugins through :data:`ENTRY_POINT_GROUPS`.
 
         Each entry point may name an instance or a class; a class is
         instantiated with no arguments. Groups already loaded are skipped unless
@@ -425,6 +435,7 @@ class Registry:
             VERB_GROUP: self.register_verb,
             LEMMA_LIBRARY_GROUP: self.register_lemma_library,
             TACTIC_STRATEGY_GROUP: self.register_tactic_strategy,
+            PROVENANCE_CLASSIFIER_GROUP: self.register_provenance_classifier,
         }
         for group in ENTRY_POINT_GROUPS:
             if group in self._loaded_groups and not reload:
@@ -441,6 +452,9 @@ class Registry:
         return (
             f"Registry(theories={len(self.theories)}, oracles={len(self.oracles)}, "
             f"executors={len(self.executors)}, verbs={len(self.verbs)}, "
+            f"lemma_libraries={len(self.lemma_libraries)}, "
+            f"tactic_strategies={len(self.tactic_strategies)}, "
+            f"provenance_classifiers={len(self.provenance_classifiers)}, "
             f"objects={len(self.objects)})"
         )
 

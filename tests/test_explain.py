@@ -8,16 +8,21 @@ synthesis, and the ``lanky explain`` CLI verb & public Python API.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
 
 import lanky
+import lanky._hyp_suggest as hyp_suggest
 import lanky.diagnostics as diagnostics
+import lanky.explain as explain_mod
+import lanky.plugins as plugins_mod
 from lanky import cli
-from lanky.check import check_path
+from lanky.check import check_path, establish
 from lanky.diagnostics import (
     PROVENANCE_ASSUMPTION,
     PROVENANCE_BRANCH,
@@ -764,6 +769,180 @@ def test_suggest_scalar_unbounded_index() -> None:
     assert any(
         s.kind == "unbounded_index" and "Fin[n]" in s.fix and "0 <= i < n" in s.expression
         for s in suggs
+    )
+
+
+def test_explain_reexports_hyp_suggest_symbols() -> None:
+    """``lanky.explain`` and ``lanky.diagnostics`` preserve backward-compatible re-exports."""
+    assert diagnostics.HypothesisSuggestion is explain_mod.HypothesisSuggestion
+    assert explain_mod.HypothesisSuggestion is hyp_suggest.HypothesisSuggestion
+    assert diagnostics.suggest_missing_hypotheses is explain_mod.suggest_missing_hypotheses
+    assert explain_mod.suggest_missing_hypotheses is hyp_suggest.suggest_missing_hypotheses
+    for name in (
+        "_KnownFacts",
+        "_format_sort",
+        "_normalize_python_sort",
+        "_unrefined",
+        "_suggest_nonzero_divisors",
+        "_suggest_family_access_bounds",
+        "_suggest_from_comparisons",
+        "_suggest_fin_difference_ordering",
+        "_suggest_domain_guards",
+        "_emit_unbounded_index_family",
+        "_emit_unbounded_scalar_index",
+        "_emit_upper_bound",
+        "_emit_positivity",
+        "_emit_range_ordering",
+    ):
+        assert getattr(explain_mod, name) is getattr(hyp_suggest, name), name
+
+
+def test_explain_file_no_lean_and_no_cas_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``explain_file`` toggles ``LANKY_LEAN_DISABLE`` / ``LANKY_CAS_DISABLE`` transiently."""
+    path = tmp_path / "mixed.py"
+    path.write_text(MIXED_FILE, encoding="utf-8")
+
+    monkeypatch.delenv("LANKY_LEAN_DISABLE", raising=False)
+    monkeypatch.delenv("LANKY_CAS_DISABLE", raising=False)
+
+    seen_env: list[tuple[str | None, str | None]] = []
+    import lanky.check as check_mod
+
+    real_check_path = check_mod.check_path
+
+    def spy_check_path(target, verbose=False, *, fact_filter=None):
+        seen_env.append((os.environ.get("LANKY_LEAN_DISABLE"), os.environ.get("LANKY_CAS_DISABLE")))
+        return real_check_path(target, verbose=verbose, fact_filter=fact_filter)
+
+    monkeypatch.setattr(check_mod, "check_path", spy_check_path)
+
+    exps = explain_file(path, fact="needs_positive", no_lean=True, no_cas=True)
+    assert len(exps) == 1
+    assert exps[0].owner == "needs_positive"
+    assert seen_env == [("1", "1")]
+    assert "LANKY_LEAN_DISABLE" not in os.environ
+    assert "LANKY_CAS_DISABLE" not in os.environ
+
+
+def test_explain_file_forwards_fact_filter_for_string_queries_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``explain_file`` pre-filters string queries, leaving numeric and ``faithful:`` unfiltered."""
+    path = tmp_path / "mixed.py"
+    path.write_text(MIXED_FILE, encoding="utf-8")
+
+    import lanky.check as check_mod
+
+    dispatched: list[str] = []
+    real_establish = establish
+
+    def spy_establish(fact: Fact, verbose: bool = False) -> Fact:
+        dispatched.append(fact.owner)
+        return real_establish(fact, verbose=verbose)
+
+    monkeypatch.setattr(check_mod, "establish", spy_establish)
+
+    # Non-numeric, non-faithful string query -> skips unrelated claims before oracle dispatch
+    exps = explain_file(path, fact="needs_positive", no_lean=True, no_cas=True)
+    assert len(exps) == 1
+    assert exps[0].owner == "needs_positive"
+    assert "needs_positive" in dispatched
+    assert "gauss_ok" not in dispatched
+    assert "gather_bounds" not in dispatched
+
+    # Numeric query (int and str) -> does not pre-filter, so 0-based indexing works
+    dispatched.clear()
+    exps_int = explain_file(path, fact=1, no_lean=True, no_cas=True)
+    assert len(exps_int) == 1
+    assert exps_int[0].owner == "needs_positive"
+    assert {"gauss_ok", "needs_positive", "gather_bounds"} <= set(dispatched)
+
+    dispatched.clear()
+    exps_num = explain_file(path, fact="1", no_lean=True, no_cas=True)
+    assert len(exps_num) == 1
+    assert exps_num[0].owner == "needs_positive"
+    assert {"gauss_ok", "needs_positive", "gather_bounds"} <= set(dispatched)
+
+    # faithful:<owner> query -> does not pre-filter, so reading fact is selectable
+    seen_filters: list[str | None] = []
+    real_check_path = check_mod.check_path
+
+    def spy_check_path(target, verbose=False, *, fact_filter=None):
+        seen_filters.append(fact_filter)
+        return real_check_path(target, verbose=verbose, fact_filter=fact_filter)
+
+    monkeypatch.setattr(check_mod, "check_path", spy_check_path)
+    exps_faithful = explain_file(path, fact="faithful:gauss_ok", no_lean=True, no_cas=True)
+    assert len(exps_faithful) == 1
+    assert exps_faithful[0].owner == "gauss_ok"
+    assert seen_filters == [None]
+
+
+class _LazyEntryPointClassifier:
+    """ProvenanceClassifier discovered lazily via ``lanky.provenance_classifiers``."""
+
+    name = "lazy-ep-classifier"
+
+    def classify(self, dep: Fact, /) -> str | None:
+        if dep.provenance.get("lazy_tag") == "schedule":
+            return "lazy schedule assumption"
+        return None
+
+    def extra_hypotheses(self, fact: Fact, /):
+        for idx, item in enumerate(fact.provenance.get("lazy_assumptions") or ()):
+            yield (f"lazy_{idx}", item, "lazy schedule assumption", "from lazy ep")
+
+
+def test_explain_fact_lazily_loads_provenance_classifier_entry_points(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``explain_fact`` discovers ``lanky.provenance_classifiers`` entry points on demand."""
+    ep_group = plugins_mod.PROVENANCE_CLASSIFIER_GROUP
+    points = {
+        ep_group: [
+            EntryPoint(
+                name="lazy-ep",
+                value=f"{__name__}:_LazyEntryPointClassifier",
+                group=ep_group,
+            )
+        ]
+    }
+    monkeypatch.setattr(plugins_mod, "entry_points", lambda group: points.get(group, []))
+    monkeypatch.setattr(registry, "provenance_classifiers", list(registry.provenance_classifiers))
+    monkeypatch.setattr(
+        registry, "_loaded_groups", set(registry._loaded_groups) - {ep_group}
+    )
+
+    dep = Fact(
+        id="plugin:lazy.tile@1",
+        kind="plugin-check",
+        statement="tile == 8",
+        status=Status.ASSUMED,
+        owner="lazy_tile",
+        provenance={"lazy_tag": "schedule"},
+    )
+    target = Fact(
+        id="claim:demo.lazy_target@5",
+        kind="claim",
+        statement="n : Nat |- n >= 0",
+        term=Forall(((Var("n"), Nat),), Var("n") >= 0),
+        status=Status.ASSUMED,
+        owner="lazy_target",
+        provenance={"lazy_assumptions": ["vec_width == 4"]},
+        rests_on=(dep.id,),
+    )
+    ledger = Ledger([dep, target])
+
+    exp = explain_fact(target, ledger=ledger)
+    assert any(
+        h.provenance == "lazy schedule assumption" and "tile == 8" in h.proposition
+        for h in exp.hypotheses
+    )
+    assert any(
+        h.provenance == "lazy schedule assumption" and "vec_width == 4" in h.proposition
+        for h in exp.hypotheses
     )
 
 

@@ -10,6 +10,7 @@ from lanky import plugins
 from lanky.oracles.test import TestOracle
 from lanky.plugins import (
     ENTRY_POINT_GROUPS,
+    PROVENANCE_CLASSIFIER_GROUP,
     Executor,
     LemmaLibrary,
     Oracle,
@@ -47,6 +48,7 @@ class BrokenProbeOracle(DemoOracle):
 
 
 def test_the_entry_point_groups_are_part_of_the_contract() -> None:
+    assert PROVENANCE_CLASSIFIER_GROUP == "lanky.provenance_classifiers"
     assert ENTRY_POINT_GROUPS == (
         "lanky.theories",
         "lanky.oracles",
@@ -54,6 +56,7 @@ def test_the_entry_point_groups_are_part_of_the_contract() -> None:
         "lanky.verbs",
         "lanky.lemma_libraries",
         "lanky.tactic_strategies",
+        "lanky.provenance_classifiers",
     )
     assert all(
         protocol is not None
@@ -272,6 +275,44 @@ def test_lemma_library_tactic_strategy_and_provenance_classifier_registration() 
     assert reg.tactic_strategies == [strat]
     assert reg.register_provenance_classifier(clf) is clf
     assert reg.provenance_classifiers == [clf]
+    summary = repr(reg)
+    assert "lemma_libraries=1" in summary
+    assert "tactic_strategies=1" in summary
+    assert "provenance_classifiers=1" in summary
+
+
+class DemoProvenanceClassifier:
+    """A minimal ProvenanceClassifier loaded via entry points in tests."""
+
+    name = "demo-ep-classifier"
+
+    def classify(self, fact, /) -> str | None:
+        if getattr(fact, "kind", None) == "ep-custom":
+            return "ep custom assumption"
+        return None
+
+
+def test_provenance_classifier_entry_point_loading(monkeypatch: pytest.MonkeyPatch) -> None:
+    points = {
+        PROVENANCE_CLASSIFIER_GROUP: [
+            EntryPoint(
+                name="demo-ep",
+                value=f"{__name__}:DemoProvenanceClassifier",
+                group=PROVENANCE_CLASSIFIER_GROUP,
+            )
+        ]
+    }
+    monkeypatch.setattr(plugins, "entry_points", lambda group: points.get(group, []))
+    reg = Registry()
+    reg.load_entry_points()
+    assert len(reg.provenance_classifiers) == 1
+    assert isinstance(reg.provenance_classifiers[0], DemoProvenanceClassifier)
+    assert isinstance(reg.provenance_classifiers[0], ProvenanceClassifier)
+    # Groups load once and deduplicate by name on reload
+    reg.load_entry_points()
+    assert len(reg.provenance_classifiers) == 1
+    reg.load_entry_points(reload=True)
+    assert len(reg.provenance_classifiers) == 1
 
 
 def test_core_modules_do_not_invert_layering_into_lean_oracle() -> None:

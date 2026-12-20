@@ -1,0 +1,1119 @@
+"""Missing-hypothesis / guard synthesizer for :mod:`lanky.explain`.
+
+Analyzes open or refuted obligations and synthesizes concrete, copy-pasteable
+Python fix suggestions for common bound and domain gaps (unbounded indices,
+missing positivity, nonzero divisors, missing upper bounds, range ordering,
+and real domain guards).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Any
+
+import pymbolic.primitives as prim
+
+from lanky.ledger import Fact
+from lanky.prelude import FinType, FnType, Refined, Sort, SumType
+from lanky.terms import (
+    Elementary,
+    Exists,
+    Forall,
+    Sum,
+    Var,
+    conjuncts,
+    free_variables,
+    init_args,
+    render,
+)
+
+__all__ = [
+    "HypothesisSuggestion",
+    "suggest_missing_hypotheses",
+]
+
+
+@dataclass(frozen=True)
+class HypothesisSuggestion:
+    """A concrete, copy-pasteable Python fix suggestion for a missing hypothesis or guard."""
+
+    kind: str
+    expression: str
+    message: str
+    fix: str
+    variables: tuple[str, ...] = ()
+
+    @property
+    def text(self) -> str:
+        """Single-line human-readable summary of the suggestion."""
+        return f"{self.message}: {self.fix}" if self.message else self.fix
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize to a JSON-ready dictionary."""
+        return {
+            "kind": self.kind,
+            "expression": self.expression,
+            "message": self.message,
+            "fix": self.fix,
+            "variables": list(self.variables),
+        }
+
+
+# {{{ sort formatting helpers
+
+
+def _normalize_python_sort(text: str) -> str:
+    """Normalize mathematical ``Fin(n)`` notation in sort strings to Python ``Fin[n]`` syntax."""
+    out: list[str] = []
+    i = 0
+    length = len(text)
+    while i < length:
+        if (
+            text.startswith("Fin(", i)
+            and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+        ):
+            out.append("Fin[")
+            i += 4
+            depth = 1
+            start = i
+            while i < length and depth > 0:
+                ch = text[i]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                i += 1
+            inner = _normalize_python_sort(text[start:i])
+            out.append(inner)
+            if i < length and text[i] == ")":
+                out.append("]")
+                i += 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def _format_sort(sort: Any) -> str:
+    """Format a lanky sort using Python annotation syntax (``Fin[n]``, ``Fn[Fin[n], Real]``).
+
+    While :class:`~lanky.prelude.FinType`'s ``__str__`` renders mathematical
+    notation ``Fin(n)`` for statements and ledgers, ``lanky explain`` formats
+    parameters and copy-pasteable fix suggestions consistently in Python
+    annotation syntax (``Fin[n]``).
+    """
+    if isinstance(sort, Refined):
+        props = " & ".join(render(prop) for prop in sort.props)
+        base = _format_sort(sort.base)
+        return f"{base} & ({props})" if len(sort.props) > 1 else f"{base} & {props}"
+    if isinstance(sort, FinType):
+        return f"Fin[{render(sort.bound)}]"
+    if isinstance(sort, FnType):
+        indices, entries = sort._chain(through_refinements=False)
+        parts = [_format_sort(idx) for idx in indices]
+        parts.append(_format_sort(entries))
+        return f"Fn[{', '.join(parts)}]"
+    if isinstance(sort, SumType):
+        return " + ".join(_format_sort(piece) for piece in sort.pieces)
+    if isinstance(sort, Sort):
+        return str(sort)
+    return _normalize_python_sort(str(sort))
+
+
+def _unrefined(sort: Any) -> Any:
+    """Strip refinement wrappers from ``sort``."""
+    while isinstance(sort, Refined):
+        sort = sort.base
+    return sort
+
+
+# }}}
+
+
+# {{{ missing-hypothesis / guard synthesizer
+
+
+def suggest_missing_hypotheses(
+    fact_or_term: Any,
+    *,
+    types: Mapping[str, Any] | None = None,
+    counterexample: Mapping[str, Any] | None = None,
+    provenance: Mapping[str, Any] | None = None,
+) -> list[HypothesisSuggestion]:
+    """Analyze an open or refuted obligation and synthesize copy-pasteable Python fix suggestions.
+
+    Handles common bound and domain gaps:
+
+    - **Unbounded index**: ``(0 <= idx[i]) & (idx[i] < m)`` or ``arr[idx[i]]`` when
+      ``idx: Fn[Fin[n], Int]`` (or scalar ``i: Int``) is unbounded -> narrow to
+      ``Fin[m]`` or add ``(0 <= idx[i]) & (idx[i] < m)``.
+    - **Missing positivity**: ``n - 1 >= 0``, ``n > 0``, ``m >= 1``, ``arr[0]``
+      on ``Fn[Fin[n], ...]`` -> add ``n > 0`` / ``n >= 1``.
+    - **Missing nonzero divisor**: ``x // d``, ``x % d``, ``x / d`` without
+      ``d != 0`` -> add a hypothesis parameter ``h_d_nonzero: d != 0`` to
+      ``@claim`` (or a ``@condition`` block, or refine ``d: Int & (d != 0)``).
+    - **Missing upper bound**: ``i < n``, ``i + k < n``, or ``arr[i]`` on
+      ``Fn[Fin[n], ...]`` where ``i: Nat`` is not bounded by ``n``.
+    - **Range ordering**: ``a <= b`` / ``b - a >= 0`` / ``Fin[b - a]`` without
+      an ordering hypothesis.
+    - **Real domain guards**: ``log(x)`` without ``x > 0``, ``sqrt(x)`` without
+      ``x >= 0``.
+    """
+    term: Any = fact_or_term
+    prov: Mapping[str, Any] = provenance or {}
+    ce: Mapping[str, Any] | None = counterexample
+    scope: dict[str, Any] = dict(types or {})
+
+    if isinstance(fact_or_term, Fact):
+        term = fact_or_term.term
+        prov = provenance if provenance is not None else fact_or_term.provenance
+        if ce is None and isinstance(prov, Mapping):
+            raw_ce = prov.get("counterexample")
+            if isinstance(raw_ce, Mapping):
+                ce = raw_ce
+    elif hasattr(fact_or_term, "term") and hasattr(fact_or_term, "variables"):
+        term = fact_or_term.term
+        for vname, vsort in fact_or_term.variables:
+            scope.setdefault(vname, vsort)
+
+    if isinstance(term, Forall):
+        for var, domain in term.binders:
+            scope.setdefault(var.name, domain)
+        guard_terms = list(conjuncts(term.guard)) if term.guard is not None else []
+        goal = term.body
+    else:
+        guard_terms = []
+        goal = term
+
+    suggestions: list[HypothesisSuggestion] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    def add(item: HypothesisSuggestion) -> None:
+        key = (item.kind, item.expression)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            suggestions.append(item)
+
+    # 1. Written-proof fixes recorded by proofs/report.py
+    if isinstance(prov, Mapping):
+        proof_info = prov.get("proof")
+        if isinstance(proof_info, Mapping):
+            for failure in proof_info.get("failures") or ():
+                if isinstance(failure, Mapping) and failure.get("fix"):
+                    fix_text = str(failure["fix"])
+                    add(
+                        HypothesisSuggestion(
+                            kind="written_proof_fix",
+                            expression=fix_text,
+                            message=str(failure.get("headline") or "Written proof step failed"),
+                            fix=fix_text,
+                        )
+                    )
+
+        # 1b. @condition suggestions recorded by check_path (_suggest_conditions)
+        raw_cond_suggs = prov.get("suggestion")
+        if isinstance(raw_cond_suggs, str):
+            raw_cond_suggs = [raw_cond_suggs]
+        if isinstance(raw_cond_suggs, list | tuple):
+            for entry in raw_cond_suggs:
+                text = str(entry).strip()
+                if not text:
+                    continue
+                add(
+                    HypothesisSuggestion(
+                        kind="condition",
+                        expression=text,
+                        message="Matching @condition in this file excludes every failing draw",
+                        fix=text,
+                    )
+                )
+
+    if goal is None or isinstance(goal, bool):
+        return suggestions
+
+    # Collect local scopes inside quantified goals (e.g. `for i in Fin[n]`).
+    goal_scope = dict(scope)
+    goal_guards = list(guard_terms)
+    inner_goal = goal
+    while isinstance(inner_goal, Forall):
+        for var, dom in inner_goal.binders:
+            goal_scope[var.name] = dom
+        if inner_goal.guard is not None:
+            goal_guards.extend(conjuncts(inner_goal.guard))
+        inner_goal = inner_goal.body
+
+    known_in_goal = _KnownFacts(goal_scope, goal_guards)
+
+    # 2. Division / modulo by possible zero (`d != 0`).
+    _suggest_nonzero_divisors(term, goal_scope, known_in_goal, add)
+
+    # 3. Family accesses against Fn[Fin[m], ...] (unbounded index / upper bound / positivity).
+    _suggest_family_access_bounds(goal, goal_scope, known_in_goal, add)
+
+    # 4. Goal comparisons (unbounded index checks, positivity, upper bounds, range ordering).
+    _suggest_from_comparisons(inner_goal, goal_scope, known_in_goal, ce, add)
+
+    # 5. Range ordering from Fin[b - a] domains in term.
+    _suggest_fin_difference_ordering(term, goal_scope, known_in_goal, add)
+
+    # 6. Real domain guards for log / sqrt.
+    _suggest_domain_guards(term, goal_scope, known_in_goal, add)
+
+    return suggestions
+
+
+class _KnownFacts:
+    """Lightweight syntactic summary of facts already established by types & hypotheses."""
+
+    def __init__(self, scope: Mapping[str, Any], guards: Sequence[Any]) -> None:
+        self.scope = dict(scope)
+        self.nonzero: set[str] = set()
+        self.positive: set[str] = set()
+        self.nonneg: set[str] = set()
+        self.upper_bounds: set[tuple[str, str]] = set()  # (expr_str, bound_str) for expr < bound
+        self.le_pairs: set[tuple[str, str]] = set()  # (a_str, b_str) for a <= b
+        self.lt_pairs: set[tuple[str, str]] = set()  # (a_str, b_str) for a < b
+        self.lower_min: dict[str, int] = {}  # var -> minimum known integer value
+        self.bounded_families: set[tuple[str, str]] = set()  # (family_name, bound_str)
+        self.nonneg_families: set[str] = set()
+
+        for name, sort in self.scope.items():
+            self._absorb_sort(name, sort)
+        for guard in guards:
+            self._absorb_prop(guard)
+
+    def _absorb_sort(self, name: str, sort: Any) -> None:
+        current = sort
+        while isinstance(current, Refined):
+            for prop in current.props:
+                self._absorb_prop(prop)
+            current = current.base
+        if isinstance(current, Sort) and current.name == "Nat":
+            self.nonneg.add(name)
+            self.lower_min[name] = max(self.lower_min.get(name, -10**9), 0)
+        elif isinstance(current, FinType):
+            bound_str = render(current.bound)
+            self.nonneg.add(name)
+            self.lower_min[name] = max(self.lower_min.get(name, -10**9), 0)
+            self.upper_bounds.add((name, bound_str))
+            self.lt_pairs.add((name, bound_str))
+            self.le_pairs.add((name, bound_str))
+        elif isinstance(current, FnType):
+            entries = _unrefined(current.entries)
+            if isinstance(entries, FinType):
+                self.bounded_families.add((name, render(entries.bound)))
+
+    def _absorb_prop(self, prop: Any) -> None:
+        if isinstance(prop, Forall):
+            self._absorb_prop(prop.body)
+            return
+        if isinstance(prop, prim.LogicalAnd):
+            for child in prop.children:
+                self._absorb_prop(child)
+            return
+        if not isinstance(prop, prim.Comparison):
+            return
+        left, op, right = prop.left, prop.operator, prop.right
+        # Normalize > and >= into < and <=
+        if op == ">":
+            left, right, op = right, left, "<"
+        elif op == ">=":
+            left, right, op = right, left, "<="
+
+        l_str, r_str = render(left), render(right)
+        if op == "!=":
+            if _is_zero_lit(right):
+                self.nonzero.add(l_str)
+            elif _is_zero_lit(left):
+                self.nonzero.add(r_str)
+        elif op == "<":
+            self.lt_pairs.add((l_str, r_str))
+            self.le_pairs.add((l_str, r_str))
+            self.upper_bounds.add((l_str, r_str))
+            fam, _ = _application_spine(left)
+            if fam is not None:
+                self.bounded_families.add((fam, r_str))
+            if _is_zero_lit(left):
+                self.positive.add(r_str)
+                self.nonneg.add(r_str)
+                self.nonzero.add(r_str)
+                self.lower_min[r_str] = max(self.lower_min.get(r_str, -10**9), 1)
+            elif _is_zero_lit(right):
+                self.nonzero.add(l_str)
+            elif _int_literal(left) is not None:
+                val = _int_literal(left)
+                assert val is not None
+                self.lower_min[r_str] = max(self.lower_min.get(r_str, -10**9), val + 1)
+                if val >= 0:
+                    self.positive.add(r_str)
+                    self.nonneg.add(r_str)
+                    self.nonzero.add(r_str)
+        elif op == "<=":
+            self.le_pairs.add((l_str, r_str))
+            if _is_zero_lit(left):
+                self.nonneg.add(r_str)
+                self.lower_min[r_str] = max(self.lower_min.get(r_str, -10**9), 0)
+                fam, _ = _application_spine(right)
+                if fam is not None:
+                    self.nonneg_families.add(fam)
+            elif _int_literal(left) is not None:
+                val = _int_literal(left)
+                assert val is not None
+                self.lower_min[r_str] = max(self.lower_min.get(r_str, -10**9), val)
+                if val >= 1:
+                    self.positive.add(r_str)
+                    self.nonneg.add(r_str)
+                    self.nonzero.add(r_str)
+            # Detect x <= bound - 1  ==>  x < bound
+            base, offset = _var_plus_const(right)
+            if base is not None and offset == -1:
+                self.upper_bounds.add((l_str, base))
+                self.lt_pairs.add((l_str, base))
+                fam, _ = _application_spine(left)
+                if fam is not None:
+                    self.bounded_families.add((fam, base))
+
+    def is_nonzero(self, expr: Any) -> bool:
+        val = _int_literal(expr)
+        if val is not None:
+            return val != 0
+        if isinstance(expr, float | Fraction) and not isinstance(expr, bool):
+            return expr != 0
+        text = render(expr)
+        if text in self.nonzero or text in self.positive:
+            return True
+        # n + k with n >= 0 and k > 0 is always positive
+        base, offset = _var_plus_const(expr)
+        if base is not None and offset > 0 and self.is_nonneg_name(base):
+            return True
+        return False
+
+    def is_positive(self, expr: Any) -> bool:
+        val = _int_literal(expr)
+        if val is not None:
+            return val > 0
+        if isinstance(expr, float | Fraction) and not isinstance(expr, bool):
+            return expr > 0
+        text = render(expr)
+        if text in self.positive or self.lower_min.get(text, -10**9) >= 1:
+            return True
+        base, offset = _var_plus_const(expr)
+        if base is not None and offset > 0 and self.is_nonneg_name(base):
+            return True
+        return False
+
+    def is_nonneg(self, expr: Any) -> bool:
+        val = _int_literal(expr)
+        if val is not None:
+            return val >= 0
+        if isinstance(expr, float | Fraction) and not isinstance(expr, bool):
+            return expr >= 0
+        text = render(expr)
+        if self.is_nonneg_name(text):
+            return True
+        base, offset = _var_plus_const(expr)
+        if base is not None and offset >= 0 and self.is_nonneg_name(base):
+            return True
+        fam, _ = _application_spine(expr)
+        if fam is not None:
+            if fam in self.nonneg_families:
+                return True
+            if fam in self.scope:
+                fsort = _unrefined(self.scope[fam])
+                if isinstance(fsort, FnType):
+                    entries = _unrefined(fsort.entries)
+                    if isinstance(entries, FinType) or (
+                        isinstance(entries, Sort) and entries.name == "Nat"
+                    ):
+                        return True
+        return False
+
+    def is_nonneg_name(self, name: str) -> bool:
+        return name in self.nonneg or name in self.positive or self.lower_min.get(name, -1) >= 0
+
+    def is_lt(self, expr: Any, bound: Any) -> bool:
+        e_str, b_str = render(expr), render(bound)
+        if (e_str, b_str) in self.upper_bounds or (e_str, b_str) in self.lt_pairs:
+            return True
+        # e < b holds if e is literal c >= 0 and b >= c + 1, or b = x + k with k > c and x >= 0
+        e_val = _int_literal(expr)
+        b_val = _int_literal(bound)
+        if e_val is not None and b_val is not None:
+            return e_val < b_val
+        if e_val is not None and e_val >= 0:
+            if self.lower_min.get(b_str, -10**9) > e_val:
+                return True
+            b_base, b_off = _var_plus_const(bound)
+            if b_base is not None and b_off > e_val and self.is_nonneg_name(b_base):
+                return True
+        # i + k < n + m when i < n and k <= m
+        e_base, e_off = _var_plus_const(expr)
+        b_base, b_off = _var_plus_const(bound)
+        if e_base is not None:
+            if (e_base, b_str) in self.upper_bounds and e_off <= 0:
+                return True
+            if b_base is not None and (e_base, b_base) in self.upper_bounds and e_off <= b_off:
+                return True
+        fam, _ = _application_spine(expr)
+        if fam is not None and (fam, b_str) in self.bounded_families:
+            return True
+        return False
+
+    def is_le(self, a: Any, b: Any) -> bool:
+        a_str, b_str = render(a), render(b)
+        if a_str == b_str:
+            return True
+        if (a_str, b_str) in self.le_pairs or (a_str, b_str) in self.lt_pairs:
+            return True
+        a_val = _int_literal(a)
+        b_val = _int_literal(b)
+        if a_val is not None and b_val is not None:
+            return a_val <= b_val
+        if a_val is not None:
+            if self.lower_min.get(b_str, -10**9) >= a_val:
+                return True
+            b_base, b_off = _var_plus_const(b)
+            if b_base is not None and b_off >= a_val and self.is_nonneg_name(b_base):
+                return True
+        return self.is_lt(a, b)
+
+
+def _walk_nodes(expr: Any) -> list[Any]:
+    """Return every sub-expression / domain node reachable from ``expr``."""
+    out: list[Any] = []
+    stack = [expr]
+    while stack:
+        node = stack.pop()
+        out.append(node)
+        if isinstance(node, Forall | Exists | Sum):
+            stack.append(node.body)
+            if node.guard is not None:
+                stack.append(node.guard)
+            for _v, dom in node.binders:
+                stack.append(dom)
+        elif isinstance(node, Refined):
+            stack.append(node.base)
+            stack.extend(node.props)
+        elif isinstance(node, FnType):
+            stack.extend((node.domain, node.codomain))
+        elif isinstance(node, FinType):
+            stack.append(node.bound)
+        elif isinstance(node, prim.ExpressionNode):
+            for child in init_args(node):
+                if isinstance(child, tuple):
+                    stack.extend(child)
+                else:
+                    stack.append(child)
+    return out
+
+
+def _suggest_nonzero_divisors(
+    term: Any,
+    scope: Mapping[str, Any],
+    known: _KnownFacts,
+    add: Any,
+) -> None:
+    """Suggest ``d != 0`` guards for divisions/remainders whose divisor may be zero."""
+    for node in _walk_nodes(term):
+        if not isinstance(node, prim.FloorDiv | prim.Remainder | prim.Quotient):
+            continue
+        denom = node.denominator
+        if known.is_nonzero(denom):
+            continue
+        d_str = render(denom)
+        expr_vars = tuple(sorted(free_variables(denom)))
+        refine_hint = ""
+        if isinstance(denom, prim.Variable) and denom.name in scope:
+            sort_str = _format_sort(scope[denom.name])
+            refine_hint = f", or refine `{denom.name}: {sort_str} & ({d_str} != 0)`"
+        h_name = f"h_{denom.name}_nonzero" if isinstance(denom, prim.Variable) else "h_nonzero"
+        add(
+            HypothesisSuggestion(
+                kind="nonzero_divisor",
+                expression=f"{d_str} != 0",
+                message=f"Divisor `{d_str}` may be zero in `{render(node)}`",
+                fix=(
+                    f"Add hypothesis `{h_name}: {d_str} != 0` to `@claim` "
+                    f"(or a `@condition` block){refine_hint}"
+                ),
+                variables=expr_vars,
+            )
+        )
+
+
+def _suggest_family_access_bounds(
+    goal: Any,
+    scope: Mapping[str, Any],
+    known: _KnownFacts,
+    add: Any,
+) -> None:
+    """Suggest narrowing or preconditions when a family is indexed outside its declared ``Fin``."""
+    for node in _walk_nodes(goal):
+        fam_name, args = _application_spine(node)
+        if fam_name is None or fam_name not in scope:
+            continue
+        fsort = _unrefined(scope[fam_name])
+        if not isinstance(fsort, FnType):
+            continue
+        for arg, idx_domain in zip(args, fsort.indices, strict=False):
+            raw_dom = _unrefined(idx_domain)
+            if not isinstance(raw_dom, FinType):
+                continue
+            bound = raw_dom.bound
+            bound_str = render(bound)
+
+            # Case A: Indexing by a constant c >= 0 (e.g. a[0] on Fn[Fin[n], ...]) -> need n > c
+            c_val = _int_literal(arg)
+            if c_val is not None and c_val >= 0:
+                if not known.is_lt(arg, bound):
+                    if c_val == 0:
+                        _emit_positivity(bound, scope, add, context=f"for `{render(node)}`")
+                    else:
+                        b_vars = tuple(sorted(free_variables(bound)))
+                        add(
+                            HypothesisSuggestion(
+                                kind="positivity",
+                                expression=f"{bound_str} > {c_val}",
+                                message=(
+                                    f"Access `{render(node)}` requires `{bound_str} > {c_val}` "
+                                    f"(i.e. `{bound_str} >= {c_val + 1}`)"
+                                ),
+                                fix=(
+                                    f"Add precondition `h_size: {bound_str} > {c_val}` "
+                                    f"(or `{bound_str} >= {c_val + 1}`)"
+                                ),
+                                variables=b_vars,
+                            )
+                        )
+                continue
+
+            # Case B: Indexing by another family `idx[i]` where `idx: Fn[..., Int|Nat]`
+            inner_fam, _inner_args = _application_spine(arg)
+            if inner_fam is not None and inner_fam in scope:
+                if not (known.is_nonneg(arg) and known.is_lt(arg, bound)):
+                    _emit_unbounded_index_family(inner_fam, arg, bound, scope, add)
+                continue
+
+            # Case C: Indexing by scalar variable `i` or affine `i + k`
+            if isinstance(arg, prim.Variable) and arg.name in scope:
+                var_sort = _unrefined(scope[arg.name])
+                if isinstance(var_sort, Sort) and var_sort.name == "Int":
+                    if not (known.is_nonneg(arg) and known.is_lt(arg, bound)):
+                        _emit_unbounded_scalar_index(arg.name, bound, scope, add)
+                elif not known.is_lt(arg, bound):
+                    _emit_upper_bound(arg, bound, scope, add, array_name=fam_name)
+                continue
+
+            if not known.is_lt(arg, bound):
+                _emit_upper_bound(arg, bound, scope, add, array_name=fam_name)
+
+
+def _suggest_from_comparisons(
+    goal: Any,
+    scope: Mapping[str, Any],
+    known: _KnownFacts,
+    counterexample: Mapping[str, Any] | None,
+    add: Any,
+) -> None:
+    """Analyze comparison obligations in ``goal`` to synthesize missing guards."""
+    parts = list(conjuncts(goal))
+
+    # Track per-expression lower (0 <= e) and upper (e < m) bounds demanded by the goal
+    # so `0 <= idx[i]` + `idx[i] < m` combines into one crisp unbounded-index suggestion!
+    demanded_nonneg: dict[str, Any] = {}
+    demanded_upper: dict[str, tuple[Any, Any]] = {}  # expr_str -> (expr, bound)
+    other_comparisons: list[prim.Comparison] = []
+
+    for part in parts:
+        if not isinstance(part, prim.Comparison):
+            continue
+        left, op, right = part.left, part.operator, part.right
+        if op == ">":
+            left, right, op = right, left, "<"
+        elif op == ">=":
+            left, right, op = right, left, "<="
+
+        # 0 <= e
+        if op == "<=" and _is_zero_lit(left):
+            # Check for `0 <= n - k` (i.e. `n - k >= 0`) -> positivity / ordering!
+            var_name, offset = _var_plus_const(right)
+            if var_name is not None and offset < 0:
+                needed = -offset
+                if not known.is_le(needed, Var(var_name)):
+                    _emit_positivity(
+                        Var(var_name),
+                        scope,
+                        add,
+                        min_value=needed,
+                        context=f"for `{render(part)}`",
+                    )
+                continue
+            # Check for `0 <= b - a` (i.e. `b - a >= 0`) -> ordering `a <= b`!
+            diff = _difference_pair(right)
+            if (
+                diff is not None
+                and _is_scalar_order_operand(diff[0])
+                and _is_scalar_order_operand(diff[1])
+            ):
+                hi, lo = diff
+                if not known.is_le(lo, hi):
+                    _emit_range_ordering(lo, hi, strict=False, add=add)
+                continue
+            demanded_nonneg[render(right)] = right
+            continue
+
+        # 0 < e  or  1 <= e
+        if (op == "<" and _is_zero_lit(left)) or (op == "<=" and _int_literal(left) == 1):
+            if not known.is_positive(right):
+                _emit_positivity(right, scope, add, context=f"for `{render(part)}`")
+            continue
+
+        # k <= e for integer literal k >= 2
+        if op == "<=" and _int_literal(left) is not None and _int_literal(left) >= 2:
+            k = _int_literal(left)
+            assert k is not None
+            if not known.is_le(left, right):
+                _emit_positivity(right, scope, add, min_value=k, context=f"for `{render(part)}`")
+            continue
+
+        # e < bound  (or e <= bound - 1)
+        if op == "<":
+            if not known.is_lt(left, right):
+                demanded_upper[render(left)] = (left, right)
+            continue
+
+        if op == "<=":
+            b_base, b_off = _var_plus_const(right)
+            if b_base is not None and b_off == -1:
+                bound_expr = Var(b_base)
+                if not known.is_lt(left, bound_expr):
+                    demanded_upper[render(left)] = (left, bound_expr)
+                continue
+            other_comparisons.append(prim.Comparison(left, op, right))
+            continue
+
+        if op == "!=" and (_is_zero_lit(left) or _is_zero_lit(right)):
+            target = right if _is_zero_lit(left) else left
+            if not known.is_nonzero(target):
+                t_str = render(target)
+                add(
+                    HypothesisSuggestion(
+                        kind="nonzero_divisor",
+                        expression=f"{t_str} != 0",
+                        message=f"Expression `{t_str}` is not guaranteed nonzero",
+                        fix=(
+                            f"Add hypothesis `h_nonzero: {t_str} != 0` to `@claim` "
+                            f"(or a `@condition` block)"
+                        ),
+                        variables=tuple(sorted(free_variables(target))),
+                    )
+                )
+
+    # Emit combined unbounded-index / upper-bound suggestions.
+    handled_nonneg: set[str] = set()
+    for expr_str, (expr, bound) in demanded_upper.items():
+        fam, _ = _application_spine(expr)
+        if fam is not None and fam in scope:
+            _emit_unbounded_index_family(fam, expr, bound, scope, add)
+            handled_nonneg.add(expr_str)
+            continue
+        if isinstance(expr, prim.Variable) and expr.name in scope:
+            vsort = _unrefined(scope[expr.name])
+            if isinstance(vsort, Sort) and vsort.name == "Int":
+                _emit_unbounded_scalar_index(expr.name, bound, scope, add)
+                handled_nonneg.add(expr_str)
+                continue
+            if isinstance(vsort, Sort) and vsort.name == "Nat":
+                # If bound is another parameter and `expr` looks like an index or bound
+                _emit_upper_bound(expr, bound, scope, add)
+                handled_nonneg.add(expr_str)
+                continue
+        # Otherwise check if it's a general ordering a < b between two variables
+        if isinstance(expr, prim.Variable) and isinstance(bound, prim.Variable):
+            _emit_range_ordering(expr, bound, strict=True, add=add)
+        else:
+            _emit_upper_bound(expr, bound, scope, add)
+
+    for expr_str, expr in demanded_nonneg.items():
+        if expr_str in handled_nonneg or known.is_nonneg(expr):
+            continue
+        fam, _ = _application_spine(expr)
+        if fam is not None and fam in scope:
+            fsort = _unrefined(scope[fam])
+            if isinstance(fsort, FnType) and isinstance(_unrefined(fsort.entries), Sort):
+                old_sort = _format_sort(scope[fam])
+                new_sort = _replace_fn_entries(fsort, "Nat")
+                add(
+                    HypothesisSuggestion(
+                        kind="unbounded_index",
+                        expression=f"0 <= {expr_str}",
+                        message=f"Family `{fam}` has signed codomain (`{old_sort}`)",
+                        fix=(
+                            f"Narrow `{fam}` from `{old_sort}` to `{new_sort}`, "
+                            f"or add precondition `0 <= {expr_str}`"
+                        ),
+                        variables=(fam,),
+                    )
+                )
+                continue
+        if isinstance(expr, prim.Variable) and expr.name in scope:
+            vsort = _unrefined(scope[expr.name])
+            if isinstance(vsort, Sort) and vsort.name == "Int":
+                add(
+                    HypothesisSuggestion(
+                        kind="positivity",
+                        expression=f"{expr.name} >= 0",
+                        message=f"Parameter `{expr.name}` has sort `Int` (may be negative)",
+                        fix=(
+                            f"Narrow `{expr.name}` from `Int` to `Nat`, "
+                            f"or add precondition `h_{expr.name}: {expr.name} >= 0`"
+                        ),
+                        variables=(expr.name,),
+                    )
+                )
+
+    for comp in other_comparisons:
+        if not known.is_le(comp.left, comp.right):
+            if _is_scalar_order_operand(comp.left) and _is_scalar_order_operand(comp.right):
+                _emit_range_ordering(comp.left, comp.right, strict=False, add=add)
+
+    # Counterexample-guided positivity hint (e.g. Nat parameter == 0 in counterexample
+    # and goal mentions `n - 1` or `Fin[n]` or similar).
+    if counterexample:
+        for name, val in counterexample.items():
+            if val == 0 and name in scope:
+                vsort = _unrefined(scope[name])
+                if isinstance(vsort, Sort) and vsort.name == "Nat":
+                    if not known.is_positive(Var(name)) and _mentions_minus_one(goal, name):
+                        _emit_positivity(
+                            Var(name),
+                            scope,
+                            add,
+                            context="counterexample fails at 0",
+                        )
+
+
+def _suggest_fin_difference_ordering(
+    term: Any,
+    scope: Mapping[str, Any],
+    known: _KnownFacts,
+    add: Any,
+) -> None:
+    """Suggest ``a <= b`` when ``Fin[b - a]`` appears without an ordering hypothesis."""
+    for node in _walk_nodes(term):
+        if isinstance(node, FinType):
+            diff = _difference_pair(node.bound)
+            if diff is not None:
+                hi, lo = diff
+                if not known.is_le(lo, hi):
+                    _emit_range_ordering(lo, hi, strict=False, add=add)
+
+
+def _suggest_domain_guards(
+    term: Any,
+    scope: Mapping[str, Any],
+    known: _KnownFacts,
+    add: Any,
+) -> None:
+    """Suggest ``x > 0`` for ``log(x)`` and ``x >= 0`` for ``sqrt(x)`` when unguarded."""
+    for node in _walk_nodes(term):
+        if not isinstance(node, Elementary):
+            continue
+        arg = node.argument
+        arg_str = render(arg)
+        if node.function == "log" and not known.is_positive(arg):
+            add(
+                HypothesisSuggestion(
+                    kind="domain_guard",
+                    expression=f"{arg_str} > 0",
+                    message=f"`log({arg_str})` requires a positive argument",
+                    fix=(
+                        f"Add domain hypothesis `h_log: {arg_str} > 0` to `@claim` "
+                        f"(or a `@condition` block)"
+                    ),
+                    variables=tuple(sorted(free_variables(arg))),
+                )
+            )
+        elif node.function == "sqrt" and not known.is_nonneg(arg):
+            add(
+                HypothesisSuggestion(
+                    kind="domain_guard",
+                    expression=f"{arg_str} >= 0",
+                    message=f"`sqrt({arg_str})` requires a non-negative argument",
+                    fix=(
+                        f"Add domain hypothesis `h_sqrt: {arg_str} >= 0` to `@claim` "
+                        f"(or a `@condition` block)"
+                    ),
+                    variables=tuple(sorted(free_variables(arg))),
+                )
+            )
+
+
+def _emit_unbounded_index_family(
+    fam_name: str,
+    access_expr: Any,
+    bound: Any,
+    scope: Mapping[str, Any],
+    add: Any,
+) -> None:
+    """Emit a suggestion narrowing ``idx: Fn[..., Int|Nat]`` to ``Fn[..., Fin[m]]``."""
+    raw_sort = scope.get(fam_name)
+    fsort = _unrefined(raw_sort)
+    bound_str = render(bound)
+    access_str = render(access_expr)
+    if not isinstance(fsort, FnType):
+        return
+    entries = _unrefined(fsort.entries)
+    if isinstance(entries, FinType) and render(entries.bound) == bound_str:
+        return
+    old_sort = _format_sort(raw_sort)
+    new_sort = _replace_fn_entries(fsort, f"Fin[{bound_str}]")
+    vars_involved = tuple(dict.fromkeys((fam_name, *sorted(free_variables(bound)))))
+    add(
+        HypothesisSuggestion(
+            kind="unbounded_index",
+            expression=f"(0 <= {access_str}) & ({access_str} < {bound_str})",
+            message=f"Index family `{fam_name}` ({old_sort}) is not bounded by `{bound_str}`",
+            fix=(
+                f"Narrow `{fam_name}` from `{old_sort}` to `{new_sort}`, "
+                f"or add precondition `(0 <= {access_str}) & ({access_str} < {bound_str})`"
+            ),
+            variables=vars_involved,
+        )
+    )
+
+
+def _emit_unbounded_scalar_index(
+    var_name: str,
+    bound: Any,
+    scope: Mapping[str, Any],
+    add: Any,
+) -> None:
+    """Emit a suggestion narrowing ``i: Int`` to ``Fin[n]`` or adding ``0 <= i < n``."""
+    bound_str = render(bound)
+    vars_involved = tuple(dict.fromkeys((var_name, *sorted(free_variables(bound)))))
+    add(
+        HypothesisSuggestion(
+            kind="unbounded_index",
+            expression=f"0 <= {var_name} < {bound_str}",
+            message=(
+                f"Index `{var_name}` has unbounded sort `Int` "
+                f"(needs `0 <= {var_name} < {bound_str}`)"
+            ),
+            fix=(
+                f"Narrow `{var_name}` from `Int` to `Fin[{bound_str}]`, "
+                f"or add precondition `h_{var_name}: (0 <= {var_name}) & "
+                f"({var_name} < {bound_str})` (i.e. `0 <= {var_name} < {bound_str}`)"
+            ),
+            variables=vars_involved,
+        )
+    )
+
+
+def _emit_upper_bound(
+    expr: Any,
+    bound: Any,
+    scope: Mapping[str, Any],
+    add: Any,
+    *,
+    array_name: str | None = None,
+) -> None:
+    """Emit a suggestion adding an upper-bound precondition ``expr < bound``."""
+    expr_str = render(expr)
+    bound_str = render(bound)
+    vars_involved = tuple(sorted(free_variables(expr) | free_variables(bound)))
+    if isinstance(expr, prim.Variable) and expr.name in scope:
+        vsort = _unrefined(scope[expr.name])
+        if isinstance(vsort, Sort) and vsort.name == "Nat":
+            add(
+                HypothesisSuggestion(
+                    kind="upper_bound",
+                    expression=f"{expr_str} < {bound_str}",
+                    message=(
+                        f"Index `{expr_str}` (`Nat`) lacks upper bound "
+                        f"`{expr_str} < {bound_str}`"
+                    ),
+                    fix=(
+                        f"Narrow `{expr_str}` from `Nat` to `Fin[{bound_str}]`, "
+                        f"or add hypothesis `h_{expr.name}: {expr_str} < {bound_str}` to `@claim`"
+                    ),
+                    variables=vars_involved,
+                )
+            )
+            return
+    context = f" for `{array_name}[{expr_str}]`" if array_name else ""
+    add(
+        HypothesisSuggestion(
+            kind="upper_bound",
+            expression=f"{expr_str} < {bound_str}",
+            message=f"Missing upper bound `{expr_str} < {bound_str}`{context}",
+            fix=f"Add upper-bound hypothesis `h_bound: {expr_str} < {bound_str}` to `@claim`",
+            variables=vars_involved,
+        )
+    )
+
+
+def _emit_positivity(
+    target: Any,
+    scope: Mapping[str, Any],
+    add: Any,
+    *,
+    min_value: int = 1,
+    context: str = "",
+) -> None:
+    """Emit a positivity / lower-bound guard suggestion (``n > 0`` / ``n >= 1``)."""
+    t_str = render(target)
+    vars_involved = tuple(sorted(free_variables(target)))
+    ctx_suffix = f" ({context})" if context else ""
+    if min_value == 1:
+        expr_str = f"{t_str} > 0"
+        h_name = f"h_{target.name}_pos" if isinstance(target, prim.Variable) else "h_pos"
+        refine = ""
+        if isinstance(target, prim.Variable) and target.name in scope:
+            sort_str = _format_sort(scope[target.name])
+            refine = f" / refine `{target.name}: {sort_str} & ({t_str} > 0)`"
+        add(
+            HypothesisSuggestion(
+                kind="positivity",
+                expression=expr_str,
+                message=f"`{t_str}` is not guaranteed positive{ctx_suffix}",
+                fix=(
+                    f"Add positivity hypothesis `{h_name}: {t_str} > 0` (or `{t_str} >= 1`) "
+                    f"to `@claim`{refine}"
+                ),
+                variables=vars_involved,
+            )
+        )
+    else:
+        expr_str = f"{t_str} >= {min_value}"
+        h_name = f"h_{target.name}" if isinstance(target, prim.Variable) else "h_min"
+        add(
+            HypothesisSuggestion(
+                kind="positivity",
+                expression=expr_str,
+                message=f"`{t_str}` is not guaranteed >= {min_value}{ctx_suffix}",
+                fix=f"Add hypothesis `{h_name}: {t_str} >= {min_value}` to `@claim`",
+                variables=vars_involved,
+            )
+        )
+
+
+def _emit_range_ordering(lo: Any, hi: Any, *, strict: bool, add: Any) -> None:
+    """Emit a range-ordering suggestion (``a <= b`` or ``a < b``)."""
+    op = "<" if strict else "<="
+    lo_str, hi_str = render(lo), render(hi)
+    vars_involved = tuple(sorted(free_variables(lo) | free_variables(hi)))
+    add(
+        HypothesisSuggestion(
+            kind="range_ordering",
+            expression=f"{lo_str} {op} {hi_str}",
+            message=f"Ordering `{lo_str} {op} {hi_str}` is not guaranteed by the hypotheses",
+            fix=f"Add ordering hypothesis `h_order: {lo_str} {op} {hi_str}` to `@claim`",
+            variables=vars_involved,
+        )
+    )
+
+
+def _replace_fn_entries(fsort: FnType, new_entry: str) -> str:
+    """Format ``fsort`` with its final entry type replaced by ``new_entry``."""
+    indices, _entries = fsort._chain(through_refinements=False)
+    parts = [_format_sort(idx) for idx in indices]
+    parts.append(new_entry)
+    return f"Fn[{', '.join(parts)}]"
+
+
+def _application_spine(term: Any) -> tuple[str | None, tuple[Any, ...]]:
+    """Return ``(family_name, args)`` for ``f[i, j]`` or ``f(i)(j)``; ``(None, ())`` else."""
+    arguments: list[Any] = []
+    node = term
+    while isinstance(node, prim.Call | prim.Subscript):
+        if isinstance(node, prim.Subscript):
+            index = node.index
+            arguments[:0] = list(index) if isinstance(index, tuple) else [index]
+            node = node.aggregate
+        else:
+            arguments[:0] = list(node.parameters)
+            node = node.function
+    if isinstance(node, prim.Variable) and arguments:
+        return node.name, tuple(arguments)
+    return None, ()
+
+
+def _int_literal(expr: Any) -> int | None:
+    """Return integer value if ``expr`` is an integer literal (not ``bool``)."""
+    if isinstance(expr, bool):
+        return None
+    if isinstance(expr, int):
+        return expr
+    if isinstance(expr, Fraction) and expr.denominator == 1:
+        return int(expr)
+    return None
+
+
+def _is_zero_lit(expr: Any) -> bool:
+    """Whether ``expr`` is the numeric literal ``0``."""
+    if isinstance(expr, bool):
+        return False
+    return isinstance(expr, int | float | Fraction) and expr == 0
+
+
+def _is_scalar_order_operand(expr: Any) -> bool:
+    """Whether ``expr`` is a simple scalar/affine bound (not a family application or sum)."""
+    if isinstance(expr, prim.Variable):
+        return True
+    name, _offset = _var_plus_const(expr)
+    return name is not None
+
+
+def _var_plus_const(expr: Any) -> tuple[str | None, int]:
+    """Recognize ``v`` or ``v + c`` / ``v - c`` for a variable ``v`` and integer ``c``."""
+    if isinstance(expr, prim.Variable):
+        return expr.name, 0
+    if isinstance(expr, prim.Sum) and len(expr.children) == 2:
+        a, b = expr.children
+        if isinstance(a, prim.Variable) and _int_literal(b) is not None:
+            return a.name, int(_int_literal(b))  # type: ignore[arg-type]
+        if isinstance(b, prim.Variable) and _int_literal(a) is not None:
+            return b.name, int(_int_literal(a))  # type: ignore[arg-type]
+    return None, 0
+
+
+def _difference_pair(expr: Any) -> tuple[Any, Any] | None:
+    """Recognize ``b - a`` (pymbolic ``Sum((b, Product((-1, a))))``) -> ``(b, a)``."""
+    if not isinstance(expr, prim.Sum) or len(expr.children) != 2:
+        return None
+    c0, c1 = expr.children
+    neg0 = _negated(c0)
+    neg1 = _negated(c1)
+    if neg1 is not None and neg0 is None and _int_literal(neg1) is None:
+        return c0, neg1
+    if neg0 is not None and neg1 is None and _int_literal(neg0) is None:
+        return c1, neg0
+    return None
+
+
+def _negated(expr: Any) -> Any | None:
+    """Return ``x`` if ``expr`` is ``-x`` (``Product((-1, x))``), else ``None``."""
+    if isinstance(expr, prim.Product) and len(expr.children) == 2:
+        a, b = expr.children
+        if _int_literal(a) == -1:
+            return b
+        if _int_literal(b) == -1:
+            return a
+    return None
+
+
+def _mentions_minus_one(expr: Any, var_name: str) -> bool:
+    """Whether ``expr`` contains ``var_name - k`` for some positive ``k``."""
+    for node in _walk_nodes(expr):
+        name, offset = _var_plus_const(node)
+        if name == var_name and offset < 0:
+            return True
+    return False
+
+
+# }}}
