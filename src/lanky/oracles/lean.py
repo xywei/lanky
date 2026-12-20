@@ -74,20 +74,12 @@ with a one-line explanation under ``lanky check --verbose``.
 
 from __future__ import annotations
 
-import atexit
-import contextlib
-import logging
 import math
 import os
 import re
 import shutil
-import signal
-import subprocess
-import sys
 import threading
 import time
-import weakref
-from collections.abc import Iterator
 from dataclasses import replace
 from importlib.util import find_spec
 from typing import Any
@@ -95,7 +87,7 @@ from typing import Any
 import pymbolic.primitives as prim
 
 from lanky import mathlib as mathlib_mode
-from lanky.audit import audit_failure, audited, declares, refusal, screen
+from lanky.audit import audited, declares, refusal, screen
 from lanky.citations import Proved, ProvedTexts, restatements
 from lanky.deadline import Expired, deadline
 from lanky.induction import (
@@ -111,18 +103,32 @@ from lanky.induction import (
     substitute_domain,
 )
 from lanky.lean import (
+    _CLOSERS as _CLOSERS,
+)
+from lanky.lean import (
+    _EXPONENTIAL_LEMMAS,
+    _PATTERN_NAMES,
     COMBINATION_NORM,
     LeanStatement,
     UnsupportedTerm,
+    _closers,
+    _fresh,
+    _goal_intro,
     claim_statement,
     combination_norm,
+    default_proof_cache_dir,
     dialect,
     domain_guards,
+    exponential_laws,
     hypothesis_names,
     is_natural,
     lean_identifier,
     number_type,
     render_term,
+    sum_scripts,
+)
+from lanky.lean import (
+    _MATHLIB_CLOSERS as _MATHLIB_CLOSERS,
 )
 from lanky.lean import (
     is_plain_number as _is_number,
@@ -135,8 +141,155 @@ from lanky.obligations import (
     part_statement,
     theorem_name,
 )
+from lanky.oracles._lean_cache import (
+    _DECLARED as _DECLARED,
+)
+from lanky.oracles._lean_cache import (
+    _READS_NAMES as _READS_NAMES,
+)
+from lanky.oracles._lean_cache import (
+    ProofCache,
+    _mathlib_key,
+)
+from lanky.oracles._lean_cache import (
+    _kept_under as _kept_under,
+)
+from lanky.oracles._lean_cache import (
+    _unnamed as _unnamed,
+)
+from lanky.oracles._lean_session import (
+    _ASKING,
+    _ASKING_LOCK,
+    _RESOLVED,
+    _SHARED_LOCK,
+    BUDGET_SPENT,
+    DEFAULT_TIMEOUT,
+    UNAUDITED,
+    LeanSession,
+    _jobs,
+    _lean_interact_installed,
+    _lean_on_path_version,
+    _mathlib_jobs,
+    _out_of_time,
+    _pool_of,
+    _shared_session,
+    _spent,
+    default_cache_dir,
+    kill_servers,
+)
+from lanky.oracles._lean_session import (
+    _OPENED as _OPENED,
+)
+from lanky.oracles._lean_session import (
+    _REAPER as _REAPER,
+)
+from lanky.oracles._lean_session import (
+    _REAPER_LOCK as _REAPER_LOCK,
+)
+from lanky.oracles._lean_session import (
+    _REAPER_OWNER as _REAPER_OWNER,
+)
+from lanky.oracles._lean_session import (
+    _REAPER_PROGRAM as _REAPER_PROGRAM,
+)
+from lanky.oracles._lean_session import (
+    _SHARED as _SHARED,
+)
+from lanky.oracles._lean_session import (
+    _WATCHED as _WATCHED,
+)
+from lanky.oracles._lean_session import (
+    BUILD_LOCK as BUILD_LOCK,
+)
+from lanky.oracles._lean_session import (
+    DEFAULT_MATHLIB_JOBS as DEFAULT_MATHLIB_JOBS,
+)
+from lanky.oracles._lean_session import (
+    DEFAULT_SESSION_MEMORY as DEFAULT_SESSION_MEMORY,
+)
+from lanky.oracles._lean_session import (
+    MATHLIB_IMPORT_TIMEOUT as MATHLIB_IMPORT_TIMEOUT,
+)
+from lanky.oracles._lean_session import (
+    MATHLIB_PROBE as MATHLIB_PROBE,
+)
+from lanky.oracles._lean_session import (
+    QUIET_LINTERS as QUIET_LINTERS,
+)
+from lanky.oracles._lean_session import (
+    QUIET_TIMEOUT as QUIET_TIMEOUT,
+)
+from lanky.oracles._lean_session import (
+    _after_fork as _after_fork,
+)
+from lanky.oracles._lean_session import (
+    _anonymous_kib as _anonymous_kib,
+)
+from lanky.oracles._lean_session import (
+    _audit as _audit,
+)
+from lanky.oracles._lean_session import (
+    _children as _children,
+)
+from lanky.oracles._lean_session import (
+    _elan_versions as _elan_versions,
+)
+from lanky.oracles._lean_session import (
+    _errors as _errors,
+)
+from lanky.oracles._lean_session import (
+    _forget_group as _forget_group,
+)
+from lanky.oracles._lean_session import (
+    _held_memory as _held_memory,
+)
+from lanky.oracles._lean_session import (
+    _import_failure as _import_failure,
+)
+from lanky.oracles._lean_session import (
+    _locked as _locked,
+)
+from lanky.oracles._lean_session import (
+    _message_record as _message_record,
+)
+from lanky.oracles._lean_session import (
+    _position_record as _position_record,
+)
+from lanky.oracles._lean_session import (
+    _problems as _problems,
+)
+from lanky.oracles._lean_session import (
+    _process_tree as _process_tree,
+)
+from lanky.oracles._lean_session import (
+    _quieten as _quieten,
+)
+from lanky.oracles._lean_session import (
+    _reaper as _reaper,
+)
+from lanky.oracles._lean_session import (
+    _release_reaper as _release_reaper,
+)
+from lanky.oracles._lean_session import (
+    _session_memory as _session_memory,
+)
+from lanky.oracles._lean_session import (
+    _setting_up as _setting_up,
+)
+from lanky.oracles._lean_session import (
+    _tell as _tell,
+)
+from lanky.oracles._lean_session import (
+    _version_key as _version_key,
+)
+from lanky.oracles._lean_session import (
+    _watch_group as _watch_group,
+)
+from lanky.oracles._lean_session import (
+    candidate_versions as candidate_versions,
+)
 from lanky.oracles.known import proof_of as known_proof
-from lanky.outline import FamilyPlan, Script, SumPlan, found_proof
+from lanky.outline import FamilyPlan, Script, found_proof
 from lanky.prelude import FinType, FnType, Nat, Refined
 from lanky.terms import (
     Add,
@@ -176,9 +329,6 @@ __all__ = [
     "use_tactic",
 ]
 
-#: Seconds one tactic attempt may take before the session is asked to give up.
-DEFAULT_TIMEOUT = float(os.environ.get("LANKY_LEAN_TIMEOUT", "60"))
-
 #: Seconds the whole ladder may take over one fact, unless ``LANKY_LEAN_BUDGET``
 #: says otherwise (#83): the search for an induction's certificates, the side
 #: conditions and every attempt, each attempt given what is left when it is
@@ -195,132 +345,6 @@ DEFAULT_VACUITY_BUDGET = 30.0
 #: (:func:`lanky.check.hypotheses_fact`, :func:`lanky.check.goal_guard_fact`).
 VACUITY_KINDS = frozenset({"hypotheses", "goal-guard"})
 
-#: What :meth:`LeanSession.run` answers for an attempt it did not send, because
-#: nothing was left of the budget it was given.
-BUDGET_SPENT = "the budget ran out before the attempt was sent"
-
-#: MiB of anonymous memory a REPL may gain over what it held once started
-#: before its session starts it again, between two commands, unless
-#: ``LANKY_LEAN_SESSION_MEMORY`` says otherwise (``0`` never does). The REPL
-#: keeps every command's environment, proof term and info trees until it ends,
-#: about 15 MB for a part of a cast, and four sessions checking a file of 900
-#: parts grew past 15 GB. A core REPL starts again in under a second, a
-#: Mathlib one in the import's six, every few hundred small commands.
-DEFAULT_SESSION_MEMORY = 512.0
-
-
-def _session_memory() -> float:
-    """The cap of :data:`DEFAULT_SESSION_MEMORY`, read when it is applied."""
-    text = os.environ.get("LANKY_LEAN_SESSION_MEMORY")
-    if text:
-        try:
-            return max(0.0, float(text))
-        except ValueError:
-            pass
-    return DEFAULT_SESSION_MEMORY
-
-
-def _anonymous_kib(pid: int) -> int | None:
-    """``RssAnon`` of a process in KiB, from ``/proc``; ``None`` where there is none."""
-    try:
-        with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as status:
-            for line in status:
-                if line.startswith("RssAnon:"):
-                    return int(line.split()[1])
-    except (OSError, ValueError, IndexError):
-        return None
-    return None
-
-
-def _children(pid: int) -> list[int] | None:
-    """The processes ``pid``'s threads started, from ``/proc``; ``None`` where it lists none.
-
-    ``[]`` for a process that is gone. ``None`` when the kernel was built
-    without the ``children`` files (``CONFIG_PROC_CHILDREN``).
-    """
-    try:
-        threads = os.listdir(f"/proc/{pid}/task")
-    except OSError:
-        return []
-    named: list[int] = []
-    listed = False
-    for thread in threads:
-        try:
-            with open(f"/proc/{pid}/task/{thread}/children", encoding="ascii") as handle:
-                text = handle.read()
-        except FileNotFoundError:
-            continue
-        except OSError:
-            listed = True
-            continue
-        listed = True
-        named.extend(int(child) for child in text.split() if child.isdigit())
-    if not listed and os.path.isdir(f"/proc/{pid}/task"):
-        return None
-    return named
-
-
-def _process_tree(pid: int) -> list[int]:
-    """``pid`` and every process under it, read from ``/proc``; ``[pid]`` where it cannot be.
-
-    Each thread's ``children`` file names the processes it started, so the
-    walk reads a few files of the REPL's own, the ``lake env`` wrapper and
-    the ``repl`` under it, and never the rest of the machine. A kernel without
-    those files has the tree walked by psutil, which looks at every process.
-    """
-    tree = [pid]
-    index = 0
-    while index < len(tree):
-        named = _children(tree[index])
-        index += 1
-        if named is None:
-            try:
-                import psutil
-
-                below = psutil.Process(pid).children(recursive=True)
-            except Exception:
-                return [pid]
-            return [pid, *(process.pid for process in below)]
-        tree.extend(child for child in named if child not in tree)
-    return tree
-
-
-def _held_memory(server: Any) -> float | None:
-    """MiB of anonymous memory the REPL's processes hold; ``None`` where it cannot be read.
-
-    Anonymous memory rather than resident: a Mathlib REPL maps six GB of
-    compiled library files, pages the kernel shares between sessions and takes
-    back under pressure, while what grows with every command is the
-    environments the REPL keeps, which are anonymous. Read from ``/proc``, so
-    on Linux only; elsewhere no session is started again for its memory. The
-    processes are the REPL's own tree (:func:`_process_tree`): psutil's walk
-    looked at every process on the machine at every command, 16 ms on a host
-    with 600 processes, where this reads a few files.
-    """
-    pid = getattr(getattr(server, "_proc", None), "pid", None)
-    if pid is None:
-        return None
-    held = [kib for kib in map(_anonymous_kib, _process_tree(pid)) if kib is not None]
-    if not held:
-        return None
-    return sum(held) / 1024.0
-
-
-def _spent(until: float | None) -> bool:
-    """Whether the budget that ends at ``until``, on :func:`time.monotonic`'s clock, is spent."""
-    return until is not None and time.monotonic() >= until
-
-
-def _out_of_time(detail: str) -> bool:
-    """Whether an attempt Lean did not answer went unanswered for want of time.
-
-    The budget was spent before it was sent (:data:`BUDGET_SPENT`), or the
-    driver stopped the REPL at the attempt's timeout, which it reports as a
-    ``TimeoutError`` (:meth:`LeanSession.answer`). A REPL that could not be
-    reached is not out of time, and is asked again by the next check.
-    """
-    return detail == BUDGET_SPENT or detail.startswith("TimeoutError")
-
 
 #: The cheap tactics, tried on the goal as printed, before any script is built.
 #: The last one is for a goal ``simp_all`` reduces to linear arithmetic over
@@ -328,11 +352,6 @@ def _out_of_time(detail: str) -> bool:
 #: such as ``0 < n + 1``, which ``simp`` knows for a ``Nat``, is one for
 #: ``omega`` once the hypothesis is in play.
 BASE_TACTICS: tuple[str, ...] = ("omega", "decide", "simp", "simp_all", "simp_all <;> omega")
-
-#: What a compound attempt falls back through once the context is set up. Each
-#: arm has to close the goal: a ``simp_all`` that only simplifies would end the
-#: ``first`` with the goal still open, and the arms after it would never run.
-_CLOSERS = "first | omega | (simp_all; done) | (simp_all <;> omega)"
 
 #: The facts about ``exp``, ``log`` and ``sqrt`` that are not in Mathlib's
 #: simp set and that a statement over them most often needs: the exponential
@@ -350,46 +369,6 @@ _ELEMENTARY_LEMMAS = (
     "Complex.exp_log",
     "Complex.sqrt",
 )
-
-
-#: The laws of the exponential that turn a sum or a difference in its argument
-#: into a product or a quotient: what :func:`exponential_laws` rewrites with.
-#: ``neg_one_mul`` comes first because the printer writes ``exp(-c)`` as
-#: ``Real.exp ((-1) * c)``, which ``Real.exp_neg`` does not match as it stands.
-_EXPONENTIAL_LEMMAS = (
-    "neg_one_mul",
-    "Real.exp_add",
-    "Real.exp_sub",
-    "Real.exp_neg",
-    "Complex.exp_add",
-    "Complex.exp_sub",
-    "Complex.exp_neg",
-)
-
-
-def exponential_laws(lemmas: tuple[str, ...] = _EXPONENTIAL_LEMMAS, *, split: bool = False) -> str:
-    """An identity between products of exponentials: split each one, clear them, and compare.
-
-    ``exp(a - b) * exp(s - a) == exp(s - b)`` is not an identity of ``ring``,
-    whose atoms ``exp(a - b)``, ``exp(s - a)`` and ``exp(s - b)`` are three
-    unknowns. Rewritten by the laws of the exponential, ``exp(x + y) ==
-    exp(x) * exp(y)``, ``exp(x - y) == exp(x) / exp(y)`` and ``exp(-x) == 1 /
-    exp(x)``, each is a quotient of the exponentials of the variables, whose
-    denominators ``field_simp`` knows are not zero, and what is left is an
-    identity of ``ring``. That is the algebra of a softmax over shifted
-    scores: moving the offset of a sum, ``exp(a - b) * sum(exp(s[j] - a) ...)``,
-    and merging two partial sums at a new offset.
-
-    ``split`` is for a goal that is a conjunction, as a claim about the parts
-    of a state is: each conjunct is taken alone after the rewrite, and one
-    the rewrite left ``True`` (``m == m``) is closed as it stands. Every arm
-    closes its goal or fails.
-    """
-    rewrite = f"simp only [{', '.join(lemmas)}]"
-    close = "((try field_simp) <;> ring1)"
-    if split:
-        return f"({rewrite} <;> (repeat' apply And.intro) <;> (first | trivial | {close}))"
-    return f"({rewrite} <;> {close})"
 
 
 def _mathlib_tactics(
@@ -500,13 +479,6 @@ def _nonzero(statement: LeanStatement) -> str:
     )
 
 
-#: :data:`_CLOSERS`, with Mathlib's closing tactics after the core ones.
-_MATHLIB_CLOSERS = (
-    f"{_CLOSERS} | linarith | nlinarith | positivity | (ring_nf; done) "
-    "| (push_cast; ring) | (norm_num; done)"
-)
-
-
 def _peel_sum(statement: LeanStatement) -> str:
     """Peel the last term off a sum over ``Finset.Ico a (b + 1)``.
 
@@ -519,31 +491,6 @@ def _peel_sum(statement: LeanStatement) -> str:
     return f"try rw [← {insert} (by omega), {statement.qualified('Finset.sum_insert')} (by simp)]"
 
 
-#: How long importing Mathlib may take when a session starts, in seconds. The
-#: first import on a machine reads several gigabytes; later ones are quicker.
-MATHLIB_IMPORT_TIMEOUT = float(os.environ.get("LANKY_LEAN_MATHLIB_IMPORT_TIMEOUT", "600"))
-
-#: A command only an environment with Mathlib elaborates, which a Mathlib
-#: session runs after ``import Mathlib`` (#138): a sum over a ``Finset`` of
-#: real numbers, written with the notation lanky prints its sums with.
-MATHLIB_PROBE = "#check (∑ i ∈ Finset.range 2, (i : ℝ))"
-
-#: What a session runs once in each REPL it starts, and sends every command in
-#: the environment it leaves (:meth:`LeanSession._environment`): linters only
-#: warn, about an unused variable above all, and running them was 15% of a
-#: part's time. The text lanky prints is not touched, so ``lean`` replaying
-#: the file runs them as it always did, and nothing a proof is taken on
-#: changes: an error, a ``sorry`` and the axiom audit are not linters.
-QUIET_LINTERS = "set_option linter.all false"
-
-#: Seconds :data:`QUIET_LINTERS` may take, at least: it is part of starting a
-#: REPL, as the Mathlib import is, and not an attempt, whose timeout may be a
-#: tenth of a second; the REPL answers it in milliseconds.
-QUIET_TIMEOUT = 30.0
-
-
-# {{{ choosing a Lean version
-
 
 def _sympy_imports() -> bool:
     """Whether sympy, which the induction over families finds its steps with, is installed."""
@@ -554,1265 +501,8 @@ def _sympy_imports() -> bool:
     return spec is not None and spec.origin is not None
 
 
-def _lean_interact_installed() -> bool:
-    """Whether the driver is really installed, and not a leftover directory.
-
-    An uninstall can leave an empty package directory behind, which Python
-    happily reports as a namespace package with no origin. Asking for the origin
-    rather than for the spec keeps the oracle from claiming availability it
-    cannot back up.
-    """
-    try:
-        spec = find_spec("lean_interact")
-    except (ImportError, ValueError):  # pragma: no cover - a broken installation
-        return False
-    return spec is not None and spec.origin is not None
-
-
-def _lean_on_path_version() -> str | None:
-    """The version of the ``lean`` on the ``PATH``, as a REPL tag such as ``v4.34.0``."""
-    if shutil.which("lean") is None:
-        return None
-    try:
-        output = subprocess.run(
-            ["lean", "--version"], capture_output=True, text=True, timeout=30, check=False
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    found = re.search(r"(\d+\.\d+\.\d+(?:-\w+)?)", output)
-    return f"v{found.group(1)}" if found else None
-
-
-def _elan_versions() -> list[str]:
-    """Every Lean toolchain elan has already installed, newest first.
-
-    A toolchain that is installed costs nothing to use; one that is not costs a
-    download of several hundred megabytes, which an oracle should not start
-    behind the user's back.
-    """
-    if shutil.which("elan") is None:
-        return []
-    try:
-        output = subprocess.run(
-            ["elan", "toolchain", "list"], capture_output=True, text=True, timeout=30, check=False
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    versions = []
-    for line in output.splitlines():
-        found = re.search(r"lean4:v?(\d+\.\d+\.\d+(?:-\w+)?)", line)
-        if found:
-            versions.append(f"v{found.group(1)}")
-    return sorted(set(versions), key=_version_key, reverse=True)
-
-
-def _version_key(version: str) -> tuple:
-    """Sort ``v4.29.1`` before ``v4.34.0``, and a release before its candidates."""
-    found = re.match(r"v?(\d+)\.(\d+)\.(\d+)(?:-(\w+))?", version)
-    if not found:
-        return (0, 0, 0, 1, "")
-    major, minor, patch, suffix = found.groups()
-    return (int(major), int(minor), int(patch), 0 if suffix else 1, suffix or "")
-
-
-#: The version a session settled on, so that later sessions in this process do
-#: not pay again for the versions that turned out to have no REPL build.
-_RESOLVED: str | None | tuple[()] = ()
-
-
-def candidate_versions() -> list[str | None]:
-    """The Lean versions to try, in order, when opening a session.
-
-    The REPL lanky drives is built against one toolchain, and the toolchains the
-    REPL has a build for are not all of them, so the first choice is the Lean on
-    the ``PATH``, then any other toolchain elan has, then ``None``, which lets
-    ``lean_interact`` pick the newest version it supports and download it.
-    Whatever worked once in this process is tried first from then on: ruling a
-    version out costs a git fetch, and a check run opens more than one session.
-    """
-    pinned = os.environ.get("LANKY_LEAN_VERSION")
-    if pinned:
-        return [pinned]
-    candidates: list[str | None] = []
-    if _RESOLVED != ():
-        candidates.append(_RESOLVED)  # type: ignore[arg-type]
-    on_path = _lean_on_path_version()
-    if on_path is not None and on_path not in candidates:
-        candidates.append(on_path)
-    for version in _elan_versions():
-        if version not in candidates:
-            candidates.append(version)
-    if None not in candidates:
-        candidates.append(None)
-    return candidates
-
-
-# }}}
-
-
-# {{{ the session
-
-
-def _quieten() -> None:
-    """Keep the REPL builder's progress chatter out of the ledger.
-
-    ``lean_interact`` logs at warning level about things lanky has already
-    decided to tolerate, such as a git pull that failed because the cached REPL
-    checkout is a detached tag. ``lanky check`` prints a ledger, so anything
-    below an error is noise; ``LANKY_LEAN_VERBOSE`` puts it back.
-    """
-    if os.environ.get("LANKY_LEAN_VERBOSE"):
-        return
-    logging.getLogger("lean_interact").setLevel(logging.ERROR)
-
-
-def default_cache_dir() -> str:
-    """Where the built Lean REPL is kept, and why not where the driver puts it.
-
-    ``lean_interact`` defaults to a directory inside its own installed package,
-    which means every reinstall of the package throws away a REPL that took a
-    minute and a network connection to build. lanky puts it in the user's cache
-    directory instead, which survives the virtual environment it was built from:
-    ``$LANKY_LEAN_CACHE_DIR`` when it is set, else ``$XDG_CACHE_HOME/lanky`` or
-    ``~/.cache/lanky``. The directory is not created here; the driver creates it
-    when it first builds anything.
-    """
-    chosen = os.environ.get("LANKY_LEAN_CACHE_DIR")
-    if chosen:
-        return chosen
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(
-        os.path.expanduser("~"), ".cache"
-    )
-    return os.path.join(base, "lanky", "lean-repl")
-
-
-#: The file in the REPL cache that a process locks while it sets a REPL up there.
-BUILD_LOCK = "build.lock"
-
-
-@contextlib.contextmanager
-def _setting_up(cache_dir: str) -> Iterator[None]:
-    """Hold the REPL cache's lock while a REPL is set up in it, so that one process builds it.
-
-    lean_interact builds the REPL with ``lake build`` in the REPL's directory
-    in the cache, and locks the checkout but not the build. So processes that
-    opened sessions at once in an empty cache, pytest's workers or ``lanky
-    check`` runs side by side, built it at once, and some of the builds
-    failed (#122). Where the Lean is not pinned, a process whose build failed
-    went on to the next Lean on its list (see :func:`candidate_versions`) and
-    checked with that one. Now the others wait here while one builds, and
-    then find its build.
-
-    The lock is ``flock`` on a file in the cache, which the system lets go of
-    when the process ends, however it ends. Where it cannot be had, on Windows
-    or on a file system that refuses it, nothing is locked.
-    """
-    handle = _locked(os.path.join(cache_dir, BUILD_LOCK))
-    if handle is None:
-        yield
-        return
-    with handle:  # closing it lets go of the lock
-        yield
-
-
-def _locked(path: str) -> Any:
-    """The file at ``path``, open and locked by this process, or ``None`` where it cannot be."""
-    try:
-        import fcntl
-
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        handle = open(path, "a", encoding="utf-8")  # closed by _setting_up
-    except (ImportError, OSError):
-        return None
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-    except OSError:
-        handle.close()
-        return None
-    except BaseException:  # an interrupt while it waits
-        handle.close()
-        raise
-    return handle
-
-
-class LeanSession:
-    """A Lean REPL, opened on demand and kept for the life of the process.
-
-    Opening one means building the REPL project (minutes, and the network, the
-    first time) and then starting a server (a second). Every command lanky sends
-    is a whole declaration elaborated in a fresh environment, so attempts cannot
-    contaminate each other and a failed tactic leaves nothing behind.
-
-    The REPL driver kills the server when a command runs past its timeout, and
-    does not start it again. A session starts it again before the next
-    command, so that one slow attempt costs that attempt and not every proof
-    after it in the process: the dead server used to answer every later
-    command with ``The Lean server is not running``, while the session still
-    reported no error and the oracle still reported itself available.
-
-    ``mathlib`` names a Lake project with Mathlib fetched (see
-    :mod:`lanky.mathlib`), and makes this a Mathlib session: the REPL runs in
-    that project, Mathlib is imported once when the session starts, and every
-    command is elaborated in the environment the import left, which is as
-    fresh for each attempt as core Lean's empty one. The Lean version is the
-    project's, not one chosen from the toolchains installed. A server started
-    again after a timeout imports Mathlib again, since the import is part of
-    what the session is.
-
-    The REPL keeps every command's environment, proof term and info trees for
-    as long as it runs, and has no command that drops one. So a session
-    starts its REPL again between two commands once the REPL holds more than
-    ``LANKY_LEAN_SESSION_MEMORY`` MiB (:data:`DEFAULT_SESSION_MEMORY`) of
-    anonymous memory beyond what it held after starting (:meth:`_recycle`).
-    No answer depends on what is dropped: each command is a whole declaration
-    elaborated in a fresh environment, or in the environment of the Mathlib
-    import, which is made again.
-    """
-
-    def __init__(
-        self,
-        timeout: float = DEFAULT_TIMEOUT,
-        cache_dir: str | None = None,
-        mathlib: str | None = None,
-    ) -> None:
-        self.timeout = timeout
-        self.cache_dir = cache_dir or default_cache_dir()
-        self.mathlib = mathlib
-        self.server: Any = None
-        self.version: str | None = None
-        self.error: str | None = None
-        #: The REPL environment Mathlib was imported into, in a Mathlib session.
-        self.environment: int | None = None
-        #: The Mathlib revision the project pins, in a Mathlib session.
-        self.mathlib_revision: str | None = None
-        #: The REPL's process group, while the reaper watches it (see :meth:`_watch`).
-        self._group: int | None = None
-        #: The configuration of a running session this one is a twin of (see
-        #: :meth:`twin`), whose REPL it starts again rather than setting one up.
-        self._config: Any = None
-        #: MiB of anonymous memory the REPL held at its first command after
-        #: starting, against which :meth:`_recycle` measures what it gained.
-        self._held_at_start: float | None = None
-        #: How many times the REPL was started again for its memory.
-        self.restarts = 0
-        #: The sessions parts are checked in at once, when this is the first of
-        #: them: itself and its twins (:func:`_pool_of`).
-        self._pool: list[LeanSession] | None = None
-        #: The environment a core session sends its commands in, the one
-        #: :data:`QUIET_LINTERS` left, once it was asked in the running REPL
-        #: (:meth:`_environment`); ``None`` inside the tuple when the REPL gave none.
-        self._quiet: tuple[int | None] | None = None
-
-    def twin(self) -> LeanSession:
-        """Another session using this running REPL's configuration and project.
-
-        Parts of an obligation are checked at once, a session each (see
-        :meth:`LeanOracle.establish`). Setting a REPL up checks its build
-        directory with git, which two sessions doing at once in one cache
-        could trip over, so a twin is handed this session's configuration
-        and starts a server of its own. A Mathlib twin imports its project's
-        compiled modules into that server's own environment once.
-        """
-        if self.server is None:
-            raise ValueError("only a running session has a twin")
-        other = LeanSession(self.timeout, self.cache_dir, self.mathlib)
-        other._config = getattr(self.server, "config", None)
-        other.version = self.version
-        other.mathlib_revision = self.mathlib_revision
-        return other
-
-    def start(self) -> bool:
-        """Open the session, remembering the reason if it cannot be opened."""
-        if self.server is not None:
-            return True
-        if self.error is not None:
-            return False
-        try:
-            from lean_interact import LeanREPLConfig, LeanServer
-        except ImportError as exc:  # pragma: no cover - guarded by availability()
-            self.error = f"lean_interact does not import ({exc})"
-            return False
-        _quieten()
-        if self._config is not None:
-            try:
-                self.server = LeanServer(self._config)
-            except Exception as exc:  # noqa: BLE001 - a server that will not start is a reason
-                self.error = f"the Lean REPL did not start ({exc})"
-                return False
-            return self._open_project_environment()
-        options: dict[str, Any] = {}
-        if self.cache_dir:
-            options["cache_dir"] = self.cache_dir
-        if self.mathlib is not None:
-            return self._start_with_mathlib(LeanREPLConfig, LeanServer, options)
-        reasons = []
-        for version in candidate_versions():
-            try:
-                with _setting_up(self.cache_dir):
-                    config = LeanREPLConfig(lean_version=version, **options)
-                self.server = LeanServer(config)
-            except Exception as exc:  # noqa: BLE001 - every failure is a reason to move on
-                reasons.append(f"{version or 'newest supported'}: {exc}")
-                continue
-            global _RESOLVED
-            _RESOLVED = version
-            self.version = version or getattr(config, "lean_version", None)
-            self._opened()
-            return True
-        self.error = "no Lean REPL could be built (" + "; ".join(reasons[-2:]) + ")"
-        return False
-
-    def _start_with_mathlib(self, config_class: Any, server_class: Any, options: dict) -> bool:
-        """Open a Mathlib session: the REPL in the project, and Mathlib imported.
-
-        The project is checked cheaply first (:func:`lanky.mathlib.problem`),
-        and a pinned ``LANKY_LEAN_VERSION`` that is not the project's toolchain
-        is refused rather than ignored: the REPL runs the project's Lean, and a
-        pin that says otherwise is a mistake worth a reason. lean-interact is
-        told not to build the project, which for a Mathlib project would mean
-        fetching the cache and then building: lanky's setup does the first
-        (:func:`lanky.mathlib.main`) and nothing should ever do the second.
-        """
-        from lean_interact import LocalProject
-
-        assert self.mathlib is not None
-        reason = mathlib_mode.problem(self.mathlib)
-        if reason is not None:
-            self.error = reason
-            return False
-        directory = os.path.expanduser(self.mathlib)
-        try:
-            with _setting_up(self.cache_dir):
-                config = config_class(
-                    project=LocalProject(directory=directory, auto_build=False), **options
-                )
-        except Exception as exc:  # noqa: BLE001 - every failure is a reason to report
-            self.error = f"no Lean REPL could be built for the Mathlib project ({exc})"
-            return False
-        version = getattr(config, "lean_version", None)
-        pinned = os.environ.get("LANKY_LEAN_VERSION")
-        if pinned and version and pinned.lstrip("v") != str(version).lstrip("v"):
-            self.error = (
-                f"LANKY_LEAN_VERSION is {pinned}, but the Mathlib project at "
-                f"{self.mathlib} runs Lean {version}"
-            )
-            return False
-        self.version = version
-        self.mathlib_revision = mathlib_mode.revision(directory)
-        try:
-            self.server = server_class(config)
-        except Exception as exc:  # noqa: BLE001 - every failure is a reason to report
-            self.error = f"the Lean REPL did not start in the Mathlib project ({exc})"
-            return False
-        return self._open_project_environment()
-
-    def _open_project_environment(self) -> bool:
-        """Import the configured project in this server before handing it a proof."""
-        if self.mathlib is not None:
-            self._watch()
-            if not self._import_mathlib():
-                self.close()
-                return False
-        self._opened()
-        return True
-
-    def _opened(self) -> None:
-        """Have the server stopped on the way out of the process, and by :func:`kill_servers`.
-
-        However the process ends: the REPL's process group is handed to this
-        process's reaper first (:meth:`_watch`), whose own handler at exit is
-        then registered before the session's, so that the session closes
-        first, at an exit that runs anything.
-        """
-        self._watch()
-        atexit.register(self.close)
-        _OPENED.add(self)
-
-    def _watch(self) -> None:
-        """Hand the running REPL's process group to the reaper, in place of the last one.
-
-        lean-interact starts the REPL in a session of its own, so its process
-        group is its pid, and the reaper (see :func:`_reaper`) kills that group
-        when this process ends, however it ends. A server that is not the
-        leader of a group of its own, and one in this process's group, is not
-        handed over: killing the group would kill more than the REPL.
-        """
-        process = getattr(self.server, "_proc", None)
-        pid = getattr(process, "pid", None)
-        if pid is not None and pid == self._group:
-            return
-        self._forget()
-        if pid is None:
-            return
-        try:
-            group = os.getpgid(pid)
-            own = os.getpgrp()
-        except (AttributeError, OSError):
-            return
-        if group == pid and group != own and _watch_group(group):
-            self._group = group
-
-    def _forget(self) -> None:
-        """Take this session's REPL group back from the reaper, which then leaves it alone."""
-        group, self._group = self._group, None
-        if group is not None:
-            _forget_group(group)
-
-    def _import_mathlib(self) -> bool:
-        """``import Mathlib`` in the running server, keeping the environment it leaves.
-
-        The import is then checked with a command only Mathlib elaborates
-        (:data:`MATHLIB_PROBE`). The REPL answers an import that fails with
-        an empty environment and no error, so a project whose compiled files
-        a ``lake exe cache get`` that stopped half way left damaged started
-        a session with no Mathlib in it, and every claim about reals read
-        ``not proved by Lean: expected token``, from a ``∑`` that did not
-        parse (#138). Lean asked to import Mathlib on its own says why the
-        import failed (:func:`_import_failure`), and the session's error, the
-        oracle's reason from then on, says that once, with the command that
-        fetches the compiled files again::
-
-            Mathlib could not be imported from ~/mathlib: failed to read file
-            '.../Batteries/Tactic/Lint/Basic.ir', invalid header; run `lake exe
-            cache get!` there
-
-        ``lanky check`` prints it in its ``WITHOUT LEAN`` line, and the claims
-        stay ``tested``. An import that takes longer than
-        :data:`MATHLIB_IMPORT_TIMEOUT` says so, and how to give it more time.
-        A probe the REPL does not answer, one that times out or a REPL that
-        stops, is no answer about the import, and the session goes on as it
-        does after any command that was not answered.
-        """
-        from lean_interact import Command
-
-        try:
-            response = self.server.run(
-                Command(cmd="import Mathlib"), timeout=MATHLIB_IMPORT_TIMEOUT
-            )
-        except TimeoutError:
-            self.error = (
-                f"Mathlib could not be imported from {self.mathlib} in "
-                f"{MATHLIB_IMPORT_TIMEOUT:g} s; LANKY_LEAN_MATHLIB_IMPORT_TIMEOUT "
-                "gives the import more seconds"
-            )
-            return False
-        except Exception as exc:  # noqa: BLE001 - a failed import is a reason, not a crash
-            said = self._import_failure() or f"{type(exc).__name__}: {exc}"
-            self.error = self._not_imported(said)
-            return False
-        except BaseException:
-            self._interrupted()
-            raise
-        problems = _problems(response)
-        if problems:
-            self.error = self._not_imported(problems[0])
-            return False
-        environment = getattr(response, "env", None)
-        try:
-            # the import's time: the first command after it may load what it deferred
-            probe = self.server.run(
-                Command(cmd=MATHLIB_PROBE, env=environment), timeout=MATHLIB_IMPORT_TIMEOUT
-            )
-        except Exception:  # noqa: BLE001 - a probe the REPL did not answer says nothing
-            # of the import, which reported no error: the session goes on, and starts
-            # the REPL again before its next command if it has to, as after a timeout
-            # (Codex)
-            failed = []
-        except BaseException:
-            self._interrupted()
-            raise
-        else:
-            failed = _problems(probe)
-        if failed:
-            said = self._import_failure()
-            if said is not None:
-                self.error = self._not_imported(said)
-            else:
-                # Lean imports it on its own, and it is not the Mathlib lanky writes for
-                self.error = (
-                    f"Mathlib from {self.mathlib} does not read what lanky prints: "
-                    f"Lean answered `{MATHLIB_PROBE}` with {failed[0]}; "
-                    f"`python -m lanky.mathlib {self.mathlib}` sets up the Mathlib "
-                    "lanky's statements are written for"
-                )
-            return False
-        self.environment = self._quieted(environment)
-        return True
-
-    def _quieted(self, environment: int | None) -> int | None:
-        """The environment :data:`QUIET_LINTERS` leaves in ``environment``, or ``environment``.
-
-        An option the REPL does not answer, or answers with an error or with
-        no environment, leaves the commands where they were, with the linters on.
-        """
-        try:
-            from lean_interact import Command
-
-            if environment is None:
-                command = Command(cmd=QUIET_LINTERS)
-            else:
-                command = Command(cmd=QUIET_LINTERS, env=environment)
-            response = self.server.run(command, timeout=max(self.timeout, QUIET_TIMEOUT))
-        except Exception:  # noqa: BLE001 - linters left on are no reason to stop
-            return environment
-        except BaseException:
-            self._interrupted()
-            raise
-        quiet = getattr(response, "env", None)
-        if quiet is None or _problems(response):
-            return environment
-        return quiet
-
-    def _environment(self) -> int | None:
-        """The environment the next command is sent in, ``None`` for a fresh one.
-
-        A Mathlib session's is the one its import left, linters off
-        (:meth:`_import_mathlib`). A core session asks :data:`QUIET_LINTERS`
-        once in each REPL it starts, and sends every command in the
-        environment that leaves, which holds no declaration, so each command
-        is still elaborated as in a fresh one.
-        """
-        if self.mathlib is not None:
-            return self.environment
-        if self._quiet is None:
-            self._quiet = (self._quieted(None),)
-        return self._quiet[0]
-
-    def _not_imported(self, said: str) -> str:
-        """The session's error for a Mathlib Lean could not import, with what Lean said."""
-        return (
-            f"Mathlib could not be imported from {self.mathlib}: {said}; "
-            "run `lake exe cache get!` there"
-        )
-
-    def _import_failure(self) -> str | None:
-        """What Lean says of importing this project's Mathlib on its own, if it fails."""
-        config = getattr(self.server, "config", None)
-        lake = str(getattr(config, "lake_path", None) or "lake")
-        assert self.mathlib is not None
-        return _import_failure(os.path.expanduser(self.mathlib), lake)
-
-    def _revive(self) -> bool:
-        """Start again a server the driver killed; a Mathlib session imports Mathlib again.
-
-        A server that will not start again leaves its reason in :attr:`error`,
-        which the oracle reports from then on, as it does a session that
-        could not be opened.
-        """
-        alive = getattr(self.server, "is_alive", None)
-        if alive is None or alive():
-            return True
-        try:
-            self.server.start()
-        except Exception as exc:  # noqa: BLE001 - a server that will not start is a reason
-            self.error = f"the Lean REPL could not be restarted ({exc})"
-            return False
-        self._quiet = None
-        self._watch()
-        if self.mathlib is None:
-            return True
-        return self._import_mathlib()
-
-    def _recycle(self) -> None:
-        """Start the REPL again if it has kept more memory than the cap allows.
-
-        Between two commands, so nothing in flight is lost: the server is
-        stopped here and :meth:`_revive`, which the caller runs next, starts
-        it, importing Mathlib again in a Mathlib session. The first
-        measurement after a start is the baseline, so the cap bounds what the
-        kept commands hold and not what the import does.
-        """
-        cap = _session_memory()
-        if not cap or self.server is None:
-            return
-        alive = getattr(self.server, "is_alive", None)
-        if alive is not None and not alive():
-            self._held_at_start = None
-            return
-        held = _held_memory(self.server)
-        if held is None:
-            return
-        if self._held_at_start is None:
-            self._held_at_start = held
-            return
-        if held - self._held_at_start <= cap:
-            return
-        self._held_at_start = None
-        self._quiet = None
-        self.restarts += 1
-        try:
-            self.server.kill()
-        except Exception:  # noqa: BLE001 - a server that will not die is started again anyway
-            pass
-
-    def close(self) -> None:
-        """Stop the Lean process, if one is running.
-
-        Letting the interpreter collect the server instead works, but the
-        collection happens during shutdown, when the modules the server's own
-        finalizer uses may already be gone; closing on purpose keeps that noise
-        out of a test run. The reaper is told to forget the REPL first, since
-        its process group will be gone, and its number may be another's.
-        """
-        self._forget()
-        self._quiet = None
-        server, self.server = self.server, None
-        if server is not None:
-            try:
-                server.kill()
-            except Exception:  # noqa: BLE001 - a session being closed cannot fail
-                pass
-
-    def _interrupted(self) -> None:
-        """Stop a REPL whose command was interrupted, by Ctrl-C above all, so the process can end.
-
-        lean-interact reads the REPL's answer in a thread of its own, which the
-        interpreter waits for on its way out, before anything registered to
-        run at exit, and which reads until the REPL answers. So a
-        ``KeyboardInterrupt`` raised while the REPL was busy unwound
-        ``lanky check`` and then left the process waiting until the attempt
-        finished, a minute for a tactic bounded by heartbeats and as long as
-        an unbounded one takes, with the REPL running for no one (#46). The
-        REPL is stopped where the command is interrupted, which ends that
-        read, and the next command starts another, as after a timeout.
-        """
-        self.close()
-
-    def ready(self) -> bool:
-        """Open the session, or start again the REPL a timeout killed; whether it is running.
-
-        The oracle asks before it starts a fact's budget, so that starting the
-        REPL, which in a Mathlib session imports Mathlib, is not counted
-        against the first fact, or against the fact after a timeout. A core
-        session sets :data:`QUIET_LINTERS` in the REPL here as well.
-        """
-        if not (self.start() and self._revive()):
-            return False
-        self._environment()
-        return True
-
-    def run(self, source: str, until: float | None = None) -> tuple[bool, str]:
-        """Elaborate one declaration; ``(closed, first diagnostic)``.
-
-        A declaration is closed when Lean reports no error and no ``sorry``:
-        the kernel accepted the proof term the tactics built. A command
-        interrupted by anything but an error, a ``KeyboardInterrupt`` above
-        all, stops the REPL (:meth:`_interrupted`) and is raised again.
-
-        ``until`` is a time on :func:`time.monotonic`'s clock, the end of a
-        budget (see :class:`LeanOracle`): the command is given what is left of
-        it, when that is less than :attr:`timeout`, and is not sent at all
-        when nothing is left. What is left is read after the REPL is started
-        again, if a timeout killed it.
-        """
-        closed, detail, _ = self.answer(source, until)
-        return closed, detail
-
-    def answer(self, source: str, until: float | None = None) -> tuple[bool, str, bool]:
-        """:meth:`run`, and whether the answer is Lean's own.
-
-        The third value is true when Lean elaborated the declaration and
-        accepted it or reported an error in it, which the same source will
-        get again from the same Lean, and false when the command was not
-        answered: it timed out, the budget was spent, or the REPL could not
-        be reached. Only an answer of Lean's own may be kept for next time
-        (see :class:`ProofCache`).
-        """
-        from lean_interact import Command
-
-        if not self.start():
-            return False, self.error or "no Lean session", False
-        self._recycle()
-        if not self._revive():
-            return False, self.error or "no Lean session", False
-        timeout = self.timeout
-        if until is not None:
-            left = until - time.monotonic()
-            if left <= 0:
-                return False, BUDGET_SPENT, False
-            timeout = min(timeout, left)
-        environment = self._environment()
-        if environment is not None:
-            command = Command(cmd=source, env=environment)
-        else:
-            command = Command(cmd=source)
-        try:
-            response = self.server.run(command, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 - a timeout must not stop the ladder
-            return False, f"{type(exc).__name__}: {exc}", False
-        except BaseException:
-            self._interrupted()
-            raise
-        message = getattr(response, "message", None)
-        if message is not None:
-            return False, str(message), False
-        problems = _errors(response)
-        if getattr(response, "sorries", ()):
-            problems.append("the proof was accepted with a sorry in it")
-        if problems:
-            lines = problems[0].strip().splitlines()
-            return False, lines[0] if lines else "Lean reported an error with no message", True
-        failure = _audit(source, response)
-        if failure is not None:
-            return False, failure, True
-        return True, "", True
-
-    def said(self, source: str, until: float | None = None) -> tuple[dict | None, str]:
-        """Everything Lean says of one command, each message with where it is.
-
-        :meth:`answer` keeps the first line of the first error, which is
-        enough for a ladder's attempt and not for a written proof, whose
-        report names the Python line each failing step came from
-        (:mod:`lanky.proofs`): one command holds the whole proof, and Lean
-        goes on after an error in one step, so it reports every step that
-        fails. The record is ``{"messages": [...], "sorries": [...]}``, each
-        message a dict of ``severity``, ``line`` and ``column`` (Lean's: the
-        line counted from 1 in the command, the column from 0), ``end_line``,
-        ``end_column`` and ``data``, and each ``sorry`` its ``line`` and
-        ``column``; ``None`` with the reason when the command was not
-        answered, as :meth:`answer` says it.
-        """
-        from lean_interact import Command
-
-        if not self.start():
-            return None, self.error or "no Lean session"
-        self._recycle()
-        if not self._revive():
-            return None, self.error or "no Lean session"
-        timeout = self.timeout
-        if until is not None:
-            left = until - time.monotonic()
-            if left <= 0:
-                return None, BUDGET_SPENT
-            timeout = min(timeout, left)
-        environment = self._environment()
-        if environment is not None:
-            command = Command(cmd=source, env=environment)
-        else:
-            command = Command(cmd=source)
-        try:
-            response = self.server.run(command, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 - a timeout is a reason, not a crash
-            return None, f"{type(exc).__name__}: {exc}"
-        except BaseException:
-            self._interrupted()
-            raise
-        message = getattr(response, "message", None)
-        if message is not None:
-            return None, str(message)
-        return {
-            "messages": [_message_record(item) for item in getattr(response, "messages", ())],
-            "sorries": [
-                _position_record(getattr(item, "start_pos", None))
-                for item in getattr(response, "sorries", ())
-            ],
-        }, ""
-
-
-#: Every session that opened, for :func:`kill_servers`.
-_OPENED: weakref.WeakSet[LeanSession] = weakref.WeakSet()
-
-#: The answers being asked of Lean now, by where the cache keeps them
-#: (:meth:`ProofCache.key`): a session asked the same, under another name or
-#: by another part, waits for the first answer and reads it back
-#: (:meth:`LeanOracle._ask`), rather than asking Lean again at the same time.
-_ASKING: dict[str, threading.Event] = {}
-_ASKING_LOCK = threading.Lock()
-
-# {{{ the sessions of a process
-
-#: The session each Lean an oracle may run, core Lean or a Mathlib project, by
-#: ``(project, REPL cache)``: every :class:`LeanOracle` of the process that is
-#: not handed a session of its own takes it from here (:func:`_shared_session`),
-#: and the pool of sessions an obligation's parts are checked in hangs from it
-#: (:func:`_pool_of`). Every module of a test suite made an oracle of its own,
-#: each oracle opened a pool of its own, and a suite with four jobs was killed
-#: for memory with fourteen REPLs alive; now a process holds at most
-#: ``LANKY_LEAN_JOBS`` core REPLs and ``LANKY_LEAN_MATHLIB_JOBS`` Mathlib ones.
-#: The oracles check facts one at a time, so no two use a session at once.
-_SHARED: dict[tuple[str | None, str], LeanSession] = {}
-_SHARED_LOCK = threading.Lock()
-
-
-def _shared_session(project: str | None) -> LeanSession:
-    """The process's session for ``project`` (``None``: core Lean), made the first time.
-
-    One that could not be started is not handed to the next oracle, which
-    tries again, as an oracle of its own always did.
-    """
-    key = (project, default_cache_dir())
-    with _SHARED_LOCK:
-        session = _SHARED.get(key)
-        if session is None or (session.error is not None and session.server is None):
-            session = _SHARED[key] = LeanSession(mathlib=project)
-        return session
-
-
-def _pool_of(first: LeanSession) -> list[LeanSession]:
-    """The pool ``first`` heads: itself, then the twins made of it."""
-    with _SHARED_LOCK:
-        if first._pool is None:
-            first._pool = [first]
-        return first._pool
-
-
-#: How many Mathlib sessions a process keeps for parts about reals, unless
-#: ``LANKY_LEAN_MATHLIB_JOBS`` says otherwise, and never more than
-#: ``LANKY_LEAN_JOBS``: each holds half a GB of its own, and imports Mathlib in
-#: six seconds, while parts about reals are a few in a hundred and a claim's
-#: ladder is one attempt after another.
-DEFAULT_MATHLIB_JOBS = 2
-
-
-def _mathlib_jobs() -> int:
-    """How many parts about reals Lean checks at once (:data:`DEFAULT_MATHLIB_JOBS`)."""
-    text = os.environ.get("LANKY_LEAN_MATHLIB_JOBS")
-    if text:
-        try:
-            return max(1, min(int(text), _jobs()))
-        except ValueError:
-            pass
-    return max(1, min(DEFAULT_MATHLIB_JOBS, _jobs()))
-
-
-# }}}
-
-
-# {{{ the reaper
-
-#: The program the reaper runs (see :func:`_reaper`). It reads process groups
-#: from its standard input, a line each, a group to forget written with a
-#: minus, and when its input ends it kills the groups it still has. It ignores
-#: the signals a terminal or a ``kill`` of lanky's process group sends, so that
-#: it is there when the input ends, and needs nothing but the standard library.
-_REAPER_PROGRAM = """\
-import os, signal, sys
-for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"):
-    signal.signal(getattr(signal, name), signal.SIG_IGN)
-groups = set()
-for line in sys.stdin.buffer:
-    word = line.strip()
-    if word.startswith(b"-"):
-        groups.discard(int(word[1:]))
-    elif word:
-        groups.add(int(word))
-for group in groups:
-    try:
-        os.killpg(group, signal.SIGKILL)
-    except OSError:
-        pass
-"""
-
-#: This process's reaper, the pid of the process that started it, and the
-#: groups it has been handed and not told to forget.
-_REAPER: subprocess.Popen | None = None
-_REAPER_OWNER: int | None = None
-_WATCHED: set[int] = set()
-_REAPER_LOCK = threading.Lock()
-
-
-def _reaper() -> subprocess.Popen | None:
-    """The process that kills this process's Lean REPLs when this process ends, however it ends.
-
-    lean-interact starts the REPL in a session of its own, and the timeout
-    of an attempt is kept by this process, so a process ended by a signal,
-    which runs nothing on the way out, used to leave its REPL going on with
-    the attempt it was given until the attempt finished (#46): within a
-    minute for a tactic bounded by heartbeats, much longer for one that is
-    not. That was ``lanky check`` of files with one root, or any program that
-    calls :func:`lanky.check.check_path` or the oracle, ended by ``kill``, a
-    child of ``lanky check`` sent ``SIGKILL``, and one busy in a long call that
-    keeps its ``SIGTERM`` handler from running.
-
-    The reaper is a small Python process, one per lanky process and started
-    with the first REPL, that reads a pipe from this one (see
-    :data:`_REAPER_PROGRAM`). The kernel closes the pipe when this process
-    ends, whatever ends it, ``SIGKILL`` included, and the reaper then kills
-    every REPL's process group it was handed and not told to forget. It is in
-    a session of its own, so a signal sent to this process's group does not
-    end it first. A process forked from this one lets go of this one's
-    reaper (see :func:`_after_fork`), starts a reaper of its own for the
-    REPLs it starts, and hands it none of this one's. ``None`` off
-    POSIX, where there are no process groups to kill, and where the reaper
-    cannot be started; the sessions then work as they did.
-    """
-    global _REAPER, _REAPER_OWNER
-    if os.name != "posix":  # pragma: no cover - Windows has no process groups
-        return None
-    pid = os.getpid()
-    if _REAPER_OWNER != pid:
-        # a fork of the process that started the reaper: its groups are not ours
-        _REAPER, _REAPER_OWNER = None, pid
-        _WATCHED.clear()
-    if _REAPER is not None and _REAPER.poll() is None:
-        return _REAPER
-    if not sys.executable:  # pragma: no cover - an embedded interpreter
-        return None
-    try:
-        process = subprocess.Popen(
-            [sys.executable, "-I", "-c", _REAPER_PROGRAM],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    except OSError:  # pragma: no cover - no interpreter to start
-        return None
-    _REAPER = process
-    atexit.register(_release_reaper, process)
-    # a reaper started again after the last one ended is handed what that one had
-    if _WATCHED and not _tell(process, "".join(f"{group}\n" for group in _WATCHED)):
-        return None
-    return process
-
-
-def _tell(process: subprocess.Popen, text: str) -> bool:
-    """Write to the reaper; whether it took it."""
-    try:
-        assert process.stdin is not None
-        process.stdin.write(text.encode("ascii"))
-        process.stdin.flush()
-    except (OSError, ValueError):
-        return False
-    return True
-
-
-def _watch_group(group: int) -> bool:
-    """Hand a REPL's process group to the reaper; whether it is watched."""
-    with _REAPER_LOCK:
-        process = _reaper()
-        if process is None or not _tell(process, f"{group}\n"):
-            return False
-        _WATCHED.add(group)
-        return True
-
-
-def _forget_group(group: int) -> None:
-    """Tell the reaper to leave a process group alone: it is being stopped another way."""
-    with _REAPER_LOCK:
-        if group not in _WATCHED or _REAPER_OWNER != os.getpid():
-            return
-        _WATCHED.discard(group)
-        if _REAPER is not None:
-            _tell(_REAPER, f"-{group}\n")
-
-
-def _after_fork() -> None:
-    """In a forked process: let go of the parent's reaper, which the fork would keep waiting.
-
-    A fork inherits the write end of the pipe the reaper reads, and the
-    reaper sees the pipe close only when every process that holds it has
-    ended, so with the fork still running, a parent ended by ``SIGKILL`` left
-    its REPLs running until the fork ended too. The fork's copy of the pipe
-    is pointed at ``/dev/null`` (closing the file object could wait on a lock
-    a thread of the parent held at the fork, and closing its descriptor
-    alone would leave the object to close whatever takes the number next),
-    and the fork starts a reaper of its own for the REPLs it starts (see
-    :func:`_reaper`). Its lock is a new one, for the same reason.
-    """
-    global _REAPER_LOCK
-    _REAPER_LOCK = threading.Lock()
-    process = _REAPER
-    if process is None or process.stdin is None:
-        return
-    try:
-        descriptor = process.stdin.fileno()
-        null = os.open(os.devnull, os.O_WRONLY)
-        try:
-            os.dup2(null, descriptor, inheritable=False)
-        finally:
-            os.close(null)
-    except (OSError, ValueError):  # pragma: no cover - a pipe already closed
-        pass
-
-
-if hasattr(os, "register_at_fork"):  # pragma: no branch - POSIX
-    os.register_at_fork(after_in_child=_after_fork)
-
-
-def _release_reaper(process: subprocess.Popen) -> None:
-    """At an exit that runs anything: close the reaper's input, and wait for it to end.
-
-    The sessions have closed by then and taken their groups back (see
-    :meth:`LeanSession._opened`), so it ends without killing anything; a
-    session still open has its REPL killed, as the session would have.
-    """
-    if _REAPER_OWNER != os.getpid():
-        return
-    try:
-        if process.stdin is not None:
-            process.stdin.close()
-        process.wait(timeout=5)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        pass
-
-
-# }}}
-
-
-def kill_servers() -> None:
-    """Kill the Lean process of every session in this process, and everything it started.
-
-    A session stops its own when the interpreter exits, but a process ended by
-    a signal runs nothing on the way out, and lean-interact starts the REPL in
-    a session of its own, which no signal sent to this process or its process
-    group reaches. The REPL then goes on with the attempt it was given, however
-    long that runs, since the timeout is kept by the process that is gone, and
-    ends only when it next reads its input and finds it closed. A process
-    about to end of a signal calls this first: a child of ``lanky check``
-    does, on ``SIGTERM`` (see :func:`lanky.cli._terminated`). A process that
-    ends of a signal it does not handle, ``SIGKILL`` above all, runs nothing,
-    and its REPLs are killed by its reaper instead (see :func:`_reaper`),
-    once the kernel has closed the pipe the reaper reads; this is the
-    quicker way for one that can run something.
-
-    So this is written for a signal handler: it sends ``SIGKILL`` to the
-    REPL's process group and returns, waiting for nothing and taking no lock,
-    where :meth:`LeanSession.close` waits for the REPL and closes the pipes a
-    thread may be reading. A server already reaped is left alone, since its
-    process id may be another process's by now. A session whose server was
-    killed and that goes on starts it again before its next command, as it
-    does after a timeout.
-    """
-    if os.name == "nt":
-        # The driver can launch the REPL through a wrapper such as lake.
-        # Terminating just the wrapper leaves its child computing.
-        servers = [getattr(session.server, "_proc", None) for session in list(_OPENED)]
-        running = [server for server in servers if server is not None and server.poll() is None]
-        if running:
-            pids = [value for server in running for value in ("/PID", str(server.pid))]
-            try:
-                subprocess.run(
-                    [os.path.join(os.environ["SystemRoot"], "System32", "taskkill.exe"),
-                     "/T", "/F", *pids],
-                    timeout=3, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    check=False,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-            for server in running:
-                if server.poll() is None:
-                    try:
-                        server.kill()
-                    except OSError:
-                        pass
-        return
-    for session in list(_OPENED):
-        # lean-interact keeps the process it started, ``lake env repl``, there
-        process = getattr(session.server, "_proc", None)
-        if process is None or getattr(process, "returncode", 0) is not None:
-            continue
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (AttributeError, ProcessLookupError):
-            # no process groups here, or the REPL is not the leader of one
-            try:
-                process.kill()
-            except OSError:  # pragma: no cover - ended since it was looked at
-                pass
-        except OSError:  # pragma: no cover - a group that is not this user's
-            pass
-
-
-def _errors(response: Any) -> list[str]:
-    """The error diagnostics in a REPL response."""
-    return [
-        str(item.data)
-        for item in getattr(response, "messages", ())
-        if str(getattr(item, "severity", "")).endswith("error")
-    ]
-
-
-def _audit(source: str, response: Any) -> str | None:
-    """Why Lean's answer to ``source`` does not pass its axiom audit; ``None`` when it does.
-
-    The theorems audited are the ones lanky's audit at the end of the
-    command names (:func:`lanky.audit.audited`), and each needs its positive
-    answer among the messages (:func:`lanky.audit.audit_failure`). A command
-    with no audit is not audited here: a session runs whatever source it is
-    given, and the oracle sends none without one (:meth:`LeanOracle._ask`).
-    """
-    names = audited(source)
-    if not names:
-        return None
-    messages = [str(getattr(item, "data", "")) for item in getattr(response, "messages", ())]
-    return audit_failure(messages, names)
-
-
-#: What the oracle answers for a command it will not send: one that declares
-#: a theorem and does not end with lanky's axiom audit of it.
-UNAUDITED = "the command has no axiom audit, so lanky does not send it as a proof"
-
-
-def _position_record(position: Any) -> dict[str, int | None]:
-    """A REPL position as ``{"line": ..., "column": ...}``; ``None`` for each part it lacks."""
-    return {
-        "line": getattr(position, "line", None),
-        "column": getattr(position, "column", None),
-    }
-
-
-def _message_record(item: Any) -> dict[str, Any]:
-    """One message of a REPL response as plain data (see :meth:`LeanSession.said`)."""
-    start = _position_record(getattr(item, "start_pos", None))
-    end = _position_record(getattr(item, "end_pos", None))
-    severity = str(getattr(item, "severity", ""))
-    return {
-        "severity": severity.rsplit(".", 1)[-1],
-        "line": start["line"],
-        "column": start["column"],
-        "end_line": end["line"],
-        "end_column": end["column"],
-        "data": str(getattr(item, "data", "")),
-    }
-
-
-def _problems(response: Any) -> list[str]:
-    """What went wrong with a REPL command: the REPL's own error, or Lean's errors."""
-    message = getattr(response, "message", None)
-    return [str(message)] if message is not None else _errors(response)
-
-
-def _import_failure(directory: str, lake: str = "lake") -> str | None:
-    """What Lean says when it imports Mathlib on its own in ``directory``; ``None`` for nothing.
-
-    The REPL loses the error of an import that fails (see
-    :meth:`LeanSession._import_mathlib`), and Lean run on ``import Mathlib``
-    in the project's environment, ``lake env lean --stdin``, reports it:
-    ``failed to read file '.../Basic.ir', invalid header``. The first error
-    it reports is returned, without the position Lean puts before it.
-    ``None`` when it reports none, does not finish in
-    :data:`MATHLIB_IMPORT_TIMEOUT`, or cannot be started; the process and
-    whatever it started are killed if they have to be.
-    """
-    try:
-        process = subprocess.Popen(
-            [lake, "env", "lean", "--stdin"],
-            cwd=directory,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
-        )
-    except (OSError, ValueError):
-        return None
-
-    def kill() -> None:
-        killpg = getattr(os, "killpg", None)
-        with contextlib.suppress(OSError):
-            if killpg is not None:
-                killpg(process.pid, signal.SIGKILL)
-            else:  # pragma: no cover - Windows, where there is no process group
-                process.kill()
-
-    try:
-        output, _ = process.communicate("import Mathlib\n", timeout=MATHLIB_IMPORT_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        kill()
-        process.communicate()
-        return None
-    except BaseException:
-        kill()
-        raise
-    marker = "error: "
-    for line in (output or "").splitlines():
-        at = line.find(marker)
-        if at >= 0 and line[at + len(marker) :].strip():
-            return line[at + len(marker) :].strip()
-    return None
-
-
-# }}}
-
 
 # {{{ tactic scripts derived from the statement
-
-
-def _fresh(stem: str, used: set[str]) -> str:
-    """A name like ``stem`` that nothing in ``used`` already answers to."""
-    name = stem
-    index = 1
-    while name in used:
-        name = f"{stem}_{index}"
-        index += 1
-    used.add(name)
-    return name
-
-
-#: The names ``intro`` and an ``rcases`` pattern read as a pattern rather than
-#: as a name: ``rfl`` substitutes the equation it is given, and ``_`` (which the
-#: printer writes ``«_»``, the same name) introduces nothing a script can name.
-_PATTERN_NAMES = frozenset({"rfl", "_"})
-
-
-def _goal_intro(
-    statement: LeanStatement,
-) -> tuple[list[str], list[Var], list[Any], dict[str, str], dict[str, str]]:
-    """What ``intro`` must name to strip the goal's own quantifier.
-
-    The printer emits one binder at a time with its guards right after it
-    (``∀ a : Int, 0 ≤ a → a < n + 1 → ...``), so the names are a variable, its
-    guards, the next variable, its guards, and the generator's own guard comes
-    last. Returning the binder variables and the guards as terms as well is
-    what lets a strategy decide which variable to induce on, and the fourth
-    value names, for each natural variable, the hypothesis ``0 ≤ a`` that makes
-    it one, which is what an induction on it has to start from. The names are
-    Lean source, so a variable named like a keyword is quoted, as the printer
-    quotes it (:func:`lanky.lean.lean_identifier`); the fourth value is keyed
-    by the lanky name, and so is the fifth, the name each variable is
-    introduced as.
-
-    That is its own name, unless it is one that ``intro`` and ``rcases`` read
-    as a pattern (:data:`_PATTERN_NAMES`): ``intro rfl`` substitutes, and fails
-    on a variable, so a variable named ``rfl`` is introduced under a fresh
-    name, ``x``, and a strategy names it so. Nor is it a variable named like a
-    hypothesis of the statement, which keeps its Python name, ``k`` say: the
-    variable would hide it from every step after the ``intro``, so it is
-    introduced as ``k_1``.
-
-    The guards are rendered to be counted, and rendering a bound such as
-    ``Fin[2 ** n]`` needs to know that ``n`` is a natural, so each binder's
-    guards are rendered with the statement's own binders and the goal's
-    earlier ones in scope, as the printer rendered them.
-    """
-    goal = statement.goal_term
-    if not isinstance(goal, Forall):
-        return [], [], [], {}, {}
-    used = {name for name, _ in statement.binders} | {name for name, _ in statement.hypotheses}
-    # every binder's name is taken before a guard is named, so that a guard of
-    # an earlier binder is never named like a later one, which would shadow it
-    used |= {lean_identifier(var.name) for var, _ in goal.binders}
-    names: list[str] = []
-    variables: list[Var] = []
-    naturals: dict[str, str] = {}
-    introduced: dict[str, str] = {}
-    guards = list(conjuncts(goal.guard))
-    scope = dict(statement.types)
-    hypotheses = {name for name, _ in statement.hypotheses}
-    for position, (var, domain) in enumerate(goal.binders):
-        if var.name in _PATTERN_NAMES:
-            introduced[var.name] = _fresh("x", used)
-        elif lean_identifier(var.name) in hypotheses:
-            index = 1
-            while lean_identifier(f"{var.name}_{index}") in used:
-                index += 1
-            introduced[var.name] = lean_identifier(f"{var.name}_{index}")
-            used.add(introduced[var.name])
-        else:
-            introduced[var.name] = lean_identifier(var.name)
-        names.append(introduced[var.name])
-        variables.append(var)
-        conditions = domain_guards(var, domain, scope)
-        scope = {**scope, var.name: domain}
-        for index, _ in enumerate(conditions):
-            names.append(_fresh("hd", used))
-            if index == 0 and is_natural(domain):
-                naturals[var.name] = names[-1]
-        if position == len(goal.binders) - 1:
-            for _ in guards:
-                names.append(_fresh("hg", used))
-    return names, variables, guards, naturals, introduced
 
 
 def _induction_target(variables: list[Var], guards: list[Any]) -> tuple[Var | None, str | None]:
@@ -1952,10 +642,6 @@ def induction_scripts(statement: LeanStatement) -> list[str]:
     return [Script(script, f"by induction on {target.name}") for script in scripts]
 
 
-def _closers(statement: LeanStatement) -> str:
-    """What an attempt falls back through, with Mathlib's tactics where it is imported."""
-    return _MATHLIB_CLOSERS if statement.mathlib else _CLOSERS
-
 
 def _reductions(term: Any) -> list[Sum]:
     """Every reduction in the body or the guard of ``term``, at any depth."""
@@ -2061,87 +747,6 @@ def reduction_scripts(statement: LeanStatement) -> list[str]:
         scripts.append(Script(script, f"by induction on {name}, taking the last term off the sum"))
     return scripts
 
-
-def sum_scripts(
-    statement: LeanStatement, until: float | None = None, *, products_only: bool = False
-) -> list[str]:
-    """Exchange finite sums: distribute, put the sums in one order, and compare the summands.
-
-    Mathlib mode only, for a goal that is an equation, under any universals,
-    between two sides that are sums, products of sums or quotients of a sum
-    (see :mod:`lanky.sums`). Python reads both sides as ``simp only`` leaves
-    them once it has distributed the products into the sums
-    (:func:`lanky.sums.spread`), and finds the order of the left side's sums
-    under which its summand is the right side's (:func:`lanky.sums.orders`).
-    The script distributes with ``Finset.mul_sum``, ``Finset.sum_mul`` and
-    ``Finset.sum_div``, exchanges adjacent sums of the left side with
-    ``Finset.sum_comm`` until they are in that order, one exchange per
-    ``conv``, and then compares the summands under every sum at once with
-    ``Finset.sum_congr`` and ``ring``, or the closers after it, or the laws of
-    the exponential (:func:`exponential_laws`), which is how the summands of
-    ``exp(a - b) * sum(exp(s[j] - a) ...)`` and ``sum(exp(s[j] - b) ...)``
-    agree. One script per
-    order Python proposes; Lean checks each, so an order that is wrong costs
-    an attempt and never a proof. Sum factorization, ``sum(H[c, r] * G[b, q]
-    * F[a, p] * u[p, q, r] for p ... for q ... for r ...)`` against the three
-    one-axis passes, is proved this way for every size.
-
-    ``until``, a time on :func:`time.monotonic`'s clock, ends the search for
-    the order, which is Python and counts against the claim's budget, as the
-    family induction's search does.
-    """
-    if not statement.mathlib:
-        return []
-    from lanky import sums
-
-    goal = statement.goal_term
-    body = goal.body if isinstance(goal, Forall) else goal
-    if not (isinstance(body, prim.Comparison) and body.operator == "=="):
-        return []
-    with dialect(statement.mathlib):
-        names, _, _, _, _ = _goal_intro(statement)
-    taken = sums.mentioned(goal) | set(statement.types)
-    left = sums.spread(body.left, taken)
-    right = sums.spread(body.right, taken)
-    if left is None or right is None or not left.binders:
-        return []
-    found = sums.orders(left, right, until, products_only=products_only)
-    if not found:
-        return []
-    used = set(names) | {name for name, _ in statement.binders}
-    used |= {name for name, _ in statement.hypotheses}
-    binders = [_fresh("x", used) for _ in left.binders]
-    commute = statement.qualified("Finset.sum_comm")
-    congruence = statement.qualified("Finset.sum_congr")
-    distribute = ", ".join(statement.qualified(name) for name in sums.DISTRIBUTE)
-    # each step after the first may find the goal closed already: simp and
-    # conv close it by rfl once the two sides are one term
-    head = [f"intro {' '.join(names)}"] if names else []
-    head.append(f"try simp only [{distribute}]")
-    exponential = exponential_laws(tuple(map(statement.qualified, _EXPONENTIAL_LEMMAS)))
-    tail = [
-        "all_goals refine "
-        + " ".join(f"{congruence} rfl fun {name} _ =>" for name in binders)
-        + " ?_",
-        # the laws come before the closers, whose `ring` succeeds without closing
-        f"all_goals first | ring1 | {exponential} | ({_closers(statement)})",
-    ]
-    scripts = []
-    for order in found:
-        current = list(range(len(order)))
-        exchanges = []
-        for place, wanted in enumerate(order):
-            at = current.index(wanted)
-            for depth in range(at - 1, place - 1, -1):
-                current[depth], current[depth + 1] = current[depth + 1], current[depth]
-                path = ", ".join(f"2, {name}" for name in binders[:depth])
-                enter = f"enter [{path}]; " if path else ""
-                exchanges.append(f"all_goals (conv_lhs => {enter}rw [{commute}])")
-        # the order found, for lanky check --proofs (see lanky.outline)
-        plan = SumPlan(goal, left, tuple(order))
-        script = "\n".join([*head, *exchanges, *tail])
-        scripts.append(Script(script, "by putting the sums in one order", plan))
-    return scripts
 
 
 def _sum_domain(term: Any) -> tuple[list[tuple[Var, Any]], Any, bool]:
@@ -3170,6 +1775,7 @@ def _plugin_strategy_scripts(statement: LeanStatement, *, refuting: bool = False
     """Collect and screen scripts from registered :class:`~lanky.plugins.TacticStrategy` plugins."""
     from lanky.plugins import registry
 
+    registry.load_entry_points()
     scripts: list[str] = []
     for strategy in registry.tactic_strategies:
         produced = strategy.scripts(statement, refuting=refuting)
@@ -3279,20 +1885,6 @@ def _goal_is_false(statement: LeanStatement) -> bool:
 # {{{ obligations: a plugin's claim in parts, with its solver's hints
 
 
-def default_proof_cache_dir() -> str | None:
-    """Where Lean's answers about obligations are kept; ``None`` when nowhere.
-
-    ``$LANKY_LEAN_PROOF_CACHE`` when it is set, and not kept at all when it is
-    ``off``; else ``proofs`` beside the REPL's build, under
-    ``$XDG_CACHE_HOME/lanky`` or ``~/.cache/lanky``.
-    """
-    chosen = os.environ.get("LANKY_LEAN_PROOF_CACHE")
-    if chosen is not None:
-        return None if chosen.strip().lower() in ("", "off", "0", "no") else chosen
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    return os.path.join(base, "lanky", "proofs")
-
-
 def _side_tactics(condition: LeanStatement) -> tuple[str, ...]:
     from lanky.radix import bounds_proof
 
@@ -3314,295 +1906,6 @@ def _side_condition_reason(condition: Any) -> str:
         "and Lean's complex numbers have no signed zero, or the "
         "logarithm of zero, which has no value in Python"
     )
-
-
-def _mathlib_key(directory: str | None) -> str | None:
-    """The key a Mathlib project's answers are kept under, read from its files.
-
-    ``v4.29.1+mathlib@v4.29.1 (5e932f9...)``: the toolchain its REPL runs and
-    the Mathlib its manifest pins, both known without starting a session, so
-    that a warm check reads them back without one (#118). A Mathlib upgrade
-    is a new key, and reads no stale answer. ``None`` when either cannot be
-    read.
-    """
-    if directory is None:
-        return None
-    version = mathlib_mode.toolchain(directory)
-    revision = mathlib_mode.revision(directory)
-    if not version or not revision:
-        return None
-    return f"{version}+mathlib@{revision}"
-
-
-#: What the declared name is replaced by in the text an answer is kept under
-#: (:func:`_unnamed`): a character no Lean source holds.
-_DECLARED = "\x00"
-
-#: What, in a command, can read the name of the theorem it declares without
-#: spelling it where lanky writes it: ``decl_name%``, a name quoted with
-#: backquotes, and meta-programming, which can ask the elaborator what it is
-#: declaring. A text holding any of them is kept under its name
-#: (:func:`_unnamed`).
-_READS_NAMES = re.compile(
-    r"decl_name%|`|getDeclName|Lean\.Elab|Lean\.Meta|#eval"
-    r"|(?<![\w'!?.])(?:run_tac|run_cmd|run_elab|run_meta|by_elab|elab|elab_rules|macro"
-    r"|macro_rules|syntax|initialize)(?![\w'!?])"
-)
-
-
-def _unnamed(source: str) -> tuple[str, re.Pattern | None]:
-    """``source`` with the theorem it declares renamed :data:`_DECLARED`, and the pattern.
-
-    The name is the first one the axiom audit asks about (:func:`lanky.audit.audited`),
-    and it is renamed only where lanky writes it: the theorem's header, the
-    header of the ``as_cited`` theorem a citable claim declares under it and
-    the proof of that from the theorem, ``:=`` and the name on a line of its
-    own, and the axiom audit. Then the text is decided by Lean as it was:
-    nothing in core Lean or Mathlib lives under ``Lanky``, every command is
-    elaborated on its own, and nothing else in it can tell the name.
-
-    A text that could is kept as it is, with ``None``: one that names the
-    theorem anywhere else, by its full name, by its last component (which
-    inside the theorem names it too) or quoted as ``Lanky.«f»``; one that
-    reads the name some other way (:data:`_READS_NAMES`), as a statement
-    that ``decl_name%`` is ``Lanky.f`` does, which Lean proves of ``Lanky.f``
-    and refutes of ``Lanky.g``; one that holds
-    :data:`_DECLARED` already; and one that declares nothing. A longer name
-    that starts with the declared one, ``Lanky.f_x`` beside ``Lanky.f``, is
-    another name, and is part of the text.
-    """
-    if _DECLARED in source or not declares(source) or _READS_NAMES.search(source):
-        return source, None
-    names = audited(source)
-    if not names:
-        return source, None
-    name = names[0]
-    quoted = re.escape(name)
-    own = re.compile(
-        rf"^(theorem ){quoted}(?=(?:\.as_cited)?\s)"
-        rf"|^(#print axioms _root_\.){quoted}(?=(?:\.as_cited)?$)"
-        rf"|(?<=:=\n)(  ){quoted}$",
-        re.MULTILINE,
-    )
-    text = own.sub(lambda match: "".join(filter(None, match.groups())) + _DECLARED, source)
-    last = re.escape(name.rsplit(".", 1)[-1].replace("«", "").replace("»", ""))
-    unquoted = text.replace("«", " ").replace("»", " ")
-    if re.search(rf"(?<![\w'!?]){last}(?![\w'!?])", unquoted):
-        # named somewhere lanky does not write it
-        return source, None
-    pattern = re.compile(r"(?<![\w'!?.])(_root_\.)?" + quoted + r"(?![\w'!?])")
-    return text, pattern
-
-
-def _kept_under(source: str) -> tuple[str, str, re.Pattern | None] | None:
-    """What an answer to ``source`` is hashed under, the text its record keeps, and the pattern.
-
-    A text with its name taken out (:func:`_unnamed`) is hashed under
-    ``unnamed`` and the text, so that no text kept as it is lands on its
-    record; ``None`` for a text holding :data:`_DECLARED`, of which nothing is
-    kept, since it could read a record kept under another part's name.
-    """
-    if _DECLARED in source:
-        return None
-    text, pattern = _unnamed(source)
-    return (f"unnamed\n{text}" if pattern is not None else text), text, pattern
-
-
-class ProofCache:
-    """Lean's answers to the declarations an obligation sends, kept by their source.
-
-    A file checked again sends Lean the same declarations, since a kernel's
-    statements change only when the kernel does, and an obligation of a few
-    dozen parts is seconds of Lean each time. So each answer that is Lean's
-    own (:meth:`LeanSession.answer`), a proof accepted or an error reported,
-    is kept under the hash of the Lean version and the declaration's source,
-    and read back instead of asked again. A timeout, a spent budget and a
-    REPL that could not be reached are not kept as answers, since asked again
-    they may be answered. A part read back says so (``cached`` in its
-    record), and its source is the one ``--show-lean`` prints and ``lean``
-    replays.
-
-    What a question came to when its time ran out is kept apart, as where it
-    stopped (:meth:`stop`). A claim whose ladder its budget cut short, or a
-    part an attempt at which timed out, is left open by the check, and the
-    check after it, which reads every kept answer for nothing and so has the
-    whole budget for the attempts that were never answered, used to start
-    Lean for them (#134). With the record, a check given no more time than
-    the one that stopped (:meth:`stopped`) leaves the question open as that
-    check did, in its words, and starts no Lean; a check given more time, a
-    larger budget or timeout, asks Lean again. Only a kept answer ever
-    proves anything: the record says what was not answered, and why.
-
-    An answer is kept under the declaration's text with the declared name
-    taken out (:func:`_unnamed`), so two parts that state the same thing under
-    two names, a third of a large kernel's, are asked once, and Lean's words
-    come back about the theorem that was asked. Everything else in the text
-    is in the key, the statement, every hypothesis and the script, and the
-    record keeps that text and is read only for the same one.
-    """
-
-    def __init__(self, directory: str | None) -> None:
-        self.directory = directory
-
-    def _path(self, version: str | None, source: str) -> str | None:
-        if not self.directory:
-            return None
-        import hashlib
-
-        key = hashlib.sha256(f"{version}\n{source}".encode()).hexdigest()
-        return os.path.join(self.directory, key[:2], f"{key}.json")
-
-    @staticmethod
-    def _questions(questions: list[str]) -> str:
-        """The text a stop record is kept under: every declaration of the question, in order."""
-        import json
-
-        return "stopped\n" + json.dumps(questions)
-
-    def stopped(
-        self, version: str | None, questions: list[str], budget: float | None, timeout: float
-    ) -> dict | None:
-        """What a check left open of ``questions`` when its time ran out, or ``None``.
-
-        ``questions`` are the declarations of one question in the order they
-        are asked, a claim's side conditions and ladder or a part's attempts,
-        and the record is found only for the same ones under the same Lean
-        (:meth:`stop`). It is ``None`` too when this check has more time
-        than the one that stopped: a larger budget, ``None`` being none at
-        all, or a larger timeout for each attempt.
-        """
-        path = self._path(version, self._questions(questions))
-        if path is None:
-            return None
-        try:
-            with open(path, encoding="utf-8") as handle:
-                import json
-
-                record = json.load(handle)
-        except (OSError, ValueError):
-            return None
-        if not isinstance(record, dict) or record.get("questions") != questions:
-            return None
-        kept_budget, kept_timeout = record.get("budget"), record.get("timeout")
-        if not isinstance(kept_timeout, int | float) or timeout > kept_timeout:
-            return None
-        if kept_budget is not None and (budget is None or budget > kept_budget):
-            return None
-        outcome = record.get("outcome")
-        return outcome if isinstance(outcome, dict) else None
-
-    def stop(
-        self,
-        version: str | None,
-        questions: list[str],
-        budget: float | None,
-        timeout: float,
-        outcome: dict,
-    ) -> None:
-        """Keep what a check came to on ``questions`` when its time ran out (see :meth:`stopped`).
-
-        ``budget`` and ``timeout`` are the time it had, and ``outcome`` what
-        it said, which a check with no more time says again.
-        """
-        self._write(
-            version,
-            self._questions(questions),
-            {
-                "version": version,
-                "questions": questions,
-                "budget": budget,
-                "timeout": timeout,
-                "outcome": outcome,
-            },
-        )
-
-    def key(self, version: str | None, source: str) -> str | None:
-        """Where the answer to ``source`` is kept, the same for one answer; ``None`` for none."""
-        kept = _kept_under(source)
-        return None if kept is None else self._path(version, kept[0])
-
-    def get(self, version: str | None, source: str) -> tuple[bool, str] | None:
-        """The answer kept for ``source`` under ``version``, or ``None``."""
-        kept = _kept_under(source)
-        if kept is None:
-            return None
-        hashed, text, name = kept
-        path = self._path(version, hashed)
-        if path is None:
-            return None
-        try:
-            with open(path, encoding="utf-8") as handle:
-                import json
-
-                record = json.load(handle)
-        except (OSError, ValueError):
-            return None
-        if not isinstance(record, dict) or record.get("source") != text:
-            return None
-        detail = str(record.get("detail", ""))
-        if name is not None:
-            # Lean's words, about the theorem asked
-            detail = detail.replace(_DECLARED, audited(source)[0])
-        return bool(record.get("closed")), detail
-
-    def put(self, version: str | None, source: str, closed: bool, detail: str) -> None:
-        """Keep Lean's answer; a cache that cannot be written is no cache."""
-        kept = _kept_under(source)
-        if kept is None:
-            return
-        hashed, text, name = kept
-        if name is not None:
-            detail = name.sub(lambda match: (match.group(1) or "") + _DECLARED, detail)
-        self._write(
-            version,
-            hashed,
-            {"version": version, "source": text, "closed": closed, "detail": detail},
-        )
-
-    def said(self, version: str | None, source: str) -> dict | None:
-        """Everything Lean said of a command, kept for ``source`` (:meth:`LeanSession.said`)."""
-        path = self._path(version, f"said\n{source}")
-        if path is None:
-            return None
-        try:
-            with open(path, encoding="utf-8") as handle:
-                import json
-
-                record = json.load(handle)
-        except (OSError, ValueError):
-            return None
-        if not isinstance(record, dict) or record.get("source") != source:
-            return None
-        if not isinstance(record.get("messages"), list):
-            return None
-        return record
-
-    def keep_said(self, version: str | None, source: str, record: dict) -> None:
-        """Keep what Lean said of a command, as :meth:`said` reads it back."""
-        self._write(
-            version, f"said\n{source}", {**record, "version": version, "source": source}
-        )
-
-    def _write(self, version: str | None, text: str, record: dict) -> None:
-        """Write ``record`` where ``text`` is kept under ``version``, whole or not at all."""
-        path = self._path(version, text)
-        if path is None:
-            return
-        import json
-        import tempfile
-
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            fd, scratch = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
-        except OSError:
-            return
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(record, handle, default=str)
-            os.replace(scratch, path)
-        except (OSError, TypeError, ValueError):
-            with contextlib.suppress(OSError):
-                os.remove(scratch)
 
 
 def _fallback_attempts(part: Any, statement: LeanStatement) -> list[tuple[str, str]]:
@@ -3639,16 +1942,6 @@ def _fallback_attempts(part: Any, statement: LeanStatement) -> list[tuple[str, s
         if how != "omega"
     ]
 
-
-def _jobs() -> int:
-    """How many parts of an obligation Lean checks at once: ``LANKY_LEAN_JOBS``, or up to 4."""
-    text = os.environ.get("LANKY_LEAN_JOBS")
-    if text:
-        try:
-            return max(1, int(text))
-        except ValueError:
-            pass
-    return max(1, min(4, os.cpu_count() or 1))
 
 
 #: How many parts a reason names before it counts the rest.

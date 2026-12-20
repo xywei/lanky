@@ -19,7 +19,7 @@ searched again either; the key carries lanky's version, so a search that
 improves in a later version is asked again.
 
 The cache is a directory beside the proof cache, ``hints`` in it
-(:func:`lanky.oracles.lean.default_proof_cache_dir`), and is off when the
+(:func:`lanky.lean.default_proof_cache_dir`), and is off when the
 proof cache is (``LANKY_LEAN_PROOF_CACHE=off``). A multiplier is a lanky
 term, kept as JSON: numbers, names, and the nodes of :mod:`lanky.terms` and
 :mod:`pymbolic.primitives`, each by its class and its constructor's
@@ -207,7 +207,7 @@ def _text(render: Any, value: Any) -> str:
 
 def default_hint_dir() -> str | None:
     """Where the hints are kept: ``hints`` in the proof cache's directory; ``None`` when off."""
-    from lanky.oracles.lean import default_proof_cache_dir
+    from lanky.lean import default_proof_cache_dir
 
     directory = default_proof_cache_dir()
     return None if directory is None else os.path.join(directory, "hints")

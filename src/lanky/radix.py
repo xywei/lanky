@@ -182,8 +182,7 @@ def _triples(expr: Any) -> list[tuple[Var, tuple[Var, Var, Var], Any]]:
 
 
 def _rewrite(triples, used: set[str], lemma: str, statement) -> list[str]:
-    from lanky.lean import lean_identifier, render_term
-    from lanky.oracles.lean import _fresh
+    from lanky.lean import _fresh, lean_identifier, render_term
 
     steps, rewrites = [], []
     for n, coords, original in triples:
@@ -224,8 +223,7 @@ def _box(expr: Any, base: Var):
 def radix_scripts(statement) -> list[str]:
     from lanky import sums
     from lanky.induction import substitute
-    from lanky.lean import lean_identifier, number_type, render_term
-    from lanky.oracles.lean import _fresh
+    from lanky.lean import _fresh, lean_identifier, number_type, render_term
     from lanky.outline import Script
     from lanky.prelude import FinType
     from lanky.terms import Sum
