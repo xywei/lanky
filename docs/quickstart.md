@@ -2732,11 +2732,11 @@ tested  tested     python  lanky.known       one_more_term  the term computes wh
 
 | what | where |
 |---|---|
-| terms, the scope, annotation evaluation, binder tracing and what a plugin that traces asks of it (`current_trace`, `asked_by_if_clause`) | `src/lanky/terms.py` |
+| terms, `Dim`/`dims`, the scope, annotation evaluation, binder tracing and what a plugin that traces asks of it (`current_trace`, `asked_by_if_clause`) | `src/lanky/terms.py` |
 | sorts, `Fin`, `Fn`, refinement | `src/lanky/prelude.py` |
 | `Status`, `Fact`, `Ledger`, and what a fact rests on | `src/lanky/ledger.py` |
-| the four plugin protocols and the registry | `src/lanky/plugins.py` |
-| `@claim`, `@claim(cite=...)`, `Claim` and `CitedClaim`, and the refusals of lanky 0.5's `@theorem` and `@axiom` | `src/lanky/theory.py` |
+| the seven plugin protocols (`Theory`, `Oracle`, `Executor`, `Verb`, `LemmaLibrary`, `TacticStrategy`, `ProvenanceClassifier`) and the registry | `src/lanky/plugins.py` |
+| `@claim`, `@claim(cite=...)`, `@claim(under=...)`, `Claim` and `CitedClaim`, and the refusals of lanky 0.5's `@theorem` and `@axiom` | `src/lanky/theory.py` |
 | `@condition`, `with` in its three forms, `name.conditions` and `ConditionNotMet` | `src/lanky/conditions.py` |
 | `by(...)`, the claim's tree (`name.conclusion`, `.domain`, a point) and the refusals of lanky 0.5's proof forms | `src/lanky/surface.py` |
 | `@rewrite`, `Rewrite`, `RewriteTerm` and `rewrite_fact` | `src/lanky/rewrites.py` |
@@ -2749,7 +2749,8 @@ tested  tested     python  lanky.known       one_more_term  the term computes wh
 | exchanging finite sums: the order Python finds, and the script Lean checks | `src/lanky/sums.py`, `src/lanky/oracles/lean.py` |
 | the proof lanky found, said back in Python: `--proofs` and `--steps` | `src/lanky/outline.py` |
 | the oracles | `src/lanky/oracles/` |
-| `check_path` and the CLI | `src/lanky/check.py`, `src/lanky/cli.py` |
+| `lanky.check`, `check_path`, the CLI, and child-process streaming | `src/lanky/check.py`, `src/lanky/cli.py`, `src/lanky/_subproc.py` |
+| reverse-mapped proof-failure diagnostics, missing-hypothesis suggestions, and `lanky explain` | `src/lanky/diagnostics.py`, `src/lanky/explain.py` |
 | written proofs: the trace, the native run, the Lean they compile to, and the report at the Python line | `src/lanky/proofs/` |
 | a family over the naturals filled in from its hypotheses, for the native run | `src/lanky/proofs/filled.py` |
 | a written proof, lanky #140's `every_box` | `examples/every_box.py` |
@@ -2759,6 +2760,7 @@ tested  tested     python  lanky.known       one_more_term  the term computes wh
 | the sumpy demonstration, and its `mpmath` oracle | `examples/sumpy_recurrence.py` |
 | sum factorization on hexahedra, grudge's tensor-product operators | `examples/sum_factorization.py` |
 | the line-Taylor expansion pytential's QBX evaluates with | `examples/line_taylor.py` |
+| FlashAttention's online softmax, split-K merge, and attention sinks | `examples/online_softmax.py` |
 | what lanky knows: library facts under plain names, and their Lean proofs | `src/lanky/known.py`, `src/lanky/oracles/known.py` |
 | the axiom audit, and the screen for Lean text lanky did not write | `src/lanky/audit.py` |
 | the known facts that fit a claim, by shape | `src/lanky/suggest.py` |
