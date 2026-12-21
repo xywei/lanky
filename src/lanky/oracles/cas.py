@@ -1,54 +1,4 @@
-"""The computer-algebra oracle: an identity a simplifier takes to zero.
-
-The design idea. Much of what a numerical code claims is an identity between
-two formulas: a recurrence and the direct formula it stands for, a translation
-and the series it re-expands. A computer algebra system settles most such
-claims at a fixed size in a moment, by simplifying the difference of the two
-sides to zero, and a test of the code usually does exactly that. The ledger
-should say so, and say how much it is worth: a simplifier is neither a proof,
-nor a decision procedure, since it can fail to see that a true identity holds
-and its answers are not guaranteed. Its trust class is ``heuristic`` (see
-:data:`lanky.plugins.TRUST_STRENGTH`), so a fact it decides reads
-``decided (heuristic)``, a counterexample the property tester finds overrules
-it, and it is never asked whether a fact's hypotheses are inconsistent.
-
-The oracle takes a statement that asserts equations, alone, in a conjunction,
-or under universal quantifiers whose variables range over numbers, and whose
-sides are arithmetic with ``exp``, ``log``, ``sqrt`` and ``abs``; the fragment,
-and how each variable's sort becomes a sympy assumption, is
-:mod:`lanky.cas`'s. For each equation it asks ``sympy.simplify`` for the
-difference of the two sides, and decides the statement when every difference
-is ``0``. It answers nothing else. A difference that does not simplify to
-``0`` is not a counterexample, since sympy may simply not have found the
-identity, so the fact is declined with the difference in the reason, and the
-property tester, which can refute, is asked next.
-
-The hypotheses are not read: an identity that holds for every value of its
-variables holds wherever they do. And what sympy decides is read at the points
-Python evaluates a statement at. A real logarithm or square root is taken only
-where sympy can show that its argument is not negative, so neither is read as
-a complex number Python never computes, and where a denominator or a
-logarithm's argument is zero Python raises and the readings are not compared
-(see :mod:`lanky.cas`).
-
-Simplification can take long on a large expression, and so can building it:
-sympy's constructors evaluate as they build. Each fact gets
-``LANKY_CAS_TIMEOUT`` seconds (60 by default) for both, the translation of the
-statement into sympy and the simplification, after which it is declined, as a
-Lean attempt that runs out of time is; before the deadline only the
-statement's shape is read, which builds nothing (#77). The deadline is an
-interval timer, so it holds where the check runs in the main thread of a POSIX
-process, which is where ``lanky check`` runs it, and it is not set elsewhere or
-when another timer is already running. An evaluation that is one long
-operation in C, such as an integer power of a number sympy has just folded,
-``(x - x + 3) ** 10**10``, does not return to the interpreter while it runs,
-and the timer is heard only after it; the property tester would compute the
-same power.
-
-The oracle is available where sympy imports, the ``cas`` extra, and
-``LANKY_CAS_DISABLE=1`` makes it a declared no-op, as ``LANKY_LEAN_DISABLE``
-does Lean's. sympy is imported on the first fact, not with lanky.
-"""
+"""The computer-algebra oracle: heuristic simplification of algebraic identities via SymPy."""
 
 from __future__ import annotations
 
@@ -122,16 +72,7 @@ class CasOracle:
         return True, f"sympy {installed}" if installed else ""
 
     def can_establish(self, fact: Fact, /) -> bool:
-        """Whether the fact asserts equations of a shape the bridge takes (see :mod:`lanky.cas`).
-
-        Only the shape is read, the sorts and the nodes
-        (:func:`lanky.cas.check_shape`), and nothing is translated: sympy
-        evaluates as it builds, so a translation can take time, and that is
-        done in :meth:`establish`, within the deadline (#77). A real
-        logarithm or square root whose argument sympy cannot show is not
-        negative is refused by the translation, so such a statement is taken
-        here and declined there, with the reason.
-        """
+        """Whether ``fact`` asserts equations of a shape :mod:`lanky.cas` accepts."""
         if not isinstance(fact.term, prim.ExpressionNode):
             return False
         try:
@@ -141,13 +82,6 @@ class CasOracle:
         return True
 
     def _seconds(self) -> float:
-        """The deadline for one fact, in seconds.
-
-        Raises:
-            ValueError: If ``LANKY_CAS_TIMEOUT`` is not a finite number,
-                ``nan`` and ``inf`` included, which :meth:`establish`
-                declines the fact for, saying so.
-        """
         if self.timeout is not None:
             return self.timeout
         given = os.environ.get("LANKY_CAS_TIMEOUT")
@@ -164,27 +98,7 @@ class CasOracle:
         return seconds
 
     def establish(self, fact: Fact, /) -> Fact | None:
-        """``DECIDED`` when sympy takes every equation's difference to ``0``; declined otherwise.
-
-        A decision records the number of equations as ``cas_equations``, the
-        seconds it took as ``cas_seconds``, and sympy's version as
-        ``cas_version``. A decline, of a statement outside the fragment, of an
-        equation whose difference sympy leaves at something other than ``0``,
-        or of a fact the deadline cut short, carries the reason as
-        ``declined`` (see :func:`lanky.cli.decline_lines`).
-
-        The deadline covers the translation of the statement into sympy as
-        well as the simplification (#77): sympy's constructors evaluate as
-        they build, and a large statement spent its time there before the
-        timer was armed. An evaluation that is one long operation in C, an
-        integer power of a number sympy has just folded, does not return to
-        the interpreter, and the timer is heard only after it.
-
-        The fact's deadline is its own (:attr:`lanky.deadline.Expired.owner`):
-        a deadline set around the oracle, under which this one sets no timer,
-        is its caller's, and what it raises is raised again, not taken for
-        sympy running out of time.
-        """
+        """Return ``DECIDED`` when SymPy simplifies every equation difference to ``0``."""
         try:
             check_shape(fact.term)
             sympy = sympy_module()

@@ -1,32 +1,4 @@
-"""Which facts of :mod:`lanky.known` fit a claim, by shape.
-
-The design idea. When Lean cannot prove a claim alone, the most useful thing
-lanky can say is which known fact would take a step of it: "modulus_squared
-rewrites real(z*conj(z)); here real(alpha*conj(alpha)), at z = alpha". That
-is a suggestion, read off the shapes of the claim's terms, and nothing rests
-on it: a proof that cites the fact is checked by Lean like any other.
-
-A fact fits where one side of its statement matches a term of the claim: the
-fact's variables bind terms of their own type (a ``Complex`` variable binds a
-complex term, a ``Real`` one a real or an integer term), the same variable
-binds the same term wherever it occurs, and the rest of the side is the
-claim's term as written. Sums are matched binder by binder. A family the
-fact sums over binds whatever the claim sums, as a function of the claim's
-own binders, so ``one_more_term``'s ``f[k]`` binds ``r**k``. Sums and products
-are matched up to the order of their operands, and a bare variable of the
-fact may take up the operands the others leave, so ``distribute``'s
-``c * sum(...)`` fits ``2 * x * sum(...)`` with ``c = 2*x``.
-
-A side with no function in it, no ``log``, ``abs``, ``sum`` and the like,
-fits too much to say anything: ``abs_of_positive``'s right side ``x`` fits
-every term. Such a side is never suggested.
-
-The matcher is about shape, and generous where that costs nothing: it does
-not ask whether the fact's hypotheses hold where it fits, which is the
-proof's business, and an integer bound ``n + 1`` fits a literal ``6`` at ``n =
-5``. It is the step report's too: a step of a written proof that no cited
-fact gets to is reported with the facts of its shape (:func:`suggestions`).
-"""
+"""Shape-based suggestions of :mod:`lanky.known` library facts that fit a claim."""
 
 from __future__ import annotations
 
@@ -46,6 +18,7 @@ from lanky._term_ops import (
 from lanky._term_ops import (
     unrefined as _unrefined,
 )
+from lanky.induction import substitute
 from lanky.prelude import FinType, FnType, Sort
 from lanky.terms import (
     Abs,
@@ -57,6 +30,7 @@ from lanky.terms import (
     conjuncts,
     free_variables,
     init_args,
+    lift,
     render,
     structurally_equal,
 )
@@ -76,16 +50,7 @@ _PERMUTED = 5
 
 @dataclass(frozen=True)
 class Suggestion:
-    """A known fact that fits a term of a claim.
-
-    Attributes:
-        name: The fact's Python name, as ``from lanky.known import ...`` imports it.
-        side: The side of the fact that fits, as the fact writes it.
-        found: The term of the claim it fits.
-        at: What each of the fact's variables binds there, by name, as text.
-        reverse: Whether the side that fits is the fact's right side.
-        relation: The fact's relation: ``==``, ``<=`` or ``<``, as written.
-    """
+    """A known library fact whose side matches a subterm of a claim."""
 
     name: str
     side: str
@@ -96,19 +61,11 @@ class Suggestion:
 
     @property
     def text(self) -> str:
-        """The suggestion in a line: what the fact does, and where and how it fits.
-
-        ``modulus_squared rewrites real(z*conj(z)); here real(alpha*conj(alpha)),
-        at z = alpha``. A fact that states an equation rewrites the side that
-        fits (``right to left`` when that is its right side); one that states
-        an inequality bounds it, from above when it is the smaller side.
-        A variable that binds a term of its own name is not repeated.
-        """
+        """One-line human-readable suggestion naming the fact, side, and bindings."""
         if self.relation == "==":
             how = ", right to left," if self.reverse else ""
             head = f"{self.name}{how} rewrites {self.side}"
         else:
-            # a <= b bounds a from above and b from below
             direction = "below" if self.reverse else "above"
             head = f"{self.name} bounds {self.side} from {direction}"
         values = ", ".join(f"{name} = {value}" for name, value in self.at if name != value)
@@ -118,11 +75,7 @@ class Suggestion:
 
 
 def known_entries() -> list[Any]:
-    """The theorems of :mod:`lanky.known`, in the order its ``__all__`` names them.
-
-    Imported here, when a suggestion is asked for, and not before: importing
-    lanky never builds them.
-    """
+    """Lazily return the theorems of :mod:`lanky.known` in ``__all__`` order."""
     import lanky.known as known
 
     return [getattr(known, name) for name in known.__all__]
@@ -136,15 +89,7 @@ def suggestions(
     exclude: Iterable[str] = (),
     limit: int = LIMIT,
 ) -> list[Suggestion]:
-    """The facts of :mod:`lanky.known` that fit a term of ``term``, outermost first.
-
-    ``term`` is a claim's term, a :class:`~lanky.terms.Forall` whose binders
-    give the types of its variables, or any term with ``types`` naming them:
-    the step a written proof takes, say. ``entries`` are the facts to try,
-    by default :func:`known_entries`; ``exclude`` names facts not to
-    suggest, such as the claim itself when it is one of them. One
-    suggestion is made per fact and side, at the first term that fits.
-    """
+    """Return up to ``limit`` known facts matching subterms of ``term``, outermost first."""
     entries = known_entries() if entries is None else list(entries)
     excluded = set(exclude)
     patterns = [
@@ -491,23 +436,14 @@ class _Match:
             yield from self._function(family, tuple(names), term, binding, scope)
             return
         if family in binding.functions:
-            # f[n] once f is known: the function at these arguments
-            from lanky.induction import substitute
-
             names_at, body = binding.functions[family]
             if len(names_at) != len(arguments):
                 return
-            values = []
-            for argument in arguments:
-                instances = list(self._instance(argument, binding, bound))
-                if not instances:
-                    return
-                values.append(instances[0])
+            values = [self._instance(argument, binding, bound) for argument in arguments]
             expected = substitute(body, dict(zip(names_at, values, strict=True)))
             if _same(expected, term):
                 yield binding
             return
-        # f[n] with f not yet known: the claim's family, applied as written
         other, others = _spine(term)
         if other is None or len(others) != len(arguments):
             return
@@ -520,13 +456,10 @@ class _Match:
         )
         yield from self._all(list(zip(arguments, others, strict=True)), extended, bound, scope)
 
-    def _instance(self, argument: Any, binding: _Binding, bound: dict[str, str]) -> Iterator[Any]:
-        """A term of the fact, with what the binding gives its variables put in."""
-        from lanky.induction import substitute
-
+    def _instance(self, argument: Any, binding: _Binding, bound: dict[str, str]) -> Any:
         values: dict[str, Any] = {name: Var(other) for name, other in bound.items()}
         values.update(binding.values)
-        yield substitute(argument, values)
+        return substitute(argument, values)
 
     def _function(
         self,
@@ -536,13 +469,10 @@ class _Match:
         binding: _Binding,
         scope: dict[str, Any],
     ) -> Iterator[_Binding]:
-        """Bind a family of the fact to ``term`` as a function of the claim's binders."""
         sort = _unrefined(self.sorts[family])
         if not _of_sort(term, _codomain(sort), scope):
             return
         if family in binding.functions:
-            from lanky.induction import substitute
-
             names_at, body = binding.functions[family]
             if len(names_at) != len(names):
                 return
@@ -682,9 +612,6 @@ def _same(expected: Any, term: Any) -> bool:
 
 
 def _rebuilt(term: Any, children: list[Any]) -> Any:
-    """A sum or a product of the claim's kind, of ``children``."""
-    from lanky.terms import lift
-
     return lift(type(term)(tuple(children)))
 
 

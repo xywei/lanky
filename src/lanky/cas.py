@@ -1,56 +1,9 @@
-"""The bridge to a computer algebra system: lanky terms as sympy expressions, and back.
+"""Computer-algebra bridge: strict translation between lanky terms and SymPy expressions.
 
-The design idea. A simplifier is the third kind of evidence lanky's ledger has
-room for, between a sample and a decision procedure: an identity sympy takes to
-zero is worth more than one that held at two hundred draws, and less than one a
-decision procedure answered, since a simplifier can fail to see that a true
-identity holds, and its answers are not guaranteed. The oracle that asks it is
-:class:`lanky.oracles.cas.CasOracle`. This module is the translation it relies
-on, and that a plugin building claims from sympy's output relies on too.
-
-The translation is strict, in both directions, because a term read with a
-meaning it does not have is a proof of the wrong statement. Only what both
-sides read alike crosses:
-
-- numbers, read exactly: an ``int`` is an integer, a ``Fraction`` a rational,
-  and a float the rational it holds, as the property tester and the Lean
-  printer read one; ``1j`` is sympy's ``I``;
-- variables, which have to be bound by a quantifier of the statement whose
-  sort names a set of numbers: ``Real`` is a real symbol, ``Complex`` a
-  complex one, ``Int`` an integer, and ``Nat`` and a point of ``Fin[n]`` an
-  integer that is not negative, so sympy applies no identity the sort does not
-  grant (``sqrt(x**2)`` of a real ``x`` is ``Abs(x)``, not ``x``);
-- addition, multiplication, true division and powers, ``abs``, and
-  ``lanky.exp``, ``lanky.log`` and ``lanky.sqrt``, which are sympy's ``exp``,
-  ``log`` and ``sqrt``: Python's principal branches, where Python gives them a
-  value. A logarithm or a square root of a real argument crosses only where
-  sympy can show that the argument is not negative. Below zero sympy's
-  functions are complex, Python's ``math`` raises and Mathlib's are real, so a
-  statement read there would be decided in a reading of its own:
-  ``x * sqrt(-1) == x * 1j`` holds to sympy, has no value in Python at any
-  ``x``, and is false in Lean.
-
-Everything else is :class:`Untranslatable`, with the reason: a family applied to
-an argument, a subscript, a reduction, a floor division or a remainder, a
-variable whose sort is not a set of numbers (an operator does not commute, and a
-boundary is not a number), a free variable nobody gave a sort to, a truth value
-used as a number, and a real logarithm or square root of what may be negative.
-A float sympy holds to a precision of its own, ``pi``, and an infinity have no
-counterpart on the way back.
-
-Where Python gives a statement no value, the readings are not compared. sympy
-simplifies a rational function as the function it is wherever its denominator
-is not zero, so ``x / x`` is ``1`` to it, and an identity it finds holds at
-every point where Python gives both sides a value. Where a denominator is zero,
-or a logarithm's argument is, Python raises and the property tester leaves the
-draw undecided. Lean's division and logarithm are total and give those points
-values of their own; that gap is :mod:`lanky.semantics`'s, which notes it on
-the fact in Mathlib mode, the one reading in which Lean states such a
-statement, whichever oracle settles it.
-
-sympy is an optional dependency, the ``cas`` extra, and is imported when a
-translation is asked for, not when this module is: ``import lanky`` does not
-import it.
+Only mutually agreed fragments cross: exact numbers, numeric-sort bound variables, arithmetic,
+``abs``, ``exp``/``log``/``sqrt``/``real``/``imag``/``conj`` (requiring SymPy-proven
+nonnegativity for real ``log``/``sqrt``), and declared :class:`~lanky.terms.OpaqueCall` symbols.
+SymPy (the ``cas`` extra) is imported lazily on translation.
 """
 
 from __future__ import annotations
@@ -65,7 +18,8 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
-from lanky.prelude import FinType, Refined, Sort
+from lanky._term_ops import unrefined as _unrefined
+from lanky.prelude import FinType, Sort
 from lanky.terms import (
     Abs,
     Add,
@@ -99,14 +53,7 @@ __all__ = [
 
 
 class Untranslatable(ValueError):
-    """Raised for a term, or a sympy expression, the other side has no counterpart for.
-
-    Declining is the point, as it is for the Lean printer's
-    :class:`lanky.lean.UnsupportedTerm`: a statement translated with a meaning
-    it does not have would be simplified into a verdict about another
-    statement, so :meth:`lanky.oracles.cas.CasOracle.can_establish` asks for
-    the translation first and leaves a fact it raises for to a weaker oracle.
-    """
+    """Raised when a lanky term or SymPy expression has no sound counterpart on the other side."""
 
 
 def sympy_module() -> Any:
@@ -132,33 +79,12 @@ _ASSUMPTIONS: dict[str, dict[str, bool]] = {
 
 
 def symbol_for(name: str, domain: Any) -> Any:
-    """The sympy symbol a variable of this domain is, with what its sort grants.
-
-    ``Real`` is ``real=True``, ``Complex`` has no assumption, ``Int`` is
-    ``integer=True``, and ``Nat`` and every ``Fin[n]`` are integers that are
-    not negative. A refinement is read as its base sort: the propositions
-    refining it narrow the variable further, and an identity that holds over
-    the base holds over any part of it, so leaving them out costs a decision
-    and never makes a wrong one.
-
-    Raises:
-        Untranslatable: For any other domain, ``Bool`` and ``Prop``, a
-            family, or a sort a plugin made, whose values need not be numbers.
-    """
-    assumptions = _assumptions(name, domain)
-    return sympy_module().Symbol(name, **assumptions)
+    """Create a SymPy symbol for ``name`` with assumptions matching ``domain``."""
+    return sympy_module().Symbol(name, **_assumptions(name, domain))
 
 
 def _assumptions(name: str, domain: Any) -> dict[str, bool]:
-    """The sympy assumptions a variable of ``domain`` is made with; read without sympy.
-
-    Raises:
-        Untranslatable: For a domain that is not a set of numbers (see
-            :func:`symbol_for`).
-    """
-    base = domain
-    while isinstance(base, Refined):
-        base = base.base
+    base = _unrefined(domain)
     if isinstance(base, FinType):
         return {"integer": True, "nonnegative": True}
     if isinstance(base, Sort) and base.name in _ASSUMPTIONS:
@@ -170,12 +96,7 @@ def _assumptions(name: str, domain: Any) -> dict[str, bool]:
 
 
 def _number(value: Any, sympy: Any = None) -> Any:
-    """A Python number as the sympy number it is, exactly; with no ``sympy``, only checked.
-
-    Raises:
-        Untranslatable: For a truth value, an infinity or a NaN, and anything
-            that is not a number.
-    """
+    """Convert a Python number to an exact SymPy number, or validate without SymPy."""
     if isinstance(value, bool):
         raise Untranslatable(f"{value} is a truth value, not a number")
     if isinstance(value, numbers.Integral):
@@ -212,31 +133,12 @@ _REAL_DOMAIN = {"log": "logarithm", "sqrt": "square root"}
 
 
 def to_sympy(expr: Any, symbols: Mapping[str, Any]) -> Any:
-    """The sympy expression a lanky arithmetic term is.
-
-    ``symbols`` maps the name of each variable the term may mention to its
-    sympy symbol (see :func:`symbol_for`); :func:`equations` builds it from
-    the quantifiers of a statement.
-
-    Raises:
-        Untranslatable: For anything outside the fragment the module's
-            docstring lists, with the reason.
-    """
+    """Translate a lanky arithmetic term ``expr`` to SymPy using ``symbols``."""
     return _translate(expr, symbols, sympy_module())
 
 
 def _translate(expr: Any, symbols: Mapping[str, Any], sympy: Any) -> Any:
-    """:func:`to_sympy` of ``expr``; with no ``sympy``, only its shape checked.
-
-    Without sympy nothing is built, and what is checked is everything that
-    refuses a term but sympy's own reading of it: the node types, the
-    numbers, and that each variable is bound (it is a key of ``symbols``).
-    That a real logarithm's or square root's argument may be negative is
-    sympy's to say, and is checked only where the term is translated.
-
-    Raises:
-        Untranslatable: As :func:`to_sympy` does.
-    """
+    """Translate ``expr`` to SymPy, or validate its shape when ``sympy`` is ``None``."""
     if isinstance(expr, prim.Variable):
         if expr.name not in symbols:
             raise Untranslatable(
@@ -322,29 +224,7 @@ class Equation:
 
 
 def equations(term: Any) -> tuple[Equation, ...]:
-    """The equations a statement asserts, each with its sides translated.
-
-    The statement is an equation, a conjunction of statements, or a universal
-    over statements (a theorem's term is the last), and nothing else. The
-    quantifiers' binders become the symbols the sides are read with, nested
-    ones inside the ones around them; their guards, which are a theorem's
-    hypotheses, are not read. An identity that holds for every value of its
-    variables holds where the hypotheses do as well, so leaving them out costs
-    an identity that holds only under them, which is declined, and never makes
-    a wrong one.
-
-    The shape is read first, without sympy (:func:`check_shape`), so a
-    statement of another shape is refused before sympy is imported: a file of
-    orders and sums costs a check nothing for the oracle's being installed.
-    sympy's constructors evaluate as they build, so the translation itself
-    can take time on a large statement, which is why the CAS oracle asks for
-    it inside its deadline and asks only for the shape before it.
-
-    Raises:
-        Untranslatable: For a statement of any other shape (an order, a
-            disequality, a disjunction, an existential), for one that
-            asserts no equation, and for a side outside the fragment.
-    """
+    """Translate each top-level equation asserted by ``term`` into SymPy expressions."""
     found = check_shape(term)
     symbols: dict[tuple[str, int], Any] = {}
     out = []
@@ -366,21 +246,7 @@ def equations(term: Any) -> tuple[Equation, ...]:
 
 
 def check_shape(term: Any) -> tuple[tuple[Any, tuple], ...]:
-    """The equations a statement asserts, with the binders around each, checked without sympy.
-
-    Everything :func:`equations` refuses a statement for is checked here but
-    what only sympy can say: the statement's shape, that each binder ranges
-    over a set of numbers, and that each side is built of the nodes and
-    numbers the bridge takes, over variables a quantifier binds. Whether a
-    real logarithm's or square root's argument may be negative is sympy's
-    reading, and is left to the translation. Nothing is built and sympy is
-    not imported, so this is cheap whatever the size of the statement, which
-    is what :meth:`lanky.oracles.cas.CasOracle.can_establish` asks (#77).
-
-    Raises:
-        Untranslatable: As :func:`equations` does, for all but the domain of
-            a real logarithm or square root.
-    """
+    """Extract and validate the equations of ``term`` and their binders without importing SymPy."""
     found = tuple(_comparisons(term, ()))
     if not found:
         raise Untranslatable(f"{render(term)} asserts no equation")
@@ -433,27 +299,7 @@ def from_sympy(
     expr: Any, variables: Mapping[str, Any] | None = None, *,
     functions: tuple[OpaqueFunction, ...] = (),
 ) -> Any:
-    """The lanky term a sympy expression is, built from lanky's own nodes.
-
-    A symbol becomes the variable of its name, or ``variables[name]`` when the
-    mapping has it. An integer becomes an ``int`` and a rational a
-    ``Fraction``. A product with factors to a negative power becomes a
-    quotient, ``x**(1/2)`` becomes ``lanky.sqrt(x)``, and ``exp``, ``log`` and
-    ``Abs`` become lanky's, so the term reads as sympy prints it and the
-    property tester and the Lean printer take it as they take one written by
-    hand. An equation or an order between two expressions becomes the
-    comparison. When every free symbol is given a numeric value, the result
-    is evaluated at those values, so the same helper can be used in a
-    symbolic annotation and when that annotation is run at a concrete draw.
-    Pass the opaque declaration in ``functions`` to read a recognized SymPy
-    function back as that same declaration. Two interpretations of the same
-    SymPy function in one expression are ambiguous.
-
-    Raises:
-        Untranslatable: For a float, whose value sympy holds to a precision of
-            its own, ``pi`` and other constants with no lanky counterpart, an
-            infinity, and any function but ``exp``, ``log`` and ``Abs``.
-    """
+    """Convert a SymPy expression into lanky AST nodes (evaluating if all symbols are numeric)."""
     sympy = sympy_module()
     expression = sympy.sympify(expr)
     substitutions: dict[Any, Any] = dict(variables or {})
@@ -539,12 +385,7 @@ def _from_sympy(sympy: Any, expr: Any, variables: Mapping[Any, Any]) -> Any:
 
 
 def _summand(sympy: Any, expr: Any, variables: Mapping[Any, Any]) -> Any:
-    """A term of a sum, as a negation when sympy gives it a negative coefficient.
-
-    ``x - 2*y`` is ``x + (-2)*y`` to sympy, and lanky's renderer prints a
-    summand ``-1*t`` as a subtraction, so ``-2*y`` is built as ``-1*(2*y)``
-    here, and the sum reads ``x - 2*y`` rather than ``x + -2*y``.
-    """
+    """Emit a negative-coefficient summand as ``Product((-1, -expr))`` for clean subtraction."""
     if isinstance(expr, sympy.Mul):
         coefficient, _rest = expr.as_coeff_Mul()
         if coefficient.is_Rational and coefficient < 0:

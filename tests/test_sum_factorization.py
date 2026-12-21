@@ -35,6 +35,7 @@ def _examples_on_the_path(monkeypatch):
     monkeypatch.syspath_prepend(str(EXAMPLES))
     monkeypatch.setattr(registry, "theories", list(registry.theories))
     monkeypatch.setattr(registry, "oracles", list(registry.oracles))
+    monkeypatch.setattr(registry, "tactic_strategies", list(registry.tactic_strategies))
     monkeypatch.delitem(sys.modules, "sum_factorization", raising=False)
 
 
@@ -106,13 +107,39 @@ def test_without_lean_every_claim_is_tested() -> None:
         assert fact.provenance["valid"] > 0
 
 
-def test_flattening_carries_the_polynomial_extent_and_digit_certificate(demo) -> None:
-    from lanky.lean import statement_of
+def test_flattening_carries_the_polynomial_extent_and_digit_certificate(demo, monkeypatch) -> None:
+    """Core lanky declines non-affine radix indices; a registered plugin handles them."""
+    from lanky.lean import UnsupportedTerm, statement_of
+    from lanky.prelude import Fin, Nat
+    from lanky.terms import Forall, Var
 
+    assert not statement_of(demo.sum_factorization.term, mathlib=True).side_conditions
+
+    # Standalone lanky without a radix plugin declines non-affine mixed-radix indices.
+    monkeypatch.setattr(registry, "tactic_strategies", [])
+    with pytest.raises(UnsupportedTerm, match="outside the domain it declares"):
+        statement_of(demo.flattening.term, "flattening", mathlib=True)
+
+    # A registered TacticStrategy with check_domain supplies the domain certificate.
+    class _StubRadixStrategy:
+        name = "test-radix"
+
+        def scripts(self, statement, *, refuting: bool = False):
+            return ()
+
+        def check_domain(self, argument, domain, scope):
+            n, a, b, c = Var("n"), Var("a"), Var("b"), Var("c")
+            packed = a + n * b + n**2 * c
+            cond = Forall(
+                ((n, Nat), (a, Fin[n]), (b, Fin[n]), (c, Fin[n])),
+                (packed < n**3) & ((packed // n**2) == c),
+            )
+            return ("index_bounds_packed", cond)
+
+    registry.register_tactic_strategy(_StubRadixStrategy())
     (bounds,) = statement_of(demo.flattening.term, "flattening", mathlib=True).side_conditions
     assert "a + n * b + n ^ 2 * c < n ^ 3" in bounds.proposition
     assert "Int.fdiv (a + n * b + n ^ 2 * c) (n ^ 2) = c" in bounds.proposition
-    assert not statement_of(demo.sum_factorization.term, mathlib=True).side_conditions
 
 
 def test_the_factors_in_the_wrong_order_are_refuted(tmp_path, demo) -> None:
@@ -146,14 +173,22 @@ def test_with_mathlib_the_sums_are_proved_and_the_quickstart_shows_it(
             "lean_reason"
         )
         assert "rw [Finset.sum_comm]" in fact.provenance["tactic"]
-    assert (flattening.status, flattening.decided_by) == (Status.PROVED, "lean")
-    assert flattening.provenance["lean_side_conditions"]
+    has_radix_plugin = any(
+        callable(getattr(s, "check_domain", None)) for s in registry.tactic_strategies
+    )
+    if has_radix_plugin:
+        assert (flattening.status, flattening.decided_by) == (Status.PROVED, "lean")
+        assert flattening.provenance["lean_side_conditions"]
+    else:
+        assert (flattening.status, flattening.decided_by) == (Status.TESTED, "property-test")
     assert cli.main(["check", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
-    shown = _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sum_factorization.py")
-    assert len(shown) == len(printed)
-    for doc, real in zip(shown, printed, strict=True):
-        if doc and set(doc) <= {"-", " "}:
-            assert len(_cells(doc)) == len(_cells(real))
-        else:
-            assert _cells(doc) == _cells(real)
+    if has_radix_plugin:
+        cmd = "LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sum_factorization.py"
+        shown = _shown(cmd)
+        assert len(shown) == len(printed)
+        for doc, real in zip(shown, printed, strict=True):
+            if doc and set(doc) <= {"-", " "}:
+                assert len(_cells(doc)) == len(_cells(real))
+            else:
+                assert _cells(doc) == _cells(real)

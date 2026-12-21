@@ -1,39 +1,9 @@
-"""Exchanging finite sums: Python finds the order of the sums, Lean checks it.
+"""Exchanging finite sums: Python distributes sums and finds the permutation, Lean checks it.
 
-The design idea. Most identities between finite sums that a numerical code
-rests on are one move: distribute the products into the sums, put the sums in
-the same order on both sides, and compare the summands. Sum factorization is
-the example the demonstrations need. A tensor-product operator applied to a
-field on a hexahedron, ``sum(H[c, r] * G[b, q] * F[a, p] * u[p, q, r] for p
-... for q ... for r ...)``, is three one-axis passes, ``sum(H[c, r] * sum(G[b,
-q] * sum(F[a, p] * u[p, q, r] for p ...) for q ...) for r ...)``: distributed,
-the right side is a sum over ``r``, ``q`` and ``p`` in that order, the left a
-sum over ``p``, ``q`` and ``r``, and the two summands are one product. Lean
-does each step with a lemma Mathlib has (``Finset.mul_sum``, ``Finset.sum_mul``
-and ``Finset.sum_div`` to distribute, ``Finset.sum_comm`` to exchange two
-adjacent sums, ``Finset.sum_congr`` to compare the summands, ``ring`` for the
-comparison). What it does not do is choose which sums to exchange: that is a
-search over the orders of the sums, and it is the Python half's.
-
-This module is that half. :func:`spread` reads one side as Lean's ``simp only
-[Finset.mul_sum, Finset.sum_mul, Finset.sum_div]`` leaves it: the binders of
-the sums, outermost first, and the summand (a :class:`Spread`). The order is
-the one ``simp`` produces: in a product of two sides that both sum, the right
-one's sums end up outside the left one's, since ``Finset.mul_sum`` rewrites the
-product before ``Finset.sum_mul`` does. :func:`orders` then finds the orders of
-the left side's sums under which its summand, its binders renamed, is the right
-side's: the domains have to agree, and the summands are compared up to
-``ring`` by sympy where it is installed (the ``cas`` extra), and by their
-factors where it is not. The Lean half, :func:`lanky.oracles.lean.sum_scripts`,
-writes the script that does the exchanges one adjacent pair at a time, and Lean
-checks it: a wrong order, or a model of ``simp`` that is wrong for some term,
-costs an attempt and never a proof.
-
-What is not read: a sum with a guard (``if`` in the generator, which Lean
-filters by), a binder over anything but a ``Fin``, a sum whose bound mentions
-another sum's binder (a triangle, whose sums do not exchange by
-``Finset.sum_comm``), a sum inside anything but a product, a quotient's
-numerator or another sum, and a side with more than :data:`MAX_SUMS` sums.
+:func:`spread` models ``simp only [Finset.mul_sum, Finset.sum_mul, Finset.sum_div]`` into a
+:class:`Spread` of outermost-first binders and a sum-free body. :func:`orders` searches for a
+permutation matching the right side (via factors or SymPy) for
+:func:`lanky.oracles.lean.sum_scripts`.
 """
 
 from __future__ import annotations
@@ -42,11 +12,11 @@ import itertools
 import numbers
 import time
 from dataclasses import dataclass
-from fractions import Fraction
 from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import application_spine_or_empty as _application
 from lanky._term_ops import fresh_name
 from lanky.induction import substitute, substitute_domain
 from lanky.prelude import FinType
@@ -78,28 +48,14 @@ _UNVERIFIED = 2
 
 @dataclass(frozen=True, eq=False)
 class Spread:
-    """One side of an equation with its products distributed into its sums.
-
-    Attributes:
-        binders: ``(variable, domain)`` for each sum, outermost first, as
-            Lean's ``simp only`` (:data:`DISTRIBUTE`) leaves them. Each
-            variable has a name of its own, not one the statement uses.
-        body: The summand, with no sum left in it.
-    """
+    """One side of an equation with products distributed into outermost-first ``Fin`` sums."""
 
     binders: tuple[tuple[Var, Any], ...]
     body: Any
 
 
 def spread(expr: Any, taken: set[str]) -> Spread | None:
-    """``expr`` with its products distributed into its sums, as Lean's ``simp only`` does it.
-
-    ``taken`` holds the names the statement mentions, and gets the names given
-    to the binders, which are fresh: the same name bound by two sums of a
-    product, ``sum(f(i) ...) * sum(g(i) ...)``, would otherwise be one
-    variable of the summand. ``None`` for a side this does not read (see the
-    module docstring).
-    """
+    """Distribute products into ``Fin`` sums with fresh binder names, or ``None`` if unsupported."""
     found = _spread(expr, taken)
     if found is None:
         return None
@@ -182,24 +138,7 @@ def _mentions(expr: Any, names: set[str]) -> bool:
 def orders(
     left: Spread, right: Spread, until: float | None = None, *, products_only: bool = False
 ) -> list[tuple[int, ...]]:
-    """The orders of the left side's sums under which its summand is the right side's.
-
-    An order lists, for each sum of the right side from the outermost, which
-    sum of the left side it is. The domains have to agree, and so do the
-    summands once the left side's binders are renamed to the right side's:
-    up to ``ring``, as sympy expands their difference to zero, or ``cancel``
-    takes it to zero where the summands have quotients. The first order
-    sympy confirms is the one returned. Where sympy is not installed, or
-    cannot read a summand, an order whose summands are the same product of
-    the same factors is taken as confirmed, and otherwise the first
-    :data:`_UNVERIFIED` orders whose domains agree are proposed, for Lean to
-    judge. Empty when the two sides have different numbers of sums, none,
-    more than :data:`MAX_SUMS`, or no order sympy accepts.
-
-    ``until``, a time on :func:`time.monotonic`'s clock, ends the search: it
-    is the claim's budget, which the search counts against, and what has
-    been proposed by then is returned.
-    """
+    """Find permutations of ``left.binders`` aligning ``left`` with ``right`` up to ring."""
     # An expanded identity coefficient only rearranges product factors.
     right_factors = sorted(_factors(right.body)) if products_only else None
     size = len(left.binders)
@@ -276,21 +215,18 @@ class _Unreadable(Exception):
 
 def _to_sympy(sympy: Any, expr: Any, functions: dict[str, Any]) -> Any:
     """A summand as a sympy expression: a family's application is an undefined function's."""
+    from lanky.cas import _ELEMENTARY_NAMES, Untranslatable
+    from lanky.cas import _number as cas_number
+
     if isinstance(expr, bool):
         raise _Unreadable("a truth value")
     if isinstance(expr, prim.Variable):
         return sympy.Symbol(expr.name)
-    if isinstance(expr, numbers.Integral):
-        return sympy.Integer(int(expr))
-    if isinstance(expr, Fraction):
-        return sympy.Rational(expr.numerator, expr.denominator)
-    if isinstance(expr, float):
-        exact = Fraction(expr)
-        return sympy.Rational(exact.numerator, exact.denominator)
-    if isinstance(expr, complex):
-        return _to_sympy(sympy, expr.real, functions) + sympy.I * _to_sympy(
-            sympy, expr.imag, functions
-        )
+    if isinstance(expr, numbers.Number):
+        try:
+            return cas_number(expr, sympy)
+        except Untranslatable as exc:
+            raise _Unreadable(str(exc)) from exc
     if isinstance(expr, prim.Call | prim.Subscript):
         head, arguments = _application(expr)
         if head is None:
@@ -310,40 +246,16 @@ def _to_sympy(sympy: Any, expr: Any, functions: dict[str, Any]) -> Any:
             _to_sympy(sympy, expr.base, functions), _to_sympy(sympy, expr.exponent, functions)
         )
     if isinstance(expr, Elementary):
-        function = {
-            "exp": sympy.exp,
-            "log": sympy.log,
-            "sqrt": sympy.sqrt,
-            "real": sympy.re,
-            "imag": sympy.im,
-            "conj": sympy.conjugate,
-        }.get(expr.function)
-        if function is None:
+        attr = _ELEMENTARY_NAMES.get(expr.function)
+        if attr is None:
             raise _Unreadable(f"the function {expr.function}")
-        return function(_to_sympy(sympy, expr.argument, functions))
+        return getattr(sympy, attr)(_to_sympy(sympy, expr.argument, functions))
     if isinstance(expr, Abs):
         return sympy.Abs(_to_sympy(sympy, expr.operand, functions))
     if isinstance(expr, Extremum):
         arguments = [_to_sympy(sympy, argument, functions) for argument in expr.arguments]
         return (sympy.Max if expr.function == "max" else sympy.Min)(*arguments)
     raise _Unreadable(type(expr).__name__)
-
-
-def _application(expr: Any) -> tuple[str | None, tuple[Any, ...]]:
-    """``(family, arguments)`` of a chain of applications: ``F(a)(b)`` and ``F[a, b]`` alike."""
-    arguments: tuple[Any, ...] = ()
-    while True:
-        if isinstance(expr, prim.Call):
-            arguments = (*expr.parameters, *arguments)
-            expr = expr.function
-        elif isinstance(expr, prim.Subscript):
-            index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
-            arguments = (*index, *arguments)
-            expr = expr.aggregate
-        elif isinstance(expr, prim.Variable):
-            return expr.name, arguments
-        else:
-            return None, arguments
 
 
 def mentioned(expr: Any, found: set[str] | None = None) -> set[str]:
