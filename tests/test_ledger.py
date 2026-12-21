@@ -369,8 +369,8 @@ def test_a_fact_that_rests_on_nothing_is_worth_its_own_status() -> None:
     ledger = Ledger([make_fact("a", Status.PROVED), make_fact("b")])
     assert ledger.support("a") == Support(effective=Status.PROVED, under=())
     assert ledger.support(ledger["b"]) == Support(effective=Status.ASSUMED, under=())
-    assert not make_fact("a").is_axiom
-    assert axiom_fact("x").is_axiom
+    assert not make_fact("a").is_cited
+    assert axiom_fact("x").is_cited
 
 
 def test_a_proof_from_an_axiom_is_worth_the_axiom_and_is_under_it() -> None:

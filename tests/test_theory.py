@@ -387,7 +387,7 @@ def test_a_cited_claim_is_a_statement_taken_on_a_source() -> None:
     assert fact.id == f"claim:{__name__}.cited.<locals>.nicomachus@{nicomachus.line}"
     assert fact.id == nicomachus.fact_id
     assert fact.kind == "cited"
-    assert fact.is_cited and fact.is_axiom
+    assert fact.is_cited
     assert fact.status is Status.ASSUMED
     assert fact.decided_by is None
     assert fact.provenance["cite"] == nicomachus.cite

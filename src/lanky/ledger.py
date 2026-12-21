@@ -240,11 +240,6 @@ class Fact:
         return self.kind in ("cited", "axiom")
 
     @property
-    def is_axiom(self) -> bool:
-        """The same as :attr:`is_cited`, under lanky 0.5's name, which plugins read."""
-        return self.is_cited
-
-    @property
     def is_condition(self) -> bool:
         """Whether this fact is a ``@condition``'s row: whether its conditions can hold."""
         return self.kind == "condition"

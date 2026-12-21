@@ -1732,10 +1732,17 @@ def _side_tactics(condition: LeanStatement) -> tuple[str, ...]:
 
 def _side_condition_reason(condition: Any) -> str:
     """Why a statement is declined whose side condition Lean could not prove."""
-    if condition.name.endswith(("_index_bounds_packed", "_index_bounds_unpacked")):
+    from lanky.plugins import registry
+
+    for strategy in registry.tactic_strategies:
+        explainer = getattr(strategy, "side_condition_reason", None)
+        if callable(explainer):
+            reason = explainer(condition)
+            if reason:
+                return str(reason)
+    if "_branch_cut_" not in condition.name:
         return (
-            "Lean could not prove the flattened indices stay within their declared extents: "
-            f"{condition.proposition}"
+            f"Lean could not prove the domain side condition: {condition.proposition}"
         )
     return (
         f"Lean could not prove {condition.proposition}, so the statement "

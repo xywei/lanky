@@ -24,16 +24,11 @@ __all__ = ["CasOracle", "LeanOracle", "TestOracle", "register_builtins"]
 
 
 def register_builtins(target: Registry | None = None) -> None:
-    """Register the built-in oracles and strategies on ``target`` (default :data:`registry`)."""
-    from lanky.identity_sums import IdentitySumStrategy
-    from lanky.radix import RadixTacticStrategy
-
+    """Register the three built-in oracles on ``target`` (defaulting to :data:`registry`)."""
     reg = registry if target is None else target
     reg.register_oracle(LeanOracle())
     reg.register_oracle(CasOracle())
     reg.register_oracle(TestOracle())
-    reg.register_tactic_strategy(IdentitySumStrategy())
-    reg.register_tactic_strategy(RadixTacticStrategy())
 
 
 register_builtins()
