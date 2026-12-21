@@ -1,67 +1,17 @@
-"""What a proof cites: one :class:`Citation` for every fact cited, and how each is restated in Lean.
-
-The design idea. A step of a proof gives its reasons by name: a condition of
-the claim (``pde``, or at a point of its domain, ``pde[a - 2, b]``), another
-claim (``log_of_a_power``, or for inputs, ``gauss(n - 1)``), or the claim's
-own conclusion at an earlier point (``compressed_taylor.conclusion[a - 2, b +
-2]``). A part a plugin states cites theorems the same way, as
-hypotheses. Each is a
-:class:`Citation`: what is cited, and where. In a written proof, where is the
-line and the point, if the proof wrote one; a fact left uncalled, ``by(pde)``,
-has no point, and :mod:`lanky.matching` finds it from the step's own terms. In
-a part, where is the hypothesis of the part that restates the theorem.
-
-A theorem is cited through its *cited text*. A citation of a theorem ``B``
-in a proof of ``A`` is a hypothesis of ``A``'s Lean declaration, ``(B : ...)``,
-and so is a part's: Lean checks the step from the hypothesis to the claim, and
-nothing checks the hypothesis. A hypothesis restated wrongly, one that drops a
-condition, proves anything: ``log_of_a_power`` restated without ``0 ≤ n``
-proves ``1 = 0``, with no error and no axiom beyond Lean's own.
-
-So the text a citation restates is never printed for the citation. Each
-claim's command proves one more theorem after its own,
-``Lanky.name.as_cited``, whose statement is the claim as one proposition
-(:attr:`lanky.lean.LeanStatement.as_cited`), proved from the claim's theorem;
-when the command closes, that text is a proved fact, and the oracle keeps it
-here, by the claim's fact id (:class:`ProvedTexts`), whether Lean answered now
-or the proof cache kept its answer. A text is kept only from a command whose
-source holds it as that theorem's statement, byte for byte
-(:func:`closed_with`): on a warm check, the source is the one the proof cache
-kept its answer for, so the string is compared with ``B``'s cache entry and
-not with what the printer says today. A citation restates exactly that text,
-and a written proof's restated texts are compared again with the kept ones
-before Lean is asked, warm or not. A part's citation restates the text as a
-hypothesis before any variable of its own, where no name of the part can mean
-anything in it (:func:`restatements`). The citing source holds the text, so
-its proof-cache entry is the entry of a proof from that text.
-
-Two more checks keep a restatement honest:
-
-- The conjunct a part cites has to be the claim's term as its theory states
-  it (:func:`lanky.terms.structurally_equal`). A part that cites a claim and
-  restates something else is refused before Lean is asked, with the claim
-  named: that is the misrestated citation, caught where it is made.
-- A text is kept only for the term it was proved for, so a theorem changed in
-  a long-lived process is not cited by its old text (:meth:`ProvedTexts.stale`).
-
-A claim with no text kept (one only tested, an axiom, one whose Lean attempt
-failed, or one this process did not check) is restated by the printer, as
-every citation was before, and the citation says so (``restated by the
-printer``). The ledger bounds what rests on it, a fact being worth at most
-what it rests on, and Lean is asked whether those printed texts prove
-``False`` where the proof takes them (:func:`vacuity_question`).
+"""What a proof cites: one :class:`Citation` for every fact cited, and how each is restated in
+Lean.
 """
 
 from __future__ import annotations
 
 import itertools
 import re
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from lanky._term_ops import override as _override
 from lanky._term_ops import shown_value as _shown
 from lanky.terms import Forall, conjuncts, structurally_equal
 
@@ -83,25 +33,7 @@ __all__ = [
 
 @dataclass(frozen=True, eq=False)
 class Citation:
-    """One fact cited, and where: by a step of a written proof, or by a hypothesis of a part.
-
-    Attributes:
-        source: What is cited: a hypothesis of the theorem being proved
-            (:class:`lanky.proofs.trace.Given`), a theorem
-            (:class:`lanky.theory.Theorem`), the claim at a point
-            (:class:`lanky.proofs.trace.ClaimDef`), or a theorem known by
-            its proved text alone (:class:`Premise`).
-        values: The point, a value per variable of the fact, outermost
-            first; ``None`` for a fact cited by its name alone, whose point
-            the step it supports gives (:mod:`lanky.matching`).
-        line: The line of the proof the citation was written on.
-        hypothesis: For a part's citation, the position of the hypothesis
-            that restates the theorem among the conjuncts of the part's guard,
-            as an :class:`lanky.obligations.Instance`'s is. The conjunct has
-            to be the theorem's term as its theory states it.
-        bracket: Whether the citation gave a point of a domain, in brackets,
-            ``pde[a - 2, b]``, rather than inputs to a claim, ``gauss(n - 1)``.
-    """
+    """One fact cited, and where: by a step of a written proof, or by a hypothesis of a part."""
 
     source: Any
     values: tuple[Any, ...] | None = None
@@ -132,12 +64,7 @@ class Citation:
         return isinstance(self.source, ClaimDef)
 
     def text(self, values: tuple[Any, ...] | None = None) -> str:
-        """How the citation is written: ``pde[i, a - 2, b]``, ``stored``, ``gauss(n - 1)``.
-
-        A condition at a point takes brackets, another claim its inputs in
-        parentheses and its conclusion's point after, ``other(x).conclusion[k]``,
-        and the claim's own conclusion ``line_taylor.conclusion[n - 1]``.
-        """
+        """How the citation is written: ``pde[i, a - 2, b]``, ``stored``, ``gauss(n - 1)``."""
         values = self.values if values is None else values
         if values is None:
             return self.name
@@ -152,12 +79,7 @@ class Citation:
 
 
 def _claim_text(claim: Any, name: str, values: tuple[Any, ...]) -> str:
-    """Another claim at values: ``gauss(n - 1)``, ``other.conclusion[k]``, or both.
-
-    The first values are the claim's inputs, the rest its conclusion's point,
-    a bracket per nested ``for``; a value lanky is left to find is ``None``,
-    and a part with none given is left out.
-    """
+    """Another claim at values: ``gauss(n - 1)``, ``other.conclusion[k]``, or both."""
     from lanky.surface import levels
 
     count = len(getattr(claim, "variables", ()))
@@ -178,15 +100,7 @@ def _claim_text(claim: Any, name: str, values: tuple[Any, ...]) -> str:
 
 
 class Premise:
-    """A theorem a cited theorem's own proof cited, known by the text its command proved.
-
-    Its ``as_cited`` text is a hypothesis of the cited theorem's ``as_cited``,
-    ``theorem Lanky.B.as_cited (C : ⟨C's text⟩) : ⟨B's text⟩ := Lanky.B C``,
-    so a citation of ``B`` restates ``C``'s text as well, and rests on it,
-    all the way down (:func:`premises_of`). It has a theorem's ``__name__``
-    and ``fact_id``, which is all a restatement reads, its ``text``, and its
-    own ``premises``.
-    """
+    """A theorem a cited theorem's own proof cited, known by the text its command proved."""
 
     def __init__(
         self, name: str, fact_id: str, text: str, premises: tuple[Premise, ...] = ()
@@ -206,18 +120,7 @@ class Premise:
 
 @dataclass(frozen=True)
 class CitedText:
-    """What a proved theorem's own command proved for its citers.
-
-    The command that proves a theorem ``B`` ends with ``Lanky.B.as_cited``,
-    whose statement is the text a citation of ``B`` restates. Where ``B``'s
-    proof cites ``C``, that theorem takes ``C``'s text as a hypothesis, so a
-    citation of ``B`` restates ``C``'s text as well, and rests on it.
-
-    Attributes:
-        name: The theorem's name, under which a citing declaration takes the text.
-        text: The statement of its ``as_cited`` theorem, byte for byte.
-        premises: The fact ids of the theorems its ``as_cited`` takes, in order.
-    """
+    """What a proved theorem's own command proved for its citers."""
 
     name: str
     text: str
@@ -230,36 +133,13 @@ class CitedText:
 _PROVED_TEXTS: ContextVar[Any] = ContextVar("lanky_proved_texts", default=None)
 
 
-@contextmanager
-def proved_texts(texts: Mapping[str, Any] | ProvedTexts) -> Iterator[None]:
-    """Use ``texts``, ``{fact id: CitedText or text}``, as what the cited theorems' commands proved.
-
-    The check of a file establishes a cited theorem before the theorems that
-    cite it, and its proof records the text its ``Lanky.B.as_cited`` theorem
-    states and the premises it takes; the check hands them over here, so
-    that a citation of ``B`` restates exactly that text, and its premises'
-    (see the module docstring and :class:`CitedText`). The text is read
-    afresh at each citation, so the citing command's source, which is its
-    proof cache's key, changes with it: a warm check never reuses a proof
-    made against another text.
-    """
-    token = _PROVED_TEXTS.set(texts if isinstance(texts, ProvedTexts) else dict(texts))
-    try:
-        yield
-    finally:
-        _PROVED_TEXTS.reset(token)
+def proved_texts(texts: Mapping[str, Any] | ProvedTexts) -> Any:
+    """Temporarily set ``texts`` as the map of proved cited-theorem statements."""
+    return _override(_PROVED_TEXTS, texts if isinstance(texts, ProvedTexts) else dict(texts))
 
 
 def proved_text(fact_id: str | None, term: Any = None) -> CitedText | None:
-    """The text a theorem's own command proved, as the check recorded it; ``None`` for none.
-
-    What :func:`proved_texts` set, for the theorem with this fact id, read
-    as a :class:`CitedText`: its name, its ``as_cited`` text and the
-    theorems that text takes as premises. Given the citing theorem's
-    ``term``, a text recorded for another term under the same fact id (a
-    theorem changed in a long-lived process, whose new statement Lean has
-    not proved) is no proved text of it, and ``None`` is returned.
-    """
+    """The text a theorem's own command proved, as the check recorded it; ``None`` for none."""
     texts = _PROVED_TEXTS.get()
     found = None if texts is None or fact_id is None else texts.get(fact_id)
     if found is None or isinstance(found, CitedText):
@@ -272,18 +152,7 @@ def proved_text(fact_id: str | None, term: Any = None) -> CitedText | None:
 
 
 def premises_of(fact_id: str, seen: tuple[str, ...] = (), term: Any = None) -> tuple[Premise, ...]:
-    """The theorems a proved theorem's ``as_cited`` takes, each by its proved text.
-
-    Each premise has to be a proved text itself: the soundness of a
-    citation is an induction over what each proved theorem rests on, and a
-    premise with no proved text breaks it. Given the cited theorem's
-    ``term``, a text recorded for another term has no premises of it
-    (:func:`proved_text`).
-
-    Raises:
-        ValueError: If a premise has no proved text, naming it, or if the
-            premises come round to a theorem again, naming the circle.
-    """
+    """The theorems a proved theorem's ``as_cited`` takes, each by its proved text."""
     found = proved_text(fact_id, term)
     if found is None:
         return ()
@@ -305,16 +174,7 @@ def premises_of(fact_id: str, seen: tuple[str, ...] = (), term: Any = None) -> t
 
 
 def closed_with(source: str, name: str, text: str) -> bool:
-    """Whether the command ``source`` proves ``text`` as ``name.as_cited``, byte for byte.
-
-    ``name`` is the theorem's Lean name, ``Lanky.B``. The command that
-    proves ``B`` states its ``as_cited`` theorem on a line of its own after
-    the theorem's head, ``theorem Lanky.B.as_cited ... :`` and then
-    ``    <text> :=``, as :meth:`lanky.lean.LeanStatement.source` and a
-    written proof's command (:mod:`lanky.proofs.compile`) both write it.
-    The text is compared as the string it is: a command that states any
-    other text, or none, did not prove it.
-    """
+    """Whether the command ``source`` proves ``text`` as ``name.as_cited``, byte for byte."""
     head = f"theorem {name}.as_cited"
     lines = source.splitlines()
     for index, line in enumerate(lines[:-1]):
@@ -342,33 +202,7 @@ def vacuity_question(
     conditions: Sequence[Any] = (),
     case: str = "",
 ) -> Any:
-    """Whether the cited theorems without a proved text prove ``False`` together, as a fact.
-
-    A citation restated from a printed text trusts the printer, and a text
-    that dropped a condition could prove anything (the check's T4: a
-    ``log_of_a_power`` without ``n >= 0`` proves ``1 = 0``). So the check
-    asks, as it asks whether a claim's hypotheses are vacuous
-    (:func:`lanky.check.hypotheses_fact`), whether those texts prove
-    ``False``: the fact returned is that question, of kind ``"hypotheses"``,
-    which the Lean oracle answers with its short ladder and the vacuity
-    budget; established, the citing claim has to fail. ``None`` where every
-    theorem cited has a proved text, and there is nothing to ask.
-
-    A text that dropped a condition is false at a point, and no tactic of
-    the short ladder looks for one; a proof that exploits it takes it at
-    such a point. ``points`` are where the citing proof takes the theorems,
-    ``(fact id, values)``, and the question is then a part whose hypotheses
-    are taken there (:class:`lanky.obligations.Instance`), as the proof
-    took them, in the dialect ``mathlib`` says. Points with variables, the
-    claim's ``(a - 2, b)`` inside an induction, need those variables bound:
-    ``variables`` are ``(Var, sort)`` binders over them and ``conditions``
-    what holds in the case the points are taken in, the hypotheses after
-    the texts. Such a question shows the texts prove ``False`` only if the
-    case can happen, so the caller asks it unless the case is shown not to:
-    where values satisfying ``conditions`` are found (:func:`satisfiable`),
-    and where none are but the conditions alone are not shown to prove
-    ``False``. ``case`` names it.
-    """
+    """Whether the cited theorems without a proved text prove ``False`` together, as a fact."""
     from lanky.ledger import Fact
     from lanky.terms import LogicalAnd
 
@@ -484,17 +318,7 @@ def _integers_named(conditions: Sequence[Any]) -> tuple[int, ...]:
 
 
 def satisfiable(variables: Sequence[tuple[Any, Any]], conditions: Sequence[Any]) -> bool:
-    """Whether some values of ``variables`` satisfy ``conditions`` and their domains, as found.
-
-    A point is looked for among small numbers: each integer variable
-    (``Nat``, ``Int``, a point of ``Fin``) from ``0`` up and a little below,
-    and at the integers the conditions name and their neighbours (``n ==
-    100`` is met at ``100``), each real or complex one among a few. ``True``
-    where one is found. ``False`` says only that none was found: a family, a
-    variable of another sort, or a condition that cannot be evaluated at
-    numbers, makes it ``False`` too, so a caller that needs to know a case
-    cannot happen asks a prover (:func:`lanky.proofs._ruled_out`).
-    """
+    """Whether some values of ``variables`` satisfy ``conditions`` and their domains, as found."""
     from lanky.induction import domain_conditions
     from lanky.prelude import FinType, FnType, Refined, Sort
     from lanky.terms import evaluate
@@ -539,18 +363,7 @@ def satisfiable(variables: Sequence[tuple[Any, Any]], conditions: Sequence[Any])
 
 @dataclass(frozen=True)
 class Proved:
-    """The text a claim's command proved as ``as_cited``, and where it came from.
-
-    ``fact`` is the claim's fact id, ``name`` the theorem its command
-    declared (``Lanky.compressed_taylor``), ``text`` the proposition its
-    ``as_cited`` states, ``mathlib`` whether it is printed in Mathlib's
-    dialect, and ``term`` the claim's term, which a citation's conjunct has
-    to be. ``premises`` are the fact ids of the theorems the claim's own
-    proof cited, which its ``as_cited`` takes as hypotheses (a written
-    proof's citations; see :class:`CitedText`). ``source`` is the command
-    that closed, the one Lean answered or the proof cache kept the answer
-    for, which has to state ``text`` as its ``as_cited`` (:func:`closed_with`).
-    """
+    """The text a claim's command proved as ``as_cited``, and where it came from."""
 
     fact: str
     name: str
@@ -562,28 +375,13 @@ class Proved:
 
 
 class ProvedTexts:
-    """The ``as_cited`` texts of the claims a Lean oracle proved, by fact id.
-
-    Filled as claims are proved (:meth:`record`), the proof cache's answers
-    included, so a warm check knows the same texts as the check that asked
-    Lean. A claim proved again replaces its text, and :meth:`forget` drops a
-    claim's when it is checked and not proved.
-    """
+    """The ``as_cited`` texts of the claims a Lean oracle proved, by fact id."""
 
     def __init__(self) -> None:
         self._texts: dict[str, Proved] = {}
 
     def record(self, proved: Proved) -> bool:
-        """Keep the text a claim's command proved; whether it was kept.
-
-        A text whose command is given and does not state it as the claim's
-        ``as_cited`` is not kept (:func:`closed_with`): on a warm check the
-        command is the one the proof cache kept an answer for, so this is
-        the comparison of the text with the cited theorem's cache entry. A
-        text that replaces another drops the texts that took the old one as
-        a premise (:meth:`forget`), since their ``as_cited`` theorems take
-        the old text as a hypothesis.
-        """
+        """Keep the text a claim's command proved; whether it was kept."""
         if proved.source and not closed_with(proved.source, proved.name, proved.text):
             self.forget(proved.fact)
             return False
@@ -594,12 +392,7 @@ class ProvedTexts:
         return True
 
     def forget(self, fact: str) -> None:
-        """Drop what was kept of a claim that is no longer proved.
-
-        And of every claim whose text takes it as a premise, all the way up
-        (Codex, #171): their ``as_cited`` theorems restate its old text, so
-        a citation of them would restate it too.
-        """
+        """Drop what was kept of a claim that is no longer proved."""
         self._texts.pop(fact, None)
         self._forget_citers(fact)
 
@@ -614,13 +407,7 @@ class ProvedTexts:
             stack.extend(citers)
 
     def stale(self, terms: Mapping[str, Any]) -> list[str]:
-        """Forget each text kept for another term than ``terms`` gives its claim; their ids.
-
-        ``terms`` maps fact ids to the claims' terms as the check now reads
-        them. A claim changed under its fact id in a long-lived process,
-        and not asked of Lean again, keeps the text its earlier statement
-        proved; it is dropped here, with the texts that cite it.
-        """
+        """Forget each text kept for another term than ``terms`` gives its claim; their ids."""
         dropped = []
         for fact, term in terms.items():
             kept = self._texts.get(fact)
@@ -632,14 +419,7 @@ class ProvedTexts:
         return dropped
 
     def mismatch(self, restated: Sequence[tuple[str, str, str, Any]]) -> str:
-        """Why a command's restated texts are not the kept ones; ``""`` when every one is.
-
-        ``restated`` holds ``(name, fact id, text, term)`` for each theorem a
-        citing command takes as a hypothesis, ``term`` its statement (``None``
-        for a :class:`Premise`). Each with a text kept here for that term has
-        to restate that text, byte for byte. One with none kept is restated
-        by the printer, which :func:`vacuity_question` is about.
-        """
+        """Why a command's restated texts are not the kept ones; ``""`` when every one is."""
         for name, fact, text, term in restated:
             kept = self._texts.get(fact)
             if kept is None or kept.text == text:
@@ -669,13 +449,7 @@ class ProvedTexts:
 
 @dataclass(frozen=True)
 class Restatement:
-    """How a part's citations are restated (:func:`restatements`).
-
-    ``texts`` maps the position of each restated conjunct to the text it is
-    restated as; ``notes`` say, for each citation, whether its text is the
-    one its claim's command proved or the printer's, as provenance; and
-    ``refused``, when it is not empty, why the part is not sent to Lean.
-    """
+    """How a part's citations are restated (:func:`restatements`)."""
 
     texts: dict[int, str] = field(default_factory=dict)
     notes: tuple[dict[str, Any], ...] = ()
@@ -683,14 +457,7 @@ class Restatement:
 
 
 def restatements(part: Any, proved: ProvedTexts) -> Restatement:
-    """The texts ``part`` restates its citations as, or why it is refused.
-
-    Each :class:`Citation` of the part names the hypothesis that restates a
-    theorem. One whose claim has a proved text is restated as that text,
-    once its conjunct is shown to be the claim's term. One whose conjunct is
-    something else refuses the part. One whose claim has no proved text is
-    left to the printer, and noted.
-    """
+    """The texts ``part`` restates its citations as, or why it is refused."""
     citations = tuple(getattr(part, "citations", ()) or ())
     if not citations:
         return Restatement()

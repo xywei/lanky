@@ -1,9 +1,4 @@
-"""Reverse-mapped proof-failure diagnostics and missing-hypothesis suggestions.
-
-This module is the public home for lanky's diagnostic data structures and
-analysis helpers (implemented in :mod:`lanky.explain`), keeping top-level
-:mod:`lanky` focused on statement authoring, the ledger, and plugin interfaces.
-"""
+"""Reverse-mapped proof-failure diagnostics and missing-hypothesis suggestions."""
 
 from __future__ import annotations
 

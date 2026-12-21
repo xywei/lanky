@@ -10,6 +10,7 @@ from typing import Any
 import pymbolic.primitives as prim
 
 from lanky._term_ops import fresh_name as _fresh
+from lanky._term_ops import override as _override
 from lanky.prelude import FinType, FnType, Refined
 from lanky.terms import (
     Call,
@@ -108,11 +109,8 @@ def proof_symbols(theorem: Any) -> Iterator[dict[OpaqueFunction, Var]]:
     """Use the theorem's fresh names in the terms of its written proof."""
     names: dict[OpaqueFunction, Var] = {}
     parameterize(theorem.term, theorem.opaque_premises, theorem.hypothesis_names, names=names)
-    token = _PROOF_NAMES.set(names)
-    try:
+    with _override(_PROOF_NAMES, names):
         yield names
-    finally:
-        _PROOF_NAMES.reset(token)
 
 
 def parameterize(

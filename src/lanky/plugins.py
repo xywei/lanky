@@ -1,24 +1,4 @@
-"""Plugin interfaces and the registry.
-
-The design idea. lanky is a thin host. It owns the ledger and its extension
-points, and knows nothing about any particular mathematics. A theory turns
-decorated Python objects into facts; an oracle establishes facts and says how
-much it should be trusted; an executor runs decorated objects; a verb is a
-subcommand of the ``lanky`` command; a lemma library supplies pre-proved Lean
-proofs for a module's claims; a tactic strategy contributes candidate Lean
-scripts to the tactic ladder; and a provenance classifier labels dependency facts and
-plugin provenance for diagnostics. Downstream packages extend lanky purely
-through these protocols and entry points; lanky never imports any plugin.
-
-Two mechanisms make that work. Discovery is by entry points, in the groups
-named below (:data:`ENTRY_POINT_GROUPS`), so installing a plugin package is all
-it takes. Registration is also possible in process, which is what the decorators do:
-``@claim`` records the decorated object in :data:`registry` in import order,
-and ``lanky check FILE`` imports the file and then reads the registry.
-
-The protocols are structural. A plugin satisfies one by having the right
-methods; importing lanky at run time is not required of it.
-"""
+"""Plugin interfaces and the registry."""
 
 from __future__ import annotations
 
@@ -110,19 +90,7 @@ TRUST_STRENGTH: dict[str, int] = {
 
 @runtime_checkable
 class Theory(Protocol):
-    """A vocabulary of statements, exposed as a decorator.
-
-    A theory turns an ordinary Python object, typically a typed function whose
-    parameters are the variables and hypotheses and whose return annotation is
-    the goal, into facts. It owns the reading of annotations and decides what
-    they are allowed to say. A theory may additionally implement
-    ``module_facts(module)`` to yield facts of declarations owned by the
-    checked module, such as schedules the module builds for imported kernels.
-    The ordinary checker establishes them and checks for duplicate ids.
-
-    The decorator is inert in the mypy sense: it records the claim and returns
-    something still callable, so the body remains executable Python.
-    """
+    """A vocabulary of statements, exposed as a decorator."""
 
     name: str
 
@@ -146,32 +114,7 @@ class ModuleFactProvider(Protocol):
 
 @runtime_checkable
 class Oracle(Protocol):
-    """Something that establishes facts, and says how much it should be trusted.
-
-    Oracles are the only way a fact's status improves. They are tried from the
-    strongest trust class that can handle the fact to the weakest: a Lean kernel
-    proof, then a decision procedure such as isl, then a heuristic such as a
-    simplifier, then a property test (see :data:`TRUST_STRENGTH`). Hence both
-    methods: :meth:`can_establish` is the cheap question asked of every oracle
-    in turn, :meth:`establish` does the work.
-
-    A rule engine chooses its class by what its rules cover. One whose rules
-    settle every claim of the fragment it accepts, and which declines every
-    claim outside it, is a decision procedure for that fragment and says
-    ``decision-procedure``; one that can fail to answer a claim it accepts
-    says ``heuristic``.
-
-    An oracle may also expose ``availability() -> (bool, str)`` to explain, in
-    one line, why it is not going to do anything (no Lean on the PATH, for
-    instance). See :func:`oracle_availability`. It may expose
-    ``not_taken(fact) -> dict``, the provenance entries that say why
-    :meth:`can_establish` said no to one fact, which the check records on it
-    (an empty mapping for nothing to say): Lean's names what its printer
-    could not state (see :func:`lanky.check.establish`). And an oracle that
-    accepts per-fact script overrides may expose ``refused_scripts() -> dict``
-    and ``forget_scripts(fact_ids) -> None`` so the checker can report and
-    clean up refused scripts without importing oracle implementations directly.
-    """
+    """Something that establishes facts, and says how much it should be trusted."""
 
     name: str
 
@@ -248,12 +191,7 @@ class ExplainingOracle(Protocol):
 
 @runtime_checkable
 class Executor(Protocol):
-    """Something that runs a decorated object.
-
-    The default executor is plain ``python``: it calls the body. Plugins may
-    run decorated objects through domain-specific runtimes, while answering the
-    same question: what happens when this object is actually run?
-    """
+    """Something that runs a decorated object."""
 
     name: str
 
@@ -280,14 +218,7 @@ class Verb(Protocol):
 
 @runtime_checkable
 class LemmaLibrary(Protocol):
-    """A pre-proved library of Lean tactic proofs for a module's claims.
-
-    Downstream packages can register their own pre-proved lemma libraries via
-    :meth:`Registry.register_lemma_library` or the ``lanky.lemma_libraries``
-    entry-point group without modifying core ``lanky``. Every script returned
-    by :meth:`proof_of` is screened by :func:`lanky.audit.screen` before Lean
-    sees it.
-    """
+    """A pre-proved library of Lean tactic proofs for a module's claims."""
 
     name: str
     module: str
@@ -299,13 +230,7 @@ class LemmaLibrary(Protocol):
 
 @runtime_checkable
 class TacticStrategy(Protocol):
-    """A plugin tactic generator consulted by the Lean oracle's tactic ladder.
-
-    Downstream packages can register domain-specific tactic strategies via
-    :meth:`Registry.register_tactic_strategy` or the ``lanky.tactic_strategies``
-    entry-point group. Every script yielded by :meth:`scripts` is screened by
-    :func:`lanky.audit.screen` before Lean sees it.
-    """
+    """A plugin tactic generator consulted by the Lean oracle's tactic ladder."""
 
     name: str
 
@@ -316,17 +241,7 @@ class TacticStrategy(Protocol):
 
 @runtime_checkable
 class ProvenanceClassifier(Protocol):
-    """A plugin hook that classifies dependency facts and provenance hypotheses for diagnostics.
-
-    Downstream packages can register domain-specific provenance classifiers via
-    :meth:`Registry.register_provenance_classifier` or the
-    ``lanky.provenance_classifiers`` entry-point group. :meth:`classify` returns
-    a provenance label string (such as ``"schedule assumption"``) for a
-    dependency ``Fact`` in ``rests_on``, or ``None`` to fall through to default
-    classification. A classifier may also implement ``extra_hypotheses(fact)``
-    returning an iterable of ``(name, proposition, provenance, source)`` tuples
-    extracted from plugin-specific keys in ``fact.provenance``.
-    """
+    """A plugin hook that classifies dependency facts and provenance hypotheses for diagnostics."""
 
     name: str
 
@@ -336,19 +251,7 @@ class ProvenanceClassifier(Protocol):
 
 
 def oracle_availability(oracle: Any) -> tuple[bool, str]:
-    """Whether ``oracle`` can do anything here, and why not when it cannot.
-
-    An oracle that does not answer the question is assumed available, so the
-    common case needs no code.
-
-    An oracle whose answer is an exception is unavailable, with the exception as
-    the reason. The probe is where an optional oracle finds out that a native
-    dependency is missing, so raising there is the ordinary way for it to fail,
-    and it must cost that one oracle and not the check: the callers ask before
-    they reach the per-oracle handler in :func:`lanky.check.establish`, and an
-    exception here used to abort the whole check and make ``lanky check``
-    report the checked file as unimportable.
-    """
+    """Whether ``oracle`` can do anything here, and why not when it cannot."""
     query = getattr(oracle, "availability", None)
     if query is None:
         return True, ""
@@ -360,21 +263,7 @@ def oracle_availability(oracle: Any) -> tuple[bool, str]:
 
 
 class Registry:
-    """What is installed and what has been decorated, in import order.
-
-    The registry is deliberately plain: seven plugin lists, a list of decorated
-    objects, and a table of term lowerings. ``lanky check FILE`` imports the file, which
-    runs the decorators, which fill ``objects``; the theories then turn those
-    objects into facts.
-
-    A plugin is identified by its ``name`` within its kind, and registering a
-    second one under a name already present is ignored. That matters because a
-    plugin can arrive twice — once on module import and again through an entry
-    point — and two copies of one theory would compute every fact twice. Pass
-    ``replace=True`` to swap a registered plugin for another of the same name,
-    which is the only way to displace one. An object with no ``name`` is not
-    deduplicated, since there is nothing to compare.
-    """
+    """What is installed and what has been decorated, in import order."""
 
     def __init__(self, *, auto_builtins: bool = False) -> None:
         self.theories: list[Any] = []
@@ -428,11 +317,7 @@ class Registry:
 
     @staticmethod
     def _install(installed: list[Any], plugin: Any, replace: bool) -> Any:
-        """Put ``plugin`` in ``installed`` unless its name is already there.
-
-        Returns the plugin, so every ``register_*`` works as a decorator whether
-        or not the registration was a duplicate.
-        """
+        """Put ``plugin`` in ``installed`` unless its name is already there."""
         name = getattr(plugin, "name", None)
         if name is not None:
             for index, existing in enumerate(installed):
@@ -472,28 +357,13 @@ class Registry:
         return self._install(self.provenance_classifiers, classifier, replace)
 
     def register_object(self, obj: Any) -> Any:
-        """Record a decorated object in import order; returns it.
-
-        Decorated objects are not deduplicated: two theorems may well have the
-        same name, and their order is the order of the file.
-        """
+        """Record a decorated object in import order; returns it."""
         self.objects.append(obj)
         return obj
 
     @contextlib.contextmanager
     def collecting(self) -> Iterator[list[Any]]:
-        """Collect the objects registered inside the block, then release them.
-
-        ``lanky check FILE`` wants exactly the objects that importing ``FILE``
-        decorated, and wants them gone afterwards, so that checking many files
-        in one process neither mixes their ledgers nor grows without bound. The
-        yielded list is filled when the block exits::
-
-            with registry.collecting() as decorated:
-                import_path(path)
-            for obj in decorated:
-                ...
-        """
+        """Collect the objects registered inside the block, then release them."""
         first = len(self.objects)
         collected: list[Any] = []
         try:
@@ -518,12 +388,7 @@ class Registry:
         )
 
     def load_entry_points(self, reload: bool = False) -> None:
-        """Discover installed plugins through :data:`ENTRY_POINT_GROUPS`.
-
-        Each entry point may name an instance or a class; a class is
-        instantiated with no arguments. Groups already loaded are skipped unless
-        ``reload`` is set, so calling this on every command is cheap.
-        """
+        """Discover installed plugins through :data:`ENTRY_POINT_GROUPS`."""
         if self._auto_builtins:
             self.ensure_builtins()
         register = {

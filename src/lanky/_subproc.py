@@ -1,18 +1,4 @@
-"""Low-level child-process lifecycle and pipe-streaming helpers for ``lanky check``.
-
-Checking files across multiple source roots spawns one child interpreter per
-source root so modules with identical names (e.g. two ``helpers.py`` files) do
-not collide in ``sys.modules``. This private module isolates the OS-specific
-plumbing behind that:
-
-- Parent-death monitoring (Linux ``PR_SET_PDEATHSIG``, POSIX ppid polling,
-  Windows inheritable stop pipe) and ``SIGTERM`` cleanup of child Lean REPLs.
-- Interpreter flag forwarding (``-O``, ``-W``, ``-X``, ``-P``) and child launch.
-- Non-blocking, encoding-safe pipe streaming that stops at the last byte written
-  before child exit even when a descendant inherits and holds the pipe open
-  (POSIX ``selectors`` + ``fcntl.ioctl(..., FIONREAD)``; Windows
-  ``_winapi.PeekNamedPipe``).
-"""
+"""Low-level child-process lifecycle and pipe-streaming helpers for ``lanky check``."""
 
 from __future__ import annotations
 
@@ -68,24 +54,7 @@ DEFAULT_STOP_GRACE = 5.0
 
 
 def end_with_parent(parent: int, stop_handle: int | None = None) -> None:
-    """Have this child sent ``SIGTERM`` when the ``lanky check`` that started it ends.
-
-    A ``SIGTERM`` or a ``SIGKILL`` sent to the command's process alone, and not
-    to its process group, ends it at once with nothing run on the way out, so
-    it cannot pass the signal on. On Linux the kernel is asked to send the
-    child ``SIGTERM`` when its parent ends (``PR_SET_PDEATHSIG``); elsewhere,
-    or where that is refused, a daemon thread asks for the parent's pid twice
-    a second and sends it when the parent is no longer the one that started
-    the child. ``SIGTERM`` ends a child, whose checked files have not been
-    imported yet, once it has killed the Lean REPLs it started (see
-    :func:`_terminated`), and leaves a checked file that handles it to handle
-    it.
-
-    ``parent`` is the pid of the command's process, which the spec hands
-    down: a parent that ended before either of the two was in place is
-    already gone, and the child ends at once. On Windows the parent owns the
-    only writer of a dedicated pipe. Cancellation or process exit closes it.
-    """
+    """Have this child sent ``SIGTERM`` when the ``lanky check`` that started it ends."""
     if stop_handle is not None:
         import msvcrt
 
@@ -116,21 +85,7 @@ def _watch_stop_pipe(descriptor: int) -> None:
 
 
 def _terminated(child: int, signum: int, frame: Any) -> None:
-    """End this child on ``SIGTERM``, once the Lean REPLs it started are killed.
-
-    No signal that ends this process reaches a REPL, which would go on with
-    the attempt it was given for as long as that runs (see
-    :func:`lanky.oracles.lean.kill_servers`). Nothing else is run on the way
-    out: the child then ends of the signal, as it would with no handler.
-
-    Further ``SIGTERM`` is ignored meanwhile, because more can come: Linux
-    sends the parent-death signal each time the thread the child is attached
-    to ends, and the child is attached to the next thread of the command's
-    process until the last one has ended. A process forked from the child
-    (``multiprocessing``, say) inherits this handler with copies of the
-    sessions, whose REPLs are the child's, and ``child``, the child's pid,
-    keeps it from killing them.
-    """
+    """End this child on ``SIGTERM``, once the Lean REPLs it started are killed."""
     signal.signal(signum, signal.SIG_IGN)
     try:
         if os.getpid() == child:
@@ -154,29 +109,14 @@ def _signal_at_parent_death() -> bool:
 
 
 def _watch_parent(parent: int) -> None:  # pragma: no cover - the fallback off Linux
-    """Send this process ``SIGTERM`` once its parent is no longer ``parent``.
-
-    An orphan is handed to another parent on macOS and the other POSIX
-    systems, so its parent's pid changes.
-    """
+    """Send this process ``SIGTERM`` once its parent is no longer ``parent``."""
     while os.getppid() == parent:
         time.sleep(_PARENT_POLL)
     os.kill(os.getpid(), signal.SIGTERM)
 
 
 def interpreter_flags() -> list[str]:
-    """This interpreter's command-line options, for a child to be started with.
-
-    ``subprocess._args_from_interpreter_flags`` is what ``multiprocessing``
-    starts its workers with: the options that ``sys.flags`` and
-    ``sys.warnoptions`` record (``-O``, ``-B``, ``-E``, ``-s``, ``-W`` and the
-    rest) and the ``-X`` options it knows. It is private, so a Python without
-    it gets none of those, and so does a program that took out of
-    ``sys.warnoptions`` an entry ``sys.flags`` implies, which the function
-    refuses. Every other ``-X`` option in ``sys._xoptions``
-    (``int_max_str_digits``, say, which changes what ``int`` does) is added
-    after them, as it was given.
-    """
+    """This interpreter's command-line options, for a child to be started with."""
     from_flags = getattr(subprocess, "_args_from_interpreter_flags", None)
     try:
         options: list[str] = list(from_flags()) if from_flags is not None else []
@@ -190,14 +130,7 @@ def interpreter_flags() -> list[str]:
 
 
 def start_child(spec_path: Path) -> subprocess.Popen:
-    """Start :data:`CHILD_BOOTSTRAP` on a spec, with both its output streams piped here.
-
-    The child's interpreter is this one, with its command-line options (see
-    :func:`interpreter_flags`), and ``-P``, whose reason is at :data:`CHILD_BOOTSTRAP`.
-
-    Raises:
-        OSError: If the child cannot be started.
-    """
+    """Start :data:`CHILD_BOOTSTRAP` on a spec, with both its output streams piped here."""
     options = interpreter_flags()
     if "-P" not in options and "-I" not in options:
         options.append("-P")
@@ -229,36 +162,7 @@ def start_child(spec_path: Path) -> subprocess.Popen:
 
 
 def follow(child: subprocess.Popen, *, stop_grace: float = DEFAULT_STOP_GRACE) -> int:
-    """Copy a child's output here as it comes, wait for it, and return its exit code.
-
-    Its standard output is copied to ``sys.stdout`` and its standard error to
-    ``sys.stderr``, each line as the child prints it, so the ledgers appear
-    as they are checked and wherever this process's output goes, which need
-    not be the terminal the child would write to directly (a test capturing
-    ``sys.stdout``, say). Each stream is read by a thread of its own, and
-    this one waits for the child. The thread copying standard error keeps
-    reading even when ``sys.stderr`` fails, so that a child writing a lot to
-    it never blocks on a full pipe.
-
-    Once the child has exited, everything it wrote is in the pipes, and a
-    stream is copied up to the last byte it held then, which is the end of
-    the stream unless a process the child started still has it. Such a
-    process, a server a checked file left running with the child's output as
-    its own, say, keeps the stream from ending, and used to hold this process
-    up until it closed it. What it writes after the child has exited is read
-    and dropped, never copied, so that it neither blocks on a full pipe nor
-    lands among the ledgers of the roots after this one. However often it
-    writes, nothing written after the child exited is waited for, and
-    however slowly this process's own output takes what is copied (a pager's,
-    say), nothing the child wrote is lost.
-
-    When copying fails here, because this process's own output is closed, the
-    child is stopped (see :func:`stop`), and the exception is raised here
-    once the child has been reaped and the rest of what it wrote copied; so
-    is an interrupt (a ``KeyboardInterrupt`` that reached this process and
-    not the child) while the child is waited for. The child would otherwise
-    keep checking for no one.
-    """
+    """Copy a child's output here as it comes, wait for it, and return its exit code."""
     assert child.stdout is not None and child.stderr is not None
     exited = threading.Event()
     failures: list[BaseException] = []
@@ -300,13 +204,7 @@ def _copy_from_child(
     failures: list[BaseException],
     stop_grace: float = DEFAULT_STOP_GRACE,
 ) -> None:
-    """Copy one of a child's streams, in a thread of its own (see :func:`follow`).
-
-    A failure to copy is kept in ``failures`` for :func:`follow` to raise,
-    and stops the child, which :func:`follow` is waiting for. ``copied`` is
-    set once nothing more will be copied, and the stream is closed once
-    nothing more will be read from it.
-    """
+    """Copy one of a child's streams, in a thread of its own (see :func:`follow`)."""
     try:
         copy_lines(source, sink, keep_reading=keep_reading, exited=exited, copied=copied)
     except BaseException as exc:  # noqa: BLE001 - raised again by follow
@@ -321,14 +219,7 @@ def _copy_from_child(
 
 
 def stop(child: subprocess.Popen, *, stop_grace: float = DEFAULT_STOP_GRACE) -> None:
-    """End a child, and reap it: ``SIGTERM`` first, then ``SIGKILL`` if it is still there.
-
-    ``SIGTERM`` has the child kill the Lean REPLs it started before it ends
-    (see :func:`_terminated`), which ``SIGKILL`` would leave running; a child
-    that is not gone ``stop_grace`` seconds later, because a checked file
-    handles the signal, say, is killed. A Windows root check receives the
-    request through its dedicated stop pipe before the hard-kill fallback.
-    """
+    """End a child, and reap it: ``SIGTERM`` first, then ``SIGKILL`` if it is still there."""
     if pipe := getattr(child, "_lanky_stop_pipe", None):
         pipe.close()
     else:
@@ -348,28 +239,7 @@ def copy_lines(
     exited: threading.Event | None = None,
     copied: threading.Event | None = None,
 ) -> None:
-    """Copy lines from a child's stream to one of this process's, as they arrive.
-
-    The child writes UTF-8. A byte that is not UTF-8, which a checked file can
-    still write to the stream underneath, is copied as its escape (``\\xff``),
-    and so is a character this process's stream cannot encode (an accented
-    letter where it writes ASCII), rather than failing the write, which would
-    end the check here and leave the roots after this one unchecked. Line
-    endings are passed on as they are, so a ``\\r`` a checked file prints stays
-    one. A sink of ``None``, which is what ``sys.stderr`` is where a program
-    runs with no console, drains the stream without writing it anywhere.
-
-    With ``keep_reading``, a sink that fails for any other reason (a closed
-    pipe, say) is dropped and the stream is still read to its end: the
-    thread copying a child's standard error must not stop while the child
-    may still write to it, or the child blocks on a full pipe while this
-    process waits for it.
-
-    ``exited`` is set once the child has exited. The stream is then copied
-    up to the last byte it held at that point; ``copied`` is set, and the
-    rest is read to the end of the stream without being copied (see
-    :func:`follow`). A stream with no descriptor is copied to its end.
-    """
+    """Copy lines from a child's stream to one of this process's, as they arrive."""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="backslashreplace")
     pending = ""
     for chunk in _chunks(source, exited):
@@ -406,15 +276,7 @@ def _descriptor(source: BinaryIO) -> int | None:
 
 
 def _chunks(source: BinaryIO, exited: threading.Event | None) -> Iterator[bytes]:
-    """What a child writes to a stream, as it arrives, until the last of it is read.
-
-    Without ``exited``, or without a descriptor to wait on, until the stream
-    ends. Otherwise also until the bytes the stream held when ``exited`` was
-    first seen set have been read: the child had exited by then, so they are
-    the last it wrote, and what comes after them was written by a process it
-    left running. Where the stream cannot say how many bytes it holds, until
-    it ends.
-    """
+    """What a child writes to a stream, as it arrives, until the last of it is read."""
     descriptor = None if exited is None else _descriptor(source)
     if exited is None or descriptor is None:
         read = getattr(source, "read1", source.read)

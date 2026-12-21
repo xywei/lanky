@@ -1,44 +1,4 @@
-"""What a written proof adds to Python: ``by``, and a claim's tree of parts.
-
-The design idea (the decision of 2026-10-18, proofs in lanky read as
-engineers write checks). A proof is the checks an engineer already writes,
-``assert``, ``if`` and ``for``, with the reason for each step after it, and
-the claim's own name spelled out::
-
-    from lanky import by, claim
-
-
-    @claim
-    def line_taylor(...) -> all(a[n] == ... for n in Nat if n >= 1):
-        for n in line_taylor.conclusion.domain:
-            if n == 1:
-                yield by(first_term)
-            else:
-                assert a[n] == (n - 1) / n * (-beta / alpha) * a[n - 1], by(ode[n - 1])
-                yield by(line_taylor.conclusion[n - 1])
-
-- ``by(f, g)`` is the reason for a step: in an ``assert``'s message, where
-  Python reads it only when the step fails, after ``yield`` for the point the
-  loop is at, after ``return`` for a claim proved without a loop. ``by()``
-  adds nothing: the step follows directly. ``by(...)``, Python's
-  ``Ellipsis``, leaves the step open.
-- A claim is addressed through its tree (:class:`Conclusion`, and
-  :class:`lanky.conditions.Conditions`): ``line_taylor.conditions`` and
-  ``line_taylor.conclusion`` are its two halves, ``line_taylor.conditions.ode``
-  one condition, ``line_taylor.conclusion.domain`` the points the conclusion's
-  ``for`` ranges over, ``line_taylor.conclusion[n - 1]`` the conclusion at a
-  point, and ``every_box.conclusion[i].domain`` the domain of a conclusion
-  that is itself a ``for`` at each point. Brackets give a point; parentheses
-  give a claim for inputs, ``gauss(n - 1)``.
-
-Nothing here proves anything. ``by(...)`` records the facts it is given, and
-a part of the tree hands each question to the run in progress, the one
-:func:`lanky.proofs.trace.active` answers: the trace
-(:mod:`lanky.proofs.trace`), which records the proof for Lean, or the native
-run (:mod:`lanky.proofs.native`), which runs the body at drawn values.
-Outside both, the parts say what they are, and a domain refuses to be walked,
-since only a proof has the inputs it is the domain at.
-"""
+"""What a written proof adds to Python: ``by``, and a claim's tree of parts."""
 
 from __future__ import annotations
 
@@ -66,13 +26,7 @@ class OutsideAProof(RuntimeError):
 
 
 class FormError(TypeError):
-    """A form a proof refuses, with the line to write instead.
-
-    Attributes:
-        message: What is wrong, in the proof's own terms.
-        fix: The line to write instead, when there is one.
-        kind: What kind of refusal it is, as a :class:`lanky.proofs.trace.ProofError` names it.
-    """
+    """A form a proof refuses, with the line to write instead."""
 
     kind = "form"
 
@@ -105,14 +59,7 @@ def reason_text(fact: Any) -> str:
 
 
 class By:
-    """The reasons for a step, as ``by(f, g)`` gives them.
-
-    Attributes:
-        facts: The facts, in the order written: conditions of the claim,
-            other claims, facts of :mod:`lanky.known`, the claim's own
-            conclusion at an earlier point.
-        hole: Whether the step was left open, ``by(...)``.
-    """
+    """The reasons for a step, as ``by(f, g)`` gives them."""
 
     __slots__ = ("facts", "hole")
 
@@ -137,21 +84,7 @@ class By:
 
 
 def by(*facts: Any) -> By:
-    """The reasons for a step: ``assert x == y, by(f, g)``, ``yield by(f)``, ``return by(f)``.
-
-    Each fact is a condition of the claim (``ode``), another claim or a fact
-    of :mod:`lanky.known` (``log_of_a_power``), for given inputs
-    (``gauss(n - 1)``) or alone, or a statement at a point of its domain
-    (``pde[i, a - 2, b]``, ``line_taylor.conclusion[n - 1]``); a fact alone
-    is applied where lanky finds it fits the step. ``by()`` adds nothing:
-    the step follows directly, by lanky's strategies and the steps asserted.
-    ``by(...)``, Python's ``Ellipsis``, leaves the step open: the proof
-    holds but for it, and the claim's row names the line.
-
-    Raises:
-        TypeError: For a reason that cannot be a fact: a string, a number, a
-            truth value, ``None``, a term, or ``...`` beside facts.
-    """
+    """The reasons for a step: ``assert x == y, by(f, g)``, ``yield by(f)``, ``return by(f)``."""
     flat: list[Any] = []
     for fact in facts:
         if isinstance(fact, tuple | list):
@@ -188,13 +121,7 @@ def by(*facts: Any) -> By:
 
 
 def levels(goal: Any) -> list[tuple[tuple[tuple[Any, Any], ...], Any]]:
-    """The domains a conclusion nests, outermost first: ``(binders, guard)`` per ``for``.
-
-    ``all(... for i in A for a in B if g)`` is one level, whose points are
-    ``(i, a)``; ``all(all(... for a in B) for i in A)`` is two, the
-    conclusion at ``i`` a statement with a domain of its own. A conclusion
-    with no ``for`` has none.
-    """
+    """The domains a conclusion nests, outermost first: ``(binders, guard)`` per ``for``."""
     from lanky.terms import Forall
 
     out: list[tuple[tuple[tuple[Any, Any], ...], Any]] = []
@@ -237,21 +164,7 @@ def _active() -> Any:
 
 
 class Conclusion:
-    """``name.conclusion``: a claim's conclusion, the whole statement or at a point of it.
-
-    ``name.conclusion.domain`` is the domain of its ``for``, which the
-    claim's proof loops over; ``name.conclusion[p]`` the conclusion at the
-    point ``p`` of that domain, which may have a domain of its own when the
-    conclusion nests a ``for`` (``every_box.conclusion[i].domain``). Inside
-    the claim's own proof a conclusion is for the inputs of that proof; in
-    another proof, for the inputs lanky finds by matching, or those a call
-    gave (``other(x, y).conclusion[p]``). Cited in ``by(...)``, it is a fact.
-
-    Attributes:
-        claim: The claim it is the conclusion of.
-        point: The values given so far, one tuple per nested ``for``.
-        inputs: The values of the claim's inputs a call gave, or ``None``.
-    """
+    """``name.conclusion``: a claim's conclusion, the whole statement or at a point of it."""
 
     __slots__ = ("claim", "inputs", "point")
 
@@ -393,13 +306,7 @@ class Conclusion:
 
 
 class Domain:
-    """``name.conclusion.domain``: the points a conclusion's ``for`` ranges over, in its order.
-
-    Walked only inside the claim's own proof, by the run in progress: one
-    symbolic point in a trace, the first points in increasing order in a
-    native run. ``reversed(...)`` walks a bounded domain from the top down,
-    for an argument that climbs toward a bound.
-    """
+    """``name.conclusion.domain``: the points a conclusion's ``for`` ranges over, in its order."""
 
     __slots__ = ("conclusion",)
 

@@ -1,47 +1,4 @@
-"""The ledger of facts.
-
-The design idea. Everything lanky knows is a :class:`Fact`: a statement, a
-status saying how strongly it is established, and who established it. A claim
-is a fact. A side condition a decision procedure discharged is a fact. An
-obligation nobody could establish is a fact too, with status ``ASSUMED``, which
-is the point: an unproved obligation is recorded rather than lost.
-
-The statuses are ordered by the strength of the evidence, from a property test
-through a decision procedure and a proof to a rechecked certificate, plus two
-that are not on that ladder: ``ASSUMED`` (nobody tried, or nobody could) and
-``REFUTED`` (someone found a counterexample, which is knowledge as definite as a
-proof, and the counterexample lives in the fact's provenance).
-
-One mark sits beside the status rather than in it. A fact whose hypotheses an
-oracle has shown inconsistent is *vacuous*, and so is one whose goal is a
-universal whose guard an oracle has shown empty wherever the hypotheses hold:
-``proved`` is still true of it, and it says nothing, so the table prints
-``proved (vacuous)`` and the provenance says who showed it (see
-:func:`lanky.check.establish`). A cited claim, ``@claim(cite=...)``, a fact of
-kind ``"cited"``, is ``assumed`` on a source rather than for want of an
-oracle, and the table prints ``assumed (cited)``. A fact settled by an oracle
-of the ``heuristic`` trust class, one whose answer is not guaranteed (see
-:data:`lanky.plugins.TRUST_STRENGTH`), prints ``decided (heuristic)``, so that
-it is not read as the answer of a decision procedure.
-
-Facts rest on facts. A fact's ``rests_on`` names the ids of the facts it was
-established from: the lemmas a claim ``uses``, the cited claims a derivation
-cites, the callee postcondition a plugin restates. A status says how strongly
-a fact is established *given* those, so a proof from an assumption is worth
-no more than the assumption. The ledger reads that off the graph
-(:meth:`Ledger.support`): a fact's effective strength is the weakest status
-over everything it rests on, directly or through other facts, a heuristic's
-being the weaker of two alike, and the assumptions among those are what it is
-established *under*. The table prints ``proved under jump, compact``, and an
-``EFFECTIVE`` column when some fact is weaker than its own status says.
-
-A claim lanky reads off a function's annotations is followed by a second
-fact, of kind ``faithful`` (:data:`FAITHFUL`): that the term the oracles are
-handed computes what the annotations compute (:mod:`lanky.faithful`, #91).
-It belongs to the claim, and every decision or proof of the claim rests on
-it. The table names it ``faithful:owner`` where it names a fact, so that the
-claim's owner still names the claim.
-"""
+"""The ledger of facts."""
 
 from __future__ import annotations
 
@@ -76,33 +33,7 @@ def fact_id(
     line: int | None = None,
     detail: str = "",
 ) -> str:
-    """Build a fact id that names a definition rather than only a name.
-
-    A ledger is keyed by id (see :meth:`Ledger.add`), so two claims that share
-    an id are one claim and the later one silently replaces the earlier. A
-    qualified name alone is not enough to tell two definitions apart: two
-    modules checked together may each have a ``scan_monotone``, and a decorator
-    used twice in one module gives the same qualified name twice. The module
-    name and the definition's line make the id unique per definition, and both
-    are short enough to keep it readable; the ledger's table shows ``where`` and
-    ``owner`` in their own columns, so the id itself is free to be long.
-
-    The shape is ``kind:module.owner@line:detail``, with any part that is not
-    known left out. ``detail`` is for a theory that claims several facts about
-    one object, such as one obligation per array access.
-
-    ``module`` is the name the definition's file has under its source root,
-    which :func:`lanky.check.module_name` reads off the file's path:
-    ``pkg.helpers`` for ``root/pkg/helpers.py``, and ``helpers`` for a
-    ``helpers.py`` outside any package. The name a module was imported under
-    would not do. ``lanky check helpers.py`` imports the file under a name of
-    its own, and a file that does ``from helpers import lemma`` imports it as
-    ``helpers``, so one definition would have one id in its own file's ledger
-    and another in the ``rests_on`` of every fact that names it. Keyed by the
-    path, ``claim:helpers.lemma@12`` is the same id wherever it is written,
-    and a plugin that keys its facts the same way names a fact of another file
-    by the id that file's ledger holds.
-    """
+    """Build a fact id that names a definition rather than only a name."""
     name = f"{module}.{owner}" if module else owner
     at = f"@{line}" if line is not None else ""
     suffix = f":{detail}" if detail else ""
@@ -110,28 +41,7 @@ def fact_id(
 
 
 class Status(enum.Enum):
-    """How strongly a :class:`Fact` is established.
-
-    ``TESTED``
-        The statement survived execution as a property test. Evidence, not proof.
-    ``CHECKED``
-        Every execution reaching the stated point has passed a runtime check.
-        This is effective evidence only within the explicitly marked scope.
-    ``DECIDED``
-        A decision procedure (isl, an SMT solver, Lean's ``decide``) answered
-        affirmatively, trusted at that oracle's trust class.
-    ``PROVED``
-        A proof was found and accepted by the platform, but no reproducible
-        artifact was retained.
-    ``CERTIFIED``
-        A proof was found and a certificate was recorded, so the claim can be
-        rechecked independently of lanky.
-    ``ASSUMED``
-        Taken on faith: an axiom, or an obligation no oracle could establish.
-        Tracked so it can never be silently lost.
-    ``REFUTED``
-        Shown false. The witness is in ``provenance``.
-    """
+    """How strongly a :class:`Fact` is established."""
 
     TESTED = "tested"
     CHECKED = "runtime-checked"
@@ -156,28 +66,7 @@ STATUS_STRENGTH: dict[Status, int] = {
 
 @dataclass(frozen=True)
 class Fact:
-    """A single entry in the ledger.
-
-    Attributes:
-        id: Stable identifier, unique within one ledger. Re-adding the same id
-            replaces the entry, which is how an oracle upgrades a fact.
-        kind: What sort of claim this is, such as ``"claim"``, ``"in-bounds"``
-            or ``"cast"``. The theory that made the fact chooses the vocabulary.
-        statement: The claim rendered as source text, for people to read.
-        term: The claim as a term, for oracles to work on. ``None`` when the
-            claim has no term form yet.
-        status: How strongly the claim is established.
-        decided_by: Name of the oracle that established it, or ``None``.
-        provenance: How it was checked: tactic script, counterexample, witness
-            instances, oracle version, timings. Deliberately untyped.
-        where: Source location as ``file:line``.
-        owner: Qualified name of the decorated object the claim belongs to.
-        rests_on: The ids of the facts this one was established from, in the
-            order they were named. The status is the fact's own; what it is
-            worth once those are counted is the ledger's question (see
-            :meth:`Ledger.support`). A list is kept as a tuple, and a single
-            string is refused rather than read as one id per character.
-    """
+    """A single entry in the ledger."""
 
     id: str
     kind: str
@@ -212,31 +101,17 @@ class Fact:
 
     @property
     def is_vacuous(self) -> bool:
-        """Whether an oracle has shown that nothing is ever at stake in this fact.
-
-        That is hypotheses nothing satisfies, or a goal whose guard is empty
-        wherever they hold; ``provenance["vacuous"]`` says which.
-        """
+        """Whether an oracle has shown that nothing is ever at stake in this fact."""
         return bool(self.provenance.get("vacuous"))
 
     @property
     def is_heuristic(self) -> bool:
-        """Whether the oracle that settled this fact is of the ``heuristic`` trust class.
-
-        :func:`lanky.check.establish` records the settling oracle's trust
-        class in the provenance as ``trust_class``.
-        """
+        """Whether the oracle that settled this fact is of the ``heuristic`` trust class."""
         return self.provenance.get("trust_class") == "heuristic"
 
     @property
     def is_cited(self) -> bool:
-        """Whether this fact is a claim taken on a source, ``@claim(cite=...)``.
-
-        Such a claim is not offered to the oracles: it is ``assumed`` because
-        its author takes it on the source in ``provenance["cite"]``, not
-        because no oracle could establish it. A plugin's fact of kind
-        ``"axiom"``, lanky 0.5's word, is one too.
-        """
+        """Whether this fact is a claim taken on a source, ``@claim(cite=...)``."""
         return self.kind in ("cited", "axiom")
 
     @property
@@ -246,13 +121,7 @@ class Fact:
 
     @property
     def is_reading(self) -> bool:
-        """Whether this fact says that a claim's term computes what its annotations do.
-
-        That is the ``faithful`` fact :mod:`lanky.faithful` makes for every
-        theorem and axiom (#91). It is established when it is made, by
-        running the annotations again at drawn points, and no oracle is
-        asked about it.
-        """
+        """Whether this fact says that a claim's term computes what its annotations do."""
         return self.kind == FAITHFUL
 
     def with_status(
@@ -270,11 +139,7 @@ class Fact:
         )
 
     def to_dict(self) -> dict:
-        """A JSON-ready dictionary; the term is rendered to text.
-
-        This is the fact on its own. What it is worth given what it rests on
-        needs the other facts, and :meth:`Ledger.to_dicts` adds it.
-        """
+        """A JSON-ready dictionary; the term is rendered to text."""
         from lanky.terms import render
 
         return {
@@ -293,24 +158,7 @@ class Fact:
 
 @dataclass(frozen=True)
 class Support:
-    """What one fact is worth in a ledger, once what it rests on is counted.
-
-    Attributes:
-        effective: The weakest status over the fact and every fact it rests on,
-            directly or through others, in the order of
-            :data:`STATUS_STRENGTH`. A fact that rests on nothing is worth its
-            own status. ``refuted`` here, on a fact that is not refuted itself,
-            means it rests on one that is.
-        under: The ids of the assumptions among the facts it rests on, in the
-            order they are reached: those ``assumed`` or ``refuted``, those the
-            ledger does not hold, and those that rest on themselves. Empty when
-            the fact is established from established facts alone.
-        heuristic: Whether the weakest of them was settled by a heuristic (see
-            :attr:`Fact.is_heuristic`). Of two facts with one status, the one a
-            heuristic settled is the weaker, so a proof that rests on a
-            lemma a heuristic decided is worth ``decided (heuristic)``, and not
-            the ``decided`` of a decision procedure.
-    """
+    """What one fact is worth in a ledger, once what it rests on is counted."""
 
     effective: Status
     under: tuple[str, ...]
@@ -323,11 +171,7 @@ class Support:
 
 
 class Ledger:
-    """An ordered collection of facts, keyed by id.
-
-    Order is the order in which facts were first added, which is import order
-    of the file being checked, so a rendered ledger reads like the source.
-    """
+    """An ordered collection of facts, keyed by id."""
 
     def __init__(self, facts: Any = ()) -> None:
         self._facts: dict[str, Fact] = {}
@@ -366,15 +210,7 @@ class Ledger:
         return tuple(fact for fact in self if fact.is_vacuous)
 
     def duplicated(self) -> tuple[Fact, ...]:
-        """Every fact whose id another claim had as well, in order.
-
-        :meth:`add` replaces a fact of the same id, which is how an oracle
-        upgrades one, so a ledger cannot hold two claims of one id.
-        :func:`lanky.check.check_path` keeps the first claim of an id and
-        records each later one on it, by its statement, as
-        ``duplicate_claims`` in its provenance; those are the facts here, and
-        ``lanky check`` fails on them (#52).
-        """
+        """Every fact whose id another claim had as well, in order."""
         return tuple(fact for fact in self if fact.provenance.get("duplicate_claims"))
 
     def counts(self) -> dict[str, int]:
@@ -387,13 +223,7 @@ class Ledger:
     # {{{ what a fact rests on
 
     def _reached(self, rests_on: tuple[str, ...]) -> list[str]:
-        """Every id reachable from ``rests_on`` along ``rests_on``, each once, in order.
-
-        Depth first, in the order each fact names its own, so a theorem's
-        assumptions come out in the order its ``uses`` lists them. An id the
-        ledger does not hold is reached and goes no further; a cycle is walked
-        once.
-        """
+        """Every id reachable from ``rests_on`` along ``rests_on``, each once, in order."""
         reached: list[str] = []
         seen: set[str] = set()
         pending = list(reversed(rests_on))
@@ -409,16 +239,7 @@ class Ledger:
         return reached
 
     def _on_circles(self) -> frozenset[str]:
-        """The ids of the facts that rest, through some chain, on themselves.
-
-        Those are the facts that name themselves, and the facts of every
-        strongly connected component of more than one fact in the graph of
-        ``rests_on``, found once for the whole ledger (Tarjan's algorithm) and
-        kept until a fact is added. Asking each fact whether it reaches itself
-        would walk the graph once per fact per fact, which on a long chain
-        costs minutes. The walk keeps its own stack rather than recursing, so
-        that a long chain does not reach Python's recursion limit either.
-        """
+        """The ids of the facts that rest, through some chain, on themselves."""
         if self._circles is not None:
             return self._circles
         graph = {
@@ -467,24 +288,7 @@ class Ledger:
         return self._circles
 
     def support(self, fact: Fact | str) -> Support:
-        """What a fact is worth here, given what it rests on (see :class:`Support`).
-
-        Four things make a fact an assumption of the facts that rest on it. It
-        is ``assumed``: an axiom, or an obligation nobody established. It is
-        ``refuted``, so whatever was derived from it was derived from something
-        false. The ledger does not hold it, which is the case of a claim in
-        another file, since each file checked has a ledger of its own, and of
-        an id written wrong: nothing here established it, and it counts as
-        ``assumed`` (``lanky check`` names such an id under the table). Or it
-        rests on itself, through some chain: a circular argument establishes
-        nothing, so every fact on the circle, and every fact that rests on
-        one, is worth ``assumed`` at most, and a fact on a circle is among its
-        own assumptions.
-
-        ``fact`` is a fact or an id; a fact not in the ledger is read against
-        the ledger all the same. Of two facts with one status, one settled by
-        a heuristic is the weaker (see :attr:`Support.heuristic`).
-        """
+        """What a fact is worth here, given what it rests on (see :class:`Support`)."""
         if isinstance(fact, str):
             fact = self._facts[fact]
         # A compiler can identify the checks that dominate this execution point.
@@ -521,21 +325,7 @@ class Ledger:
         return Support(effective=weakest, under=tuple(under), heuristic=heuristic)
 
     def _label(self, fact_id: str, owners: Counter, missing: dict[str, str]) -> str:
-        """How the table names a fact another one rests on.
-
-        By its owner when that names one fact in the ledger, which is the
-        readable case of a theorem or an axiom; by the ``label`` in its
-        provenance where a plugin gave one, which a kernel's many facts need,
-        such as loopty's ``assume('n % 4 == 0')`` for the assumption a
-        schedule's casts rest on; and by its id otherwise, which an id the
-        ledger does not hold falls back to too, except that a recognized missing
-        claim ID has a short, disambiguated display name. Its identity and
-        unresolved strength remain unchanged. A claim's ``faithful`` fact
-        (:attr:`Fact.is_reading`) is counted apart from the claim it belongs to,
-        and named
-        ``faithful:owner``, so that ``proved under harmonic`` still names the
-        axiom ``harmonic`` and not its reading.
-        """
+        """How the table names a fact another one rests on."""
         fact = self._facts.get(fact_id)
         if fact is None:
             return missing.get(fact_id, fact_id)
@@ -549,15 +339,7 @@ class Ledger:
     # }}}
 
     def to_dicts(self) -> list[dict]:
-        """Every fact as a JSON-ready dictionary, with what it is worth here.
-
-        :meth:`Fact.to_dict`, plus ``effective``, the status the fact is worth
-        once what it rests on is counted, ``effective_heuristic``, whether a
-        heuristic settled the fact that status is read off, and ``under``, the
-        ids of the assumptions it is established under (see :meth:`support`).
-        All three are there for every fact, a fact that rests on nothing
-        carrying its own status, its own mark and an empty list.
-        """
+        """Every fact as a JSON-ready dictionary, with what it is worth here."""
         out = []
         for fact in self:
             support = self.support(fact)
@@ -593,45 +375,7 @@ class Ledger:
         return cell
 
     def render(self, width: int = 100, *, columns: int | None = None) -> str:
-        """A fixed-width table: status, decider, location, and statement.
-
-        ``width`` bounds the statement column; everything else is sized to its
-        contents, so the table stays readable in a terminal. Most of a kernel's
-        facts fit in 100 characters, and a theorem is broken at its parts
-        anyway, so few rows take more than a line. ``columns`` is
-        the width of the terminal the table is printed in, when there is one:
-        the statement column then takes what the other columns leave of it,
-        between :data:`NARROWEST` and :data:`WIDEST` characters, whatever
-        ``width`` says. ``lanky check`` passes it when it prints to a terminal
-        and not when its output goes to a file or a pipe, so what a transcript
-        shows does not depend on the window it was made in.
-
-        A statement is shown whole. One that fits the column is one line, as
-        it always was, and a longer one is wrapped under the column (#142),
-        not cut: a theorem's statement at its parts (see
-        :func:`statement_lines`), a conjunction before its ``and``, and
-        otherwise at a space outside every bracket where there is one. The
-        row's other cells are on its first line, so a row still starts where
-        its status is.
-
-        A fact's location is ``basename:line``, which is short and enough for
-        the usual ledger of one file. When two facts from different files share
-        a basename the column would be ambiguous, so those rows, and only
-        those, grow a parent directory; the full path stays in provenance.
-
-        A vacuous fact's status carries the mark, as in ``proved (vacuous)``,
-        and the summary line counts the vacuous facts after the statuses. A
-        cited claim's reads ``assumed (cited)``, and a fact a heuristic settled reads
-        ``decided (heuristic)``.
-
-        A fact established under assumptions (see :meth:`support`) says so
-        after its status, as in ``proved under jump, compact``. When any fact
-        is worth less than its own status, because it rests on something
-        weaker, the table grows an ``EFFECTIVE`` column after the status with
-        what each fact is worth; ``decided (heuristic)`` there is a fact
-        resting on one a heuristic decided. A ledger in which nothing rests on
-        anything renders as it always did.
-        """
+        """A fixed-width table: status, decider, location, and statement."""
         facts = list(self)
         if not facts:
             return "ledger is empty"
@@ -699,13 +443,7 @@ class Ledger:
 
 
 def _locations(facts: list[Fact]) -> list[str]:
-    """The ``where`` column, disambiguated where two files share a basename.
-
-    Two facts collide when they print the same ``basename:line`` but came from
-    different files, which ``provenance["path"]`` says. A colliding row is
-    printed as ``parent/basename:line``; a fact with no path in its provenance
-    cannot be disambiguated and is left as it is.
-    """
+    """The ``where`` column, disambiguated where two files share a basename."""
     by_where: dict[str, set[str]] = {}
     for fact in facts:
         path = fact.provenance.get("path")
@@ -723,11 +461,7 @@ def _locations(facts: list[Fact]) -> list[str]:
 
 
 def _missing_claim_labels(identifiers: set[str], occupied: set[str]) -> dict[str, str]:
-    """Shorten only canonical claim IDs; never guess plugin-specific IDs.
-
-    Keep qualified names and then definition lines where names collide. The
-    underlying IDs remain in support and JSON; this is presentation only.
-    """
+    """Shorten only canonical claim IDs; never guess plugin-specific IDs."""
     pattern = r"claim:([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)@([1-9][0-9]*)"
     parsed = {
         key: match.groups()
@@ -751,45 +485,7 @@ def _missing_claim_labels(identifiers: set[str], occupied: set[str]) -> dict[str
 
 
 def statement_lines(fact: Fact, width: int = 100) -> list[str]:
-    """A fact's statement as the table prints it: whole, in lines of ``width`` at most.
-
-    A statement that fits is one line, its whitespace collapsed. A longer one
-    is wrapped (:func:`wrap`), and the lines after the first are indented, so
-    that they read as the rest of one statement. A word longer than the
-    column stays whole, and its line is longer.
-
-    A theorem's statement is a sequent, ``variables | hypotheses |- goal``,
-    whose hypotheses are joined by ``, ``, which also separates the binders
-    of a ``forall``: on one line, where one hypothesis ends cannot be told.
-    Where it does not fit, it is printed a part to a line, each hypothesis
-    under the name its parameter has in the source (the ``sequent`` its
-    fact's provenance carries, see :meth:`lanky.theory.Theorem.fact`)::
-
-        D : Fn[Nat, Nat, Real], R : Fn[Nat, Nat, Real]
-        | pde: forall a in Nat, b in Nat. D[a + 2, b] + D[a, b + 2] == 0
-        | stored: forall a in Nat, b in Nat where a < 2. R[a, b] == D[a, b]
-        |- forall a in Nat, b in Nat. R[a, b] == D[a, b]
-
-    A theorem in a ``with`` block of a condition (:mod:`lanky.conditions`)
-    names the condition first, with its named conditions, and then its own
-    parts, as the file states them::
-
-        under segment (nonzero): a : Fn[Nat, Complex]
-        | first_term: alpha*a[1] == beta
-        | ode: forall n in Nat where n >= 1. (n + 1)*alpha*a[n + 1] + n*beta*a[n] == 0
-        |- forall n in Nat where n >= 1. a[n] == -(-beta / alpha)**n / n
-
-    A claim proved by its written proof (:mod:`lanky.proofs`) says so in one
-    more line, where the proof is and what it is::
-
-        by its proof, l2p.py:143-152: induction on a, 2 cases, 2 steps
-
-    And a fact whose Lean cites a theorem that no command of the check
-    proved, restating it as lanky prints it rather than as Lean proved it
-    (:mod:`lanky.citations`), says what it trusts for that::
-
-        trusts how lanky prints line_taylor, which Lean did not prove in this check
-    """
+    """A fact's statement as the table prints it: whole, in lines of ``width`` at most."""
     text = _one_line(fact.statement)
     more = [line for line in (_proof_line(fact), _printer_line(fact)) if line]
     if len(text) <= width:
@@ -807,13 +503,7 @@ def statement_lines(fact: Fact, width: int = 100) -> list[str]:
 
 
 def _printer_line(fact: Fact) -> str | None:
-    """``trusts how lanky prints line_taylor, ...``: what a fact's citations trust; or ``None``.
-
-    The provenance's ``lean_restated_by_printer`` names the theorems a part
-    of the fact's Lean cited with no text their own command proved (one only
-    tested, an axiom, one whose proof failed, or one not checked here), so
-    that the part restated each as the printer prints it.
-    """
+    """``trusts how lanky prints line_taylor, ...``: what a fact's citations trust; or ``None``."""
     provenance = fact.provenance if isinstance(fact.provenance, dict) else {}
     printed = provenance.get("lean_restated_by_printer")
     if isinstance(printed, str):
@@ -828,11 +518,7 @@ def _printer_line(fact: Fact) -> str | None:
 
 
 def _proof_line(fact: Fact) -> str | None:
-    """``by its proof, file.py:41-48: ...``, for a claim its written proof proved.
-
-    A proof Lean accepted with steps left open, ``by(...)``, names them:
-    ``its proof, file.py:41-48, ...; left open at file.py:44, assumed there``.
-    """
+    """``by its proof, file.py:41-48: ...``, for a claim its written proof proved."""
     provenance = fact.provenance if isinstance(fact.provenance, dict) else {}
     proof = provenance.get("proof")
     if not isinstance(proof, dict):
@@ -854,12 +540,7 @@ def _one_line(text: str) -> str:
 
 
 def _sequent_parts(fact: Fact) -> list[tuple[str, str]] | None:
-    """A theorem's statement a part to a line, with each part's indent; ``None`` for none.
-
-    The parts are read off the ``sequent`` in the fact's provenance: the
-    variables, ``| name: hypothesis`` for each hypothesis, and ``|- goal``.
-    A fact without one, or with one of another shape, is wrapped as text.
-    """
+    """A theorem's statement a part to a line, with each part's indent; ``None`` for none."""
     provenance = fact.provenance if isinstance(fact.provenance, dict) else {}
     sequent = provenance.get("sequent")
     if not isinstance(sequent, dict):
@@ -931,24 +612,7 @@ _COMPARISONS = frozenset({"==", "!=", "<", "<=", ">", ">="})
 
 
 def wrap(text: str, width: int, indent: str = "  ") -> list[str]:
-    """``text`` in lines of ``width`` characters at most, the lines after the first indented.
-
-    Each line is broken at the space :func:`_break_at` picks: outside the
-    brackets where it can be, so that ``D[i, a, b + 2]`` and ``Fin(n + 1)``
-    stay whole, and where the statement has a seam (:func:`_seam`), before
-    an ``and`` that joins two claims or after a label's ``:`` or a
-    quantifier's ``.``, and failing that before a guard's ``where``. A line
-    after a break inside brackets is indented two more spaces for each
-    bracket it is in, so that the guard of a ``forall`` inside a
-    conjunction reads as the ``forall``'s and not as the conjunction's::
-
-        (forall i in Fin(nb), a in Nat, b in Nat where a < 2 and a + b <= 10.
-            R[i, a, b] == C[i, a, b])
-          and (forall i in Fin(nb), a in Nat, b in Nat where a + b + 2 <= 10.
-            R[i, a + 2, b] == -R[i, a, b + 2])
-
-    A word longer than a line is kept whole.
-    """
+    """``text`` in lines of ``width`` characters at most, the lines after the first indented."""
     depths, guarded = _structure(text)
     lines: list[str] = []
     lead = ""
@@ -965,14 +629,7 @@ def wrap(text: str, width: int, indent: str = "  ") -> list[str]:
 
 
 def _structure(text: str) -> tuple[list[int], list[bool]]:
-    """How many brackets each character of ``text`` is inside, and whether it is in a guard.
-
-    A guard runs from a ``where`` to the word that ends in ``.`` at the same
-    depth, the ``.`` that ends a quantifier's binders: in ``forall a in Nat
-    where a < 2 and a <= p. R[a] == D[a]``, the ``and`` is the guard's, and
-    breaking a line before it would read as a conjunction of two claims.
-    A bracket that closes ends a guard opened inside it.
-    """
+    """How many brackets each character of ``text`` is inside, and whether it is in a guard."""
     depths: list[int] = []
     guarded: list[bool] = []
     open_at: set[int] = set()
@@ -1003,19 +660,8 @@ def _structure(text: str) -> tuple[list[int], list[bool]]:
 def _break_at(
     text: str, depths: list[int], guarded: list[bool], start: int, room: int
 ) -> int | None:
-    """Where to break ``text`` after ``start`` for a line of ``room`` characters; ``None`` for none.
-
-    ``depths`` is how many brackets each character of ``text`` is inside,
-    and ``guarded`` whether it is in a guard (:func:`_structure`).
-    Of the spaces that leave a line that fits, those outside the most
-    brackets are taken, so that ``r]*sum(...`` does not start a line where
-    ``== sum(...`` could. Among them, those that leave the line at least a
-    third full and a sixth of a line or more to follow, so that a break
-    leaves no stub of a line at either end; failing that, a third full;
-    failing that, a sixth, before a space inside one more bracket is
-    taken. Then the strongest seam among them (:func:`_seam`), and of those
-    the last. Where no space leaves a line that fits, the first space is
-    taken, and the line is a word longer than the room.
+    """Where to break ``text`` after ``start`` for a line of ``room`` characters; ``None`` for
+    none.
     """
     end = len(text)
     spaces = [
@@ -1040,16 +686,7 @@ def _break_at(
 
 
 def _seam(text: str, position: int, guarded: bool = False) -> int:
-    """How good a place to break the space at ``position`` is: 0 the best, 2 the worst.
-
-    0 before ``and`` or ``or`` that join two claims, so that the line after
-    starts with it, and after a word that ends in ``:`` (a label: ``|
-    pde:``, ``by lemma, ...:``) or in ``.`` (the binders of a ``forall``);
-    1 before a guard's ``where``, a comparison's ``==`` or a generator's
-    ``for``, and after a ``,``, between two items of a list; 2 anywhere
-    else, the ``:`` of ``n : Nat``, and an ``and`` or a comparison inside a
-    guard (``guarded``) included.
-    """
+    """How good a place to break the space at ``position`` is: 0 the best, 2 the worst."""
     before = text[:position].rsplit(" ", 1)[-1]
     after = text[position + 1 :].split(" ", 1)[0]
     if after in _CONNECTIVES:

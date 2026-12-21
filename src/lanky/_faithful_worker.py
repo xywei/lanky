@@ -113,13 +113,7 @@ def _spawned(compare: Any, receive: Connection, send: Connection, skipped: dict,
 def isolated(
     compare: Callable[[Callable[[str], None], dict[str, str]], Any], seconds: float
 ) -> Any:
-    """Finish a reading in a worker; retry around a native step that overruns its draw.
-
-    A normal claim uses one fork. After a timeout a fresh worker deterministically
-    replays earlier draws and gives up the expired one. This preserves the random
-    state of lazily sampled functions and reaches written witnesses past a slow
-    one. The ordinary per-claim slow-draw limit bounds the number of replays.
-    """
+    """Finish a reading in a worker; retry around a native step that overruns its draw."""
     skipped: dict[str, str] = {}
     while True:
         receive, send = Pipe(duplex=False)
