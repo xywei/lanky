@@ -2053,4 +2053,29 @@ def test_a_rendered_term_reads_back_as_the_same_number() -> None:
     assert compared > 500
 
 
+def test_subclasses_of_add_product_and_sum_render_and_evaluate() -> None:
+    """Plugin subclasses of Add, Product, and Sum dispatch like their base classes."""
+    from lanky.terms import Add, compile_eval
+
+    class _Difference(Add):
+        pass
+
+    class _ExplicitProduct(Product):
+        pass
+
+    class _CustomSum(Sum):
+        pass
+
+    x, y, i, n = Var("x"), Var("y"), Var("i"), Var("n")
+    diff = _Difference((x, _ExplicitProduct((-1, y))))
+    assert render(diff) == "x - y"
+    assert evaluate(diff, {"x": 7, "y": 2}) == 5
+    fn = compile_eval(diff)
+    assert fn({"x": 7, "y": 2}, None) == 5
+
+    custom_sum = _CustomSum(((i, Fin[n]),), i)
+    assert render(custom_sum) == "sum(i for i in Fin(n))"
+    assert evaluate(custom_sum, {"n": 4}) == 6
+
+
 # }}}

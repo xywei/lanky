@@ -53,6 +53,7 @@ from lanky.terms import (
     Polarity,
     Undecided,
     Var,
+    _canonical_expr_type,
     _compile_expr_body,
     code_reads,
     concrete_sorts,
@@ -2366,7 +2367,7 @@ def _compile_reading(expr: Any) -> Callable[[dict[str, Any], _Reading], Any]:
     """Compile a term for fast faithful Python-reading evaluation."""
     if not isinstance(expr, prim.ExpressionNode):
         return lambda _ctx, _reading, _v=expr: _v
-    cls = type(expr)
+    cls = _canonical_expr_type(expr)
     if cls is Forall or cls is Exists:
         return _compile_reading_quant(expr)
     if cls is SumTerm:

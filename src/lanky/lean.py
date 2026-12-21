@@ -264,6 +264,73 @@ _PROP_TYPES = frozenset((
 ))
 _ZERO_FORM: dict[str, int] = {_CONSTANT: 0}
 
+_CANONICAL_TYPES: dict[type, type] = {
+    Var: Var,
+    Dim: Dim,
+    BuiltinName: BuiltinName,
+    prim.Variable: prim.Variable,
+    int: int,
+    float: float,
+    bool: bool,
+    str: str,
+    Fraction: Fraction,
+    complex: complex,
+    type(None): type(None),
+    tuple: tuple,
+    list: list,
+    set: set,
+    frozenset: frozenset,
+    dict: dict,
+    Add: Add,
+    prim.Sum: prim.Sum,
+    Product: Product,
+    prim.Product: prim.Product,
+    Comparison: Comparison,
+    prim.Comparison: prim.Comparison,
+    Subscript: Subscript,
+    prim.Subscript: prim.Subscript,
+    Call: Call,
+    prim.Call: prim.Call,
+    FloorDiv: FloorDiv,
+    prim.FloorDiv: prim.FloorDiv,
+    Remainder: Remainder,
+    prim.Remainder: prim.Remainder,
+    Quotient: Quotient,
+    prim.Quotient: prim.Quotient,
+    Power: Power,
+    prim.Power: prim.Power,
+    LogicalAnd: LogicalAnd,
+    prim.LogicalAnd: prim.LogicalAnd,
+    LogicalOr: LogicalOr,
+    prim.LogicalOr: prim.LogicalOr,
+    LogicalNot: LogicalNot,
+    prim.LogicalNot: prim.LogicalNot,
+    Forall: Forall,
+    Exists: Exists,
+    Sum: Sum,
+    Abs: Abs,
+    Elementary: Elementary,
+    Extremum: Extremum,
+    OpaqueCall: OpaqueCall,
+    MixedPartial: MixedPartial,
+    HasSum: HasSum,
+}
+
+
+def _node_type(expr: Any) -> type:
+    """Canonical lanky/pymbolic class for ``expr``, resolving plugin subclasses once."""
+    t = type(expr)
+    known = _CANONICAL_TYPES.get(t)
+    if known is not None:
+        return known
+    for base in t.__mro__[1:]:
+        known = _CANONICAL_TYPES.get(base)
+        if known is not None:
+            _CANONICAL_TYPES[t] = known
+            return known
+    _CANONICAL_TYPES[t] = t
+    return t
+
 
 def _unrefined(sort: Any) -> Any:
     while type(sort) is Refined:
@@ -355,7 +422,7 @@ def _analyze(term: Any) -> tuple[set[str], set[str], bool, bool]:
 
     def walk(node: Any) -> None:
         nonlocal has_opaque, has_cut
-        t = type(node)
+        t = _node_type(node)
         if t is Var or t is prim.Variable:
             name = node.name
             mentioned.add(name)
@@ -819,7 +886,7 @@ def _widest_pair(a: str, b: str) -> str:
 
 def _kind(expr: Any, types: _Types) -> str:
     """Numeric kind of ``expr`` (``Int``, ``Real``, ``Complex``, or ``Prop``)."""
-    t = type(expr)
+    t = _node_type(expr)
     if t is int:
         return "Int"
     if t is Var or t is prim.Variable or t is Dim or t is BuiltinName:
@@ -1033,6 +1100,9 @@ class _OffTheCut(prim.ExpressionNode):
     argument: Any
 
 
+_CANONICAL_TYPES[_OffTheCut] = _OffTheCut
+
+
 def _render_off_the_cut(expr: _OffTheCut, outer: int, types: _Types) -> str:
     argument = _render(expr.argument, _ATOM, types)
     relation = "<" if expr.function == "log" else "≤"
@@ -1160,7 +1230,7 @@ def _walk_elementary(expr: Any, types: _Types, found: list[tuple[Elementary, str
 
 def _node_children(node: Any) -> tuple[Any, ...]:
     """Direct child expressions of a non-quantifier ``ExpressionNode`` without ``init_args``."""
-    t = type(node)
+    t = _node_type(node)
     if t in _VAR_TYPES:
         return ()
     if t in _CHILDREN_TYPES:
@@ -1395,7 +1465,7 @@ def _render_literal(expr: Any, outer: int, types: _Types) -> str:
 
 def _render(expr: Any, outer: int, types: _Types) -> str:
     """Print ``expr`` as Lean source, parenthesized for precedence ``outer``."""
-    t = type(expr)
+    t = _node_type(expr)
     if t is Var or t is prim.Variable or t is Dim or t is BuiltinName:
         return lean_identifier(expr.name)
     if t is int:
@@ -1474,7 +1544,7 @@ def _render(expr: Any, outer: int, types: _Types) -> str:
 
 def _closed_arithmetic(expr: Any) -> bool:
     """Whether ``expr`` is closed arithmetic on integer literals alone."""
-    t = type(expr)
+    t = _node_type(expr)
     if t is int:
         return True
     if t is Var or t is prim.Variable or t is bool or t is Subscript or t is Call:
@@ -1968,7 +2038,7 @@ def _check_guarded(term: Forall | Exists | Sum, scope: _Scope) -> None:
 
 
 def _check(expr: Any, scope: _Scope) -> None:
-    t = type(expr)
+    t = _node_type(expr)
     if t is Var or t is int:
         return
     if t in _SUBSCRIPT_TYPES:
