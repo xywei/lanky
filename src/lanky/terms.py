@@ -1,47 +1,4 @@
-"""Symbolic terms: pymbolic expressions that can also be propositions.
-
-The design idea. lanky never parses Python. Annotations are Python expressions,
-so lanky *evaluates* them in a scope whose unknown names become symbolic
-variables (:class:`Scope`), and lets Python's own operator overloading build the
-term. pymbolic is the shared expression language, so the terms lanky builds are
-pymbolic expressions and a plugin such as loopty can lower them to loopy without
-any translation step.
-
-pymbolic on its own is not quite enough for propositions. ``a == b`` on a
-pymbolic node is structural equality and answers a ``bool``, so an annotation
-like ``off(0) == 0`` would collapse to ``False`` before lanky ever saw it. The
-fix is small: every node lanky builds is an ordinary pymbolic node *subclass*
-that overrides the comparison operators to build
-:class:`pymbolic.primitives.Comparison` and the bitwise operators to build the
-logical connectives. Mapper dispatch is inherited (a lanky :class:`Add` still
-answers ``map_sum``), so every pymbolic mapper keeps working.
-
-Five node types have no pymbolic counterpart and are added here:
-:class:`Forall`, :class:`Exists`, :class:`Sum` (a reduction over a generator,
-not addition), :class:`Abs` and :class:`Elementary`, a function of one argument
-every reader knows applied to it: ``exp``, ``log`` or ``sqrt``, or a part of a
-complex number, ``real``, ``imag`` or ``conj``.
-
-Binders come from generators. ``all(p(r) for r in Fin[n])`` is an ordinary
-generator expression; the builtin ``all`` is replaced by :func:`forall` while an
-annotation is being evaluated, the index type's ``__iter__`` yields exactly one
-fresh variable when its bound is symbolic, and the name of that variable is read
-off the generator's code object so that the printed statement says ``r`` and not
-``_i3``. A ``if`` clause in the generator records a guard: the truth value of a
-symbolic proposition is undefined, so :meth:`PropositionMixin.__bool__` uses the
-request as the signal that a guard was written, and raises outside binder
-tracing. A concrete domain (``Fin[3]``) binds no binder: it is walked, and
-the builtin answers over what the generator yielded, so a symbolic guard there
-has nowhere to go and is refused rather than dropped.
-
-A host that traces code of its own, as loopty traces a kernel's body, may
-answer the other truth values that code asks for, in a generator's term too:
-a conditional expression ``a if c else b``, ``not``, ``min(a, b)``. It reads
-the innermost trace with :func:`current_trace`, and :func:`asked_by_if_clause`
-tells it which question is the generator's ``if`` clause, which lanky keeps
-answering. With no host answering, lanky refuses every truth value but the
-``if`` clause's.
-"""
+"""Symbolic terms: pymbolic expressions that can also be propositions."""
 
 from __future__ import annotations
 
@@ -59,6 +16,7 @@ import numbers
 import operator
 import os
 import sys
+import weakref
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -69,12 +27,14 @@ import pymbolic.primitives as prim
 from pymbolic import expr_dataclass
 from pymbolic.mapper import UnsupportedExpressionError
 from pymbolic.mapper.evaluator import EvaluationMapper as _PymbolicEvaluationMapper
+from pymbolic.mapper.evaluator import UnknownVariableError
 
 from lanky._term_ops import (
     code_instructions as _instructions,
 )
 from lanky._term_ops import (
     negated_product,
+    override,
     shown_value,
 )
 from lanky._term_ops import (
@@ -159,61 +119,19 @@ __all__ = [
 
 
 class SymbolicBoolError(TypeError):
-    """Raised when Python asks for the truth value of a symbolic proposition.
-
-    A proposition is a term, not a ``bool``. It becomes a ``bool`` only when it
-    is evaluated at concrete values (:func:`evaluate`). The one place where
-    Python may ask is the ``if`` clause of a generator expression being traced
-    for binders, where the question is answered by recording a guard.
-    """
+    """Raised when Python asks for the truth value of a symbolic proposition."""
 
 
 class MixedDomains(ValueError):
-    """Raised when one comprehension walks a literal domain and binds a symbolic one.
-
-    ``all(... for x in Fin[3] for e in Fin[ne])``: the literal domain is walked
-    point by point, and the symbolic one binds a generic point at each of
-    them. :func:`evaluate_annotations` reads such an annotation again with
-    every literal domain a binder (:func:`literal_binders`).
-    """
+    """Raised when one comprehension walks a literal domain and binds a symbolic one."""
 
 
 class Undecided(Exception):
-    """Raised when evaluation cannot answer a term from the points it was given.
-
-    The case that matters is an existential over a sampled domain. ``Fin[n]``
-    is enumerated, so ``any(...)`` over it is decided either way; ``Nat`` is
-    *sampled*, so a handful of draws that produce no witness say nothing at all
-    about whether one exists. Answering ``False`` there would turn a true
-    statement into a counterexample, so evaluation declines instead, and the
-    property tester drops the draw rather than counting it as evidence.
-
-    A universal over a sampled domain is the mirror image. A draw that breaks
-    it is a real counterexample, but a pass over a handful of draws is only
-    evidence that it holds. That is what ``TESTED`` means where the statement
-    asserts the universal, and nothing anywhere else: under a negation, in a
-    hypothesis or the guard of a universal, or inside a sum, a ``True`` would
-    be used as a certainty, so evaluation declines there (see
-    :class:`Polarity`), and it declines as well when no draw reached the
-    universal's guarded domain at all. A sum over a sampled domain declines
-    wherever it stands, because the draws are not the domain.
-    """
+    """Raised when evaluation cannot answer a term from the points it was given."""
 
 
 class UndefinedValue(ArithmeticError):
-    """Raised when an elementary function is evaluated where Python gives it no value.
-
-    ``math.log(0)`` and ``math.sqrt(-1)`` raise ``ValueError``, and
-    ``math.exp(1000)`` overflows a float. Mathlib's ``Real.log``,
-    ``Real.sqrt`` and ``Real.exp`` are total (``Real.log 0`` is ``0`` and the
-    square root of a negative number is ``0``), so this is the same kind of gap
-    as a division by zero: the sampled reading has no answer at the draw where
-    the Lean reading has one. The property tester drops such a draw rather
-    than count it as a counterexample, and :mod:`lanky.semantics` notes the
-    gap on the fact. The tester's exact reading (:func:`exact_reading`) raises
-    it for a logarithm or a square root outside its domain; its exponential
-    never overflows.
-    """
+    """Raised when an elementary function is evaluated where Python gives it no value."""
 
 
 class UnorderedComplex(TypeError):
@@ -221,26 +139,7 @@ class UnorderedComplex(TypeError):
 
 
 class Polarity(enum.Enum):
-    """Where a proposition stands in the statement being evaluated.
-
-    What a sampled answer is worth depends on where it is read. A universal
-    over a sampled domain that breaks at a draw is false, wherever it stands;
-    one that holds at every draw has only been seen to hold, and that is
-    evidence, which is what ``TESTED`` means, only where the statement asserts
-    it.
-
-    ``POSITIVE`` is where the statement asserts the proposition: the goal, an
-    operand of a conjunction or a disjunction that stands there, the body of a
-    quantifier that does, and the guard and the refinements of an existential
-    that does, which are conjuncts of what it claims. ``NEGATIVE`` is where
-    the statement assumes or denies it: a hypothesis, the operand of a
-    negation, and the guard and the refinements of a universal, which are the
-    antecedent of what it claims. A ``True`` there counts against the
-    statement, or lets a draw into the test, so it has to be certain.
-    ``MIXED`` is both at once: a proposition whose truth value is used as a
-    value, as an operand of a comparison (``p == q`` between propositions
-    reads both ways), an arithmetic operation, a call or a sum.
-    """
+    """Where a proposition stands in the statement being evaluated."""
 
     POSITIVE = 1
     NEGATIVE = -1
@@ -264,31 +163,9 @@ _OPEN = (Undecided, ZeroDivisionError, UndefinedValue, UnorderedComplex)
 _EXACT: ContextVar[bool] = ContextVar("lanky_exact_reading", default=False)
 
 
-@contextmanager
-def exact_reading() -> Iterator[None]:
-    """Evaluate with exact numbers while the block runs: the property tester's reading.
-
-    Python computes a real number in floating point, and a statement read that
-    way is refuted by rounding: ``(x + 0.1) - 0.1 == x`` is false at most
-    floats ``x``, and Lean proves it (#33). Inside this block every evaluation
-    reads the reals exactly (see :mod:`lanky.intervals`): a float literal is
-    the rational number it holds, a complex literal is a
-    :class:`~lanky.intervals.ComplexValue` of its parts, ``n / 2`` and ``2 **
-    -1`` of integers are fractions, ``exp``, ``log`` and ``sqrt`` are exact
-    where the value is rational and enclosed where it is not, and a comparison
-    the enclosures cannot settle is :class:`Undecided`, unless it is an
-    equality the statement asserts and the enclosures agree to
-    (:meth:`LankyEvaluationMapper.map_comparison`). The values the evaluation
-    is given are whatever they are: the tester draws fractions for ``Real``.
-
-    Outside it evaluation is Python's, which is what running the file computes,
-    and what :meth:`lanky.theory.Theorem.__call__` reports.
-    """
-    token = _EXACT.set(True)
-    try:
-        yield
-    finally:
-        _EXACT.reset(token)
+def exact_reading() -> Any:
+    """Evaluate with exact rationals and interval enclosures while the block runs."""
+    return override(_EXACT, True)
 
 
 #: Whether a proposition with no variable in it answers for its truth (see
@@ -296,53 +173,18 @@ def exact_reading() -> Iterator[None]:
 _CLOSED_TRUTH: ContextVar[bool] = ContextVar("lanky_closed_truth", default=False)
 
 
-@contextmanager
-def closed_truth() -> Iterator[None]:
-    """Answer the truth of a proposition with no variable in it, while the block runs.
-
-    A written proof's native run (:mod:`lanky.proofs.native`) runs its body
-    at numbers, where a helper a step calls can still hand back a term:
-    ``from_sympy`` of sympy's Laplacian at ``x = 1``, ``y = 2`` is a term of
-    numbers alone. An ``assert`` asks for its truth, which a proposition
-    refuses where a variable could still change it; one with none is
-    evaluated instead, in the block's reading.
-    """
-    token = _CLOSED_TRUTH.set(True)
-    try:
-        yield
-    finally:
-        _CLOSED_TRUTH.reset(token)
+def closed_truth() -> Any:
+    """Answer the truth of a variable-free proposition while the block runs."""
+    return override(_CLOSED_TRUTH, True)
 
 
 #: Whether what Python has no value for is read as Lean has it (see :func:`totalized`).
 _TOTALIZED: ContextVar[bool] = ContextVar("lanky_totalized", default=False)
 
 
-@contextmanager
-def totalized() -> Iterator[None]:
-    """Read what Python has no value for as Lean has it, while the block runs (#99).
-
-    Lean's arithmetic is total where Python's raises: ``x / 0`` and ``x // 0``
-    are ``0``, ``x % 0`` is ``x``, ``0 ** -1`` is ``0``, ``Real.log 0`` is
-    ``0``, ``Real.log (-x)`` is ``Real.log x``, the square root of a negative
-    number is ``0`` and ``Complex.log 0`` is ``0`` (see :mod:`lanky.semantics`).
-    Inside this block :func:`elementary_value` answers so where Python
-    raises, and so do the operators of :mod:`lanky.faithful`'s second reading;
-    a family applied outside its domain, which Lean's statement never does
-    (:func:`lanky.lean.check_applications`), is ``0``
-    (:class:`lanky.testing.Table`). An exponential that overflows a float
-    still has no value.
-
-    Nothing reads a statement this way to decide it: the faithfulness check
-    reads both an annotation and its term so where both have no value, so
-    that what follows the operation that had none is compared on both sides
-    (:mod:`lanky.faithful`).
-    """
-    token = _TOTALIZED.set(True)
-    try:
-        yield
-    finally:
-        _TOTALIZED.reset(token)
+def totalized() -> Any:
+    """Read partial operations as Lean's total operations while the block runs (#99)."""
+    return override(_TOTALIZED, True)
 
 
 def is_totalized() -> bool:
@@ -359,33 +201,7 @@ def _intervals() -> Any:
 
 
 def conjoin(operands: Iterable[Callable[[], bool]]) -> bool:
-    """The conjunction of ``operands``, read three-valued, as Kleene's strong ``and``.
-
-    Each operand is a thunk that answers a truth value, and they are asked in
-    order. The first ``False`` answers the conjunction, whatever an operand
-    before it could not answer: a conjunction with a false conjunct is false
-    however the others come out. An operand with no answer here (see
-    :data:`_OPEN`) is passed over and the walk goes on, and when nothing
-    settles the conjunction the first such answer is raised again at the end.
-    So ``p & q`` and ``q & p`` agree, where a walk that stopped at its first
-    undecided operand gave up on a conjunction a later operand refutes.
-
-    That is sound wherever the conjunction stands. One operand's certain
-    ``False`` settles it, whatever the undecided operand would have been, and
-    a ``True`` counts for as much as it did before.
-
-    The walk still stops at the first ``False``, so an operand after it is
-    never asked: ``(k > 0) & (10 // k > 1)`` does not divide by zero at
-    ``k = 0``. An operand after an undecided one is asked now, and anything it
-    raises that is not an open answer (a ``TypeError`` for a value that is not
-    a truth value, say) is raised; the undecided operand used to keep it from
-    being asked at all.
-
-    Raises:
-        Undecided: If no operand is ``False`` and one of them was undecided,
-            or the ``ZeroDivisionError`` or :class:`UndefinedValue` that one
-            raised.
-    """
+    """The conjunction of ``operands``, read three-valued, as Kleene's strong ``and``."""
     pending: Exception | None = None
     for operand in operands:
         try:
@@ -400,17 +216,7 @@ def conjoin(operands: Iterable[Callable[[], bool]]) -> bool:
 
 
 def disjoin(operands: Iterable[Callable[[], bool]]) -> bool:
-    """The disjunction of ``operands``, read three-valued; the mirror of :func:`conjoin`.
-
-    The first ``True`` answers the disjunction, whatever an operand before it
-    could not answer, and when no operand is ``True`` the first open answer is
-    raised again.
-
-    Raises:
-        Undecided: If no operand is ``True`` and one of them was undecided,
-            or the ``ZeroDivisionError`` or :class:`UndefinedValue` that one
-            raised.
-    """
+    """The disjunction of ``operands``, read three-valued; the mirror of :func:`conjoin`."""
     pending: Exception | None = None
     for operand in operands:
         try:
@@ -449,16 +255,7 @@ _BUILDS: dict[str, Callable[[Any, Any], Any]] = {
 
 
 def _make_binary(name: str) -> Callable[..., Any]:
-    """Wrap one pymbolic arithmetic operator so that it answers a lanky node.
-
-    A ``Fraction`` is an operand like an ``int`` or a ``float`` (#76).
-    pymbolic's operators take no ``Fraction``, so Python fell back on the
-    ``Fraction``'s own: ``x ** Fraction(1, 3)`` became ``x **
-    0.3333333333333333``, a float every oracle reads as the rational it holds
-    and not as a cube root, and ``Fraction(1, 3) * x`` raised. The node is
-    built here instead, as pymbolic builds it for a number. A base the
-    ``Fraction`` made a float of is taken back (see :func:`_fraction_base`).
-    """
+    """Wrap one pymbolic arithmetic operator so that it answers a lanky node."""
     base = getattr(prim.ExpressionNode, f"__{name}__")
     build = _BUILDS[name]
 
@@ -477,16 +274,7 @@ def _make_binary(name: str) -> Callable[..., Any]:
 
 
 def _fraction_base(value: float, frame: Any) -> Any:
-    """The ``Fraction`` that ``Fraction.__pow__`` made ``value`` of, or ``value``.
-
-    For ``Fraction(1, 3) ** x`` Python asks the ``Fraction`` first, and
-    before CPython 3.12.5 its ``__pow__`` made itself a float for an exponent
-    it did not know and raised that to the term (CPython gh-119189), so the
-    term's ``__rpow__`` was handed ``0.3333333333333333``. ``frame``, the
-    frame that asked, is then that ``__pow__``, whose first argument is the
-    ``Fraction``, and the base is taken from there. A float written as one
-    is no ``Fraction``'s and is kept.
-    """
+    """The ``Fraction`` that ``Fraction.__pow__`` made ``value`` of, or ``value``."""
     if frame is None or frame.f_code is not Fraction.__pow__.__code__:
         return value
     given = frame.f_locals.get(frame.f_code.co_varnames[0])
@@ -509,11 +297,7 @@ def _make_unary(name: str) -> Callable[..., Any]:
 
 
 def _make_bitwise(name: str) -> Callable[..., Any]:
-    """Wrap one of pymbolic's ``^``, ``<<`` and ``>>`` so that it answers a lanky node.
-
-    They are integer arithmetic, and only an integer is an operand of one, so
-    nothing but pymbolic's own operator builds the node.
-    """
+    """Wrap one of pymbolic's ``^``, ``<<`` and ``>>`` so that it answers a lanky node."""
     base = getattr(prim.ExpressionNode, f"__{name}__")
 
     def operation(self: Any, other: Any) -> Any:
@@ -529,82 +313,34 @@ def _make_bitwise(name: str) -> Callable[..., Any]:
 
 
 class SymbolicMixin:
-    """Operator overloading shared by every lanky term.
-
-    Arithmetic is pymbolic's, with the result re-tagged as the lanky subclass so
-    that the next operator applied to it is lanky's again. Comparisons build
-    :class:`Comparison` instead of answering ``bool``; ``&``, ``|`` and ``~``
-    build the logical connectives rather than bitwise ones, because lanky terms
-    are mathematics and not bit patterns. ``^``, ``<<`` and ``>>`` are integer
-    arithmetic, and re-tagged as the rest is: left as pymbolic's own nodes,
-    ``(k ^ 1) == 0`` compared them structurally and answered ``False``, and
-    ``(k << 2) > 5`` raised, where a program means the proposition. Python's
-    ``abs`` of a term is lanky's :class:`Abs`, as an annotation's is.
-    """
+    """Operator overloading shared by every lanky term."""
 
     def __hash__(self) -> int:
-        """Hash as the underlying pymbolic node does, but not for an annotation's own code.
-
-        Raises:
-            TypeError: If the hash is asked for by the code of an annotation
-                being evaluated, as a dict or a set lookup or display there
-                asks for it (see :func:`_refuse_hashing`).
-        """
+        """Hash as the underlying pymbolic node does, but not for an annotation's own code."""
         if _ANNOTATION_CODE.get():
             _refuse_hashing(self, sys._getframe(1))
         return super().__hash__()  # type: ignore[misc]
 
     def __format__(self, spec: str) -> str:
-        """Format as any object is, but not for an annotation's own code.
-
-        Raises:
-            TypeError: If the text is asked for by the code of an annotation
-                being evaluated, as an f-string or ``str.format`` there asks
-                for it (see :func:`_refuse_text`).
-        """
+        """Format as any object is, but not for an annotation's own code."""
         if _ANNOTATION_CODE.get():
             _refuse_text(self, sys._getframe(1))
         return super().__format__(spec)
 
     def __str__(self) -> str:
-        """Print as the underlying pymbolic node does, but not for an annotation's own code.
-
-        Raises:
-            TypeError: If the text is asked for by the code of an annotation
-                being evaluated, as a ``%`` format or an f-string's ``!s``
-                there asks for it (see :func:`_refuse_text`).
-        """
+        """Print as the underlying pymbolic node does, but not for an annotation's own code."""
         if _ANNOTATION_CODE.get():
             _refuse_text(self, sys._getframe(1))
         return super().__str__()
 
     def __repr__(self) -> str:
-        """Represent as the underlying pymbolic node does, but not for an annotation's own code.
-
-        Raises:
-            TypeError: If the text is asked for by the code of an annotation
-                being evaluated, as an f-string's ``!r`` there asks for it
-                (see :func:`_refuse_text`).
-        """
+        """Represent as the underlying pymbolic node does, but not for an annotation's own code."""
         if _ANNOTATION_CODE.get():
             _refuse_text(self, sys._getframe(1))
         return super().__repr__()
 
     def __bool__(self) -> bool:
-        """Answer as the underlying pymbolic node does, but not for an annotation's own code.
-
-        A proposition answers for itself (:class:`PropositionMixin`); this is
-        the truth value of a number, which Python reads as ``x != 0``.
-        pymbolic answers it from the structure, ``True`` for ``i`` and
-        ``False`` for ``i*0``, and asks it so itself, to flatten a sum or a
-        product.
-
-        Raises:
-            SymbolicBoolError: If the truth value is asked for by the code of an
-                annotation being evaluated, as ``and``, ``or``, ``not``, a
-                conditional expression or an ``if`` clause there asks for it
-                (see :func:`_refuse_truth`).
-        """
+        """Answer as the underlying pymbolic node does, but not for an annotation's own code."""
         if _ANNOTATION_CODE.get():
             _refuse_truth(self, sys._getframe(1))
         asker = _PROOF_QUESTIONS.get()
@@ -614,23 +350,8 @@ class SymbolicMixin:
         return True if answer is None else answer()
 
     def __float__(self) -> float:
-        """Python's float of a term with no variable in it, as ``math.floor(exp(2))`` asks for one.
-
-        pymbolic's float evaluates the term with an evaluator of its own,
-        which knows none of lanky's nodes. An annotation's ``exp(2)`` is a
-        term since #81, so ``math.floor`` and ``math.isclose`` of it, which
-        ask for its float, raised pymbolic's ``UnsupportedExpressionError``,
-        where they computed with Python's float before. A term with no
-        variable in it is read as Python reads it (:func:`evaluate`), which is
-        what the file run as a program computes, and the faithfulness check's
-        rerun; a term with a variable has no value until it is evaluated, and
-        raises as pymbolic does, except to an annotation's own code, which is
-        told what to write instead (:func:`_refuse_a_number`, #112).
-
-        Raises:
-            TypeError: If the term has a variable in it and the float is
-                asked for by the code of an annotation being evaluated, as
-                ``math.sqrt`` or ``math.isclose`` there asks for it.
+        """Python's float of a term with no variable in it, as ``math.floor(exp(2))`` asks for
+        one.
         """
         if _ANNOTATION_CODE.get():
             _refuse_a_number(self, sys._getframe(1))
@@ -642,31 +363,13 @@ class SymbolicMixin:
             return float(evaluate(self, {}))
 
     def __floor__(self) -> int:
-        """``math.floor`` of a term with no variable in it, which is the floor of its float.
-
-        Python asks a value for ``__floor__`` before it asks for its float, so
-        this is where ``math.floor`` of a term is named as the call it is
-        (#112): a term with a variable has no floor until it is evaluated, and
-        the code of an annotation being evaluated is told to write ``x // 1``,
-        which is the floor as a term.
-
-        Raises:
-            TypeError: If the term has a variable in it and ``math.floor`` is
-                called on it by the code of an annotation being evaluated.
-        """
+        """``math.floor`` of a term with no variable in it, which is the floor of its float."""
         if _ANNOTATION_CODE.get():
             _refuse_a_number(self, sys._getframe(1), "math.floor")
         return math.floor(self.__float__())
 
     def __ceil__(self) -> int:
-        """``math.ceil`` of a term with no variable in it, which is the ceiling of its float.
-
-        As :meth:`__floor__`, with ``-(-x // 1)`` the ceiling as a term.
-
-        Raises:
-            TypeError: If the term has a variable in it and ``math.ceil`` is
-                called on it by the code of an annotation being evaluated.
-        """
+        """``math.ceil`` of a term with no variable in it, which is the ceiling of its float."""
         if _ANNOTATION_CODE.get():
             _refuse_a_number(self, sys._getframe(1), "math.ceil")
         return math.ceil(self.__float__())
@@ -724,17 +427,7 @@ class SymbolicMixin:
     # }}}
 
     def __abs__(self) -> Abs:
-        """Build the absolute value ``abs(self)``, as lanky's :class:`Abs` (#94).
-
-        Python's ``abs`` of a term used to fall through to pymbolic's
-        ``__abs__``, which builds a plain ``Call`` of a variable named
-        ``abs``: an ordering of it raised ``expressions don't have an
-        order``, and ``==`` and ``!=`` of it were pymbolic's structural
-        equality, a ``bool`` while the term was built, so ``(127 ==
-        abs(c[i])) * 1`` held ``0`` where the body compares. It is the node
-        an annotation's ``abs`` builds (:func:`abs_`), which the evaluator,
-        the Lean printer and the CAS bridge read, and a plugin lowers.
-        """
+        """Build the absolute value ``abs(self)``, as lanky's :class:`Abs` (#94)."""
         return Abs(self)
 
     def __call__(self, *args: Any) -> Call:
@@ -818,59 +511,7 @@ _INERT = ("NOT_TAKEN", "NOP")
 
 
 def _asking_context(frame: Any, code: Any, prop: Any = None) -> str:
-    """Classify the bytecode that asked for a truth value: guard, or a mistake.
-
-    The one place Python may ask for the truth value of a proposition is the
-    ``if`` clause of the generator expression being traced, and the answer is to
-    record a guard. Every other way of getting there is a mistake, and worth
-    catching because it is silent. ``prop`` is the proposition asked about.
-
-    ``and`` and ``or`` short-circuit. ``if a and b`` happens to survive, because
-    CPython compiles a conjunction in a comprehension filter into two successive
-    tests and both are recorded; ``if a or b`` does not, because answering the
-    first test truthfully skips the second operand entirely and the disjunction
-    is quietly narrowed to its left half. Used as a value rather than as a
-    filter, as in a body ``a and b``, the left operand becomes a guard and only
-    the right one is the body. The bytecode tells the cases apart: a boolean
-    operator used as a value copies its operand before testing it (``COPY``),
-    and the arms of a short-circuiting ``or`` jump to one shared target. Both
-    shapes were read off CPython 3.12 and 3.13.
-
-    An ``if`` or a ``while`` inside a function the annotation calls asks from
-    another frame entirely, and whatever it records would be attached to the
-    wrong generator. A builtin the generator calls asks from no frame of its
-    own, so the frame is the generator's, stopped at the call: ``min(i, j)``
-    in a body asks for ``j < i``, and recording that as a guard turned
-    ``all(min(i, j) <= i for ...)`` into a statement about the points where
-    ``j < i`` (#63). So does an ``in`` test, ``if i in range(3)``, which asks
-    for ``i == 0`` and stops. Either is a call (:data:`_CALLING`).
-
-    What is left is told apart by what an ``if`` clause does with a point it
-    rejects: it goes back to the loop for the next one (:func:`_filters`).
-    Python asks for a truth value in the generator's own frame in other
-    places too, and the answer recorded as a guard said something else. A
-    conditional expression ``a if c else b`` picks a branch by ``c``, so
-    ``all((f(i) if i < 3 else -1) >= 0 for ...)`` became a statement about
-    the points below ``3``, which Lean proved and which is false wherever
-    ``n > 3``. ``not c`` in a body became the guard ``c`` and the body
-    ``False``. And a comparison of two tuples or lists compares their items
-    with ``==`` until two differ, so ``all((i, 0) == (k, 0) for ...)`` became
-    ``True`` wherever ``i == k``. Each of them is refused (``value``).
-
-    A comparison in an ``if`` clause asks about its own value (on 3.13 and
-    later the comparison answers the bool itself) only when the proposition
-    is that comparison, with its operator or the reflected one
-    (:func:`_compares`). The items of two tuples compared with ``<`` are
-    compared with ``==``, which is refused; compared with ``==`` they are the
-    clause's own question asked item by item, and the conjunction of the
-    guards recorded is what the equality of two tuples means.
-
-    A layout the check does not recognize as an ``if`` clause is refused. It
-    used to be read as a guard, so that the check would never invent a
-    mistake on an interpreter it did not know; but that is how the
-    conditional expression, ``not`` and the comparison of tuples got through,
-    and a statement refused costs a proof at worst.
-    """
+    """Classify the bytecode that asked for a truth value: guard, or a mistake."""
     if frame is None:
         return "guard"
     if code is not None and frame.f_code is not code:
@@ -913,13 +554,7 @@ def _asking_context(frame: Any, code: Any, prop: Any = None) -> str:
 
 
 def _compares(instruction: Any, prop: Any) -> bool:
-    """Whether ``prop`` is the comparison ``instruction`` makes, not one of its items'.
-
-    Python answers ``0 < i`` with the term's ``__gt__``, so the reflected
-    operator counts as the same comparison. The instruction names its
-    operator as ``<`` on 3.12 and as ``bool(<)`` on 3.13 and later, where it
-    answers a bool itself.
-    """
+    """Whether ``prop`` is the comparison ``instruction`` makes, not one of its items'."""
     if not isinstance(prop, prim.Comparison):
         return False
     operator = instruction.argrepr
@@ -936,16 +571,7 @@ def _past_inert(listing: tuple[Any, ...], position: int) -> int:
 
 
 def _filters(listing: tuple[Any, ...], index_of: dict[int, int], jump_at: int) -> bool:
-    """Whether the conditional jump at ``jump_at`` is a generator's ``if`` clause.
-
-    A clause sends the point it rejects back to its loop, to the ``FOR_ITER``
-    that draws the next one. CPython 3.12 to 3.14 compile it as a jump over a
-    ``JUMP_BACKWARD`` to the loop, taken for a point the clause keeps, and a
-    jump straight to such a ``JUMP_BACKWARD`` would be the same clause written
-    the other way round. A conditional expression jumps to its other branch,
-    and ``and`` or ``or`` used as a value to the end of the operator, so
-    neither is a clause.
-    """
+    """Whether the conditional jump at ``jump_at`` is a generator's ``if`` clause."""
     loops = {instruction.offset for instruction in listing if instruction.opname == "FOR_ITER"}
 
     def backward(position: int) -> bool:
@@ -965,12 +591,7 @@ def _filters(listing: tuple[Any, ...], index_of: dict[int, int], jump_at: int) -
 
 
 def _tests_a_value(listing: tuple[Any, ...], position: int) -> bool:
-    """Whether the jump at ``position`` consumes a truth value of its own.
-
-    Two jumps to one target are the arms of a short-circuiting ``or`` only when
-    both of them are testing something; a jump the compiler emitted for control
-    flow, such as the one that ends a loop body, is not.
-    """
+    """Whether the jump at ``position`` consumes a truth value of its own."""
     if position == 0:
         return False
     return listing[position - 1].opname in (
@@ -1002,12 +623,7 @@ _ANNOTATION_CODE: ContextVar[tuple[dict[int, Any], ...]] = ContextVar(
 
 
 def _nested_code(code: Any) -> dict[int, Any]:
-    """``code`` and every code object compiled inside it, by ``id``.
-
-    A generator expression and a lambda are code objects of their own, among
-    the constants of the code they are written in; a comprehension of 3.12
-    and later runs in the code around it.
-    """
+    """``code`` and every code object compiled inside it, by ``id``."""
     found = {id(code): code}
     pending = [code]
     while pending:
@@ -1025,24 +641,7 @@ _DYNAMIC_READS = frozenset({"globals", "vars", "eval", "exec"})
 
 @dataclasses.dataclass(frozen=True)
 class CodeReads:
-    """What a code object, and the code compiled inside it, reads by name.
-
-    Attributes:
-        names: The names it reads, writes or deletes in its globals, in the
-            order the code first names them.
-        bare: Those of them it reads as a value, and not only to read an
-            attribute off it: ``helpers`` of ``f(helpers)``, not of
-            ``helpers.TABLE``.
-        chains: A global it reads and then the attributes it reads off it,
-            ``("helpers", "TABLE", "get")`` for ``helpers.TABLE.get(i)``.
-        free_chains: The same, rooted at a variable it closes over.
-        free_bare: The variables it closes over that it reads as a value.
-        dynamic: Whether it calls ``globals``, ``vars``, ``eval`` or
-            ``exec``, and so can read any name of its globals.
-        imports: The names it imports as it runs, a module or a name in
-            one: ``helpers`` of ``import helpers`` and of ``from . import
-            helpers``.
-    """
+    """What a code object, and the code compiled inside it, reads by name."""
 
     names: tuple[str, ...]
     bare: frozenset[str]
@@ -1071,11 +670,7 @@ _PASSING = frozenset({"CACHE", "EXTENDED_ARG", "NOP", "NOT_TAKEN"})
 
 @functools.lru_cache(maxsize=4096)
 def code_reads(code: Any) -> CodeReads:
-    """What ``code`` and the code compiled inside it read by name (see :class:`CodeReads`).
-
-    It is read off the instructions, so a name the code only reads as an
-    attribute, ``sum`` of ``np.sum``, is no global it reads.
-    """
+    """What ``code`` and the code compiled inside it read by name (see :class:`CodeReads`)."""
     names: dict[str, None] = {}
     imports: dict[str, None] = {}
     # a chain is a name read, global or free, and the attributes read off it
@@ -1123,45 +718,13 @@ def code_reads(code: Any) -> CodeReads:
     )
 
 
-@contextmanager
-def _reading(code: Any) -> Iterator[None]:
-    """Mark ``code``, an annotation compiled, as the annotation being evaluated."""
-    token = _ANNOTATION_CODE.set((*_ANNOTATION_CODE.get(), _nested_code(code)))
-    try:
-        yield
-    finally:
-        _ANNOTATION_CODE.reset(token)
+def _reading(code: Any) -> Any:
+    """Mark ``code`` as the annotation being evaluated."""
+    return override(_ANNOTATION_CODE, (*_ANNOTATION_CODE.get(), _nested_code(code)))
 
 
 def _refuse_hashing(term: Any, frame: Any) -> None:
-    """Refuse a term's hash to the code of an annotation being evaluated (#73).
-
-    An annotation is Python run on terms, and a dict or a set finds a key by
-    its hash before it compares anything. A term's hash is its structure's,
-    so a term used as a key matches no concrete key, and the lookup answers
-    as if the key were absent without asking the term for a truth value,
-    which is where a misuse is otherwise caught (:func:`_asking_context`):
-    ``{0: 1}.get(i, 0)`` was ``0`` while the annotation was read, so ``all(f(i)
-    * 0 == {0: 1}.get(i, 0) for i in Fin[n])`` became ``f(i)*0 == 0``, which
-    Lean proved and which is false at ``i = 0``. ``i in {0, 1}`` was
-    ``False`` the same way.
-
-    So a term is unhashable to the annotation's own code, as a list is: the
-    hash a dict or a set lookup, a dict or set display, or a cache asks for
-    there is refused, naming the fix. ``frame`` is the frame that asked for
-    the hash. A builtin such as ``dict.get`` has no frame of its own, so it
-    is the annotation's. One the annotation calls by name runs in lanky's
-    :meth:`BuiltinName.__call__`, which stands in for the annotation's frame
-    here: ``set(i for k in range(1))``, and the key function of ``max([0,
-    1], key=functools.partial({0: 5}.get, i))``, hashed ``i`` in that frame
-    and answered as if ``i`` were never ``0``. lanky and pymbolic hash terms
-    in their own code, as a type's hash hashes its bound, and their frames
-    are not the annotation's. Neither is a function the annotation calls.
-
-    Raises:
-        TypeError: If ``frame`` runs the code of an annotation being
-            evaluated, or calls a builtin for it.
-    """
+    """Refuse a term's hash to the code of an annotation being evaluated (#73)."""
     if not _asked_by_annotation(frame):
         return
     raise TypeError(
@@ -1178,23 +741,7 @@ def _refuse_hashing(term: Any, frame: Any) -> None:
 
 
 def _refuse_text(term: Any, frame: Any) -> None:
-    """Refuse a term's text to the code of an annotation being evaluated.
-
-    A term's text is what it is written as, whatever value it takes, as its
-    hash is its structure's (:func:`_refuse_hashing`): ``f"{i}"`` was ``"i"``
-    while the annotation was read, so ``{"0": 1}.get(f"{i}", 0)`` was ``0``
-    and ``len(f"{i}")`` was ``1``, and Lean proved the statements built on
-    them, false at ``i = 0`` and at ``i = 10``. Nothing asked the term for a
-    truth value lanky could refuse. ``str(i)`` and ``repr(i)`` are refused
-    already, as builtins applied to a term (:class:`BuiltinName`); an
-    f-string, ``str.format`` and a ``%`` format ask for the text without a
-    builtin, and are refused here, in the frames :func:`_refuse_hashing`
-    refuses a hash to. lanky's own messages print terms in its own frames.
-
-    Raises:
-        TypeError: If ``frame`` runs the code of an annotation being
-            evaluated, or calls a builtin for it.
-    """
+    """Refuse a term's text to the code of an annotation being evaluated."""
     if not _asked_by_annotation(frame):
         return
     raise TypeError(
@@ -1208,22 +755,7 @@ def _refuse_text(term: Any, frame: Any) -> None:
 
 
 def _refuse_truth(term: Any, frame: Any) -> None:
-    """Refuse the truth value of a term that is a number to an annotation's own code.
-
-    Python reads a number as true where it is not zero, and a term is no
-    number until it is evaluated, so its truth value was pymbolic's, the same
-    at every value it takes: ``i`` was true and ``i*0`` false. ``1 if i else
-    0`` was ``1``, ``i and True`` was ``True``, ``not i`` was ``False``, and
-    ``(i - i) or 5`` was ``i - i``, and Lean proved the statements built on
-    them, false at ``i = 0``. A proposition's truth value is refused there
-    already (:class:`PropositionMixin`), and a number's is refused the same
-    way, in the frames :func:`_refuse_hashing` refuses a hash to, the ``if``
-    clause of a generator included. pymbolic asks for it in its own frames.
-
-    Raises:
-        SymbolicBoolError: If ``frame`` runs the code of an annotation being
-            evaluated, or calls a builtin for it.
-    """
+    """Refuse the truth value of a term that is a number to an annotation's own code."""
     if not _asked_by_annotation(frame):
         return
     raise SymbolicBoolError(
@@ -1238,26 +770,7 @@ def _refuse_truth(term: Any, frame: Any) -> None:
 
 
 def _refuse_a_number(term: Any, frame: Any, call: str | None = None) -> None:
-    """Refuse to make a term with a variable a Python number for an annotation's own code (#112).
-
-    ``math.floor``, ``math.sqrt``, ``math.isclose`` and the other functions
-    of Python's ``math`` module compute on numbers, and ask their argument
-    for one: ``math.floor`` for its floor, the others for its float. A term
-    with no variable in it gives the number Python computes
-    (:meth:`SymbolicMixin.__float__`); one with a variable has none until it
-    is evaluated, and the annotation ``math.floor(x) >= x - 1`` raised
-    pymbolic's ``UnknownVariableError: x``, which names neither the call nor
-    what to write instead. It is refused here with both, in the frames
-    :func:`_refuse_hashing` refuses a hash to: ``call`` names the function
-    when it is known, ``math.floor`` and ``math.ceil``, which have terms to
-    write in their place, and otherwise the message names the functions that
-    ask for a float. Code that is not an annotation's, a kernel's body that
-    loopty traces among it, gets pymbolic's error as before.
-
-    Raises:
-        TypeError: If ``term`` has a variable in it and ``frame`` runs the
-            code of an annotation being evaluated, or calls a builtin for it.
-    """
+    """Refuse to make a term with a variable a Python number for an annotation's own code (#112)."""
     if not _asked_by_annotation(frame) or not free_variables(term):
         return
     shown = render(term)
@@ -1285,14 +798,7 @@ def _refuse_a_number(term: Any, frame: Any, call: str | None = None) -> None:
 
 
 def _asked_by_annotation(frame: Any) -> bool:
-    """Whether ``frame`` runs the code of an annotation being evaluated, or a builtin it calls.
-
-    A builtin called from Python code has no frame of its own, so what it
-    asks for is asked by the frame that called it. One the annotation calls
-    by name runs in :meth:`BuiltinName.__call__`, which stands in for the
-    annotation's frame, and so do :func:`max_` and :func:`min_`, which hand
-    what is no term to it.
-    """
+    """Whether ``frame`` runs the code of an annotation being evaluated, or a builtin it calls."""
     standing_in = (
         BuiltinName.__call__.__code__,
         _extremum.__code__,
@@ -1306,11 +812,7 @@ def _asked_by_annotation(frame: Any) -> bool:
 
 
 def _hashed_unless_annotation(cls: type) -> type:
-    """Give ``cls`` the hash pymbolic generated for it, refused as :func:`_refuse_hashing` says.
-
-    :func:`pymbolic.expr_dataclass` puts a hash of its own on the class it
-    decorates, which takes the place of the one :class:`SymbolicMixin` has.
-    """
+    """Give ``cls`` the hash pymbolic generated for it, refused as :func:`_refuse_hashing` says."""
     generated = cls.__hash__
 
     def __hash__(self: Any) -> int:
@@ -1332,35 +834,13 @@ def _hashed_unless_annotation(cls: type) -> type:
 _PROOF_QUESTIONS: ContextVar[Any] = ContextVar("lanky_proof_questions", default=None)
 
 
-@contextmanager
-def asking_proof_questions(asker: Any) -> Iterator[None]:
-    """Have ``asker`` answer the truth values a written proof's own ``if`` asks for.
-
-    A theorem's body is a proof, and its ``if`` is a case split
-    (:mod:`lanky.proofs`): the body is run once per path, and each
-    proposition its own code asks the truth value of is answered by the
-    tracer, which schedules the answers, ``asker.ask(prop, frame)``. A
-    number's truth value asked for by the body's own code is refused there,
-    ``asker.number(term, frame)``, as an annotation's is. Binder tracing
-    comes first: a generator inside the body records its ``if`` clause as
-    a guard, as anywhere else.
-    """
-    token = _PROOF_QUESTIONS.set(asker)
-    try:
-        yield
-    finally:
-        _PROOF_QUESTIONS.reset(token)
+def asking_proof_questions(asker: Any) -> Any:
+    """Have ``asker`` answer truth values asked by a written proof's own ``if``/``assert``."""
+    return override(_PROOF_QUESTIONS, asker)
 
 
 class PropositionMixin(SymbolicMixin):
-    """A term whose value is a truth value.
-
-    Asking for ``bool`` of one is an error, except inside binder tracing, where
-    the question can only come from the ``if`` clause of a generator expression
-    and is answered by recording the proposition as a guard, and inside the
-    trace of a written proof, where the proof's own ``if`` is a case split
-    whose answer the tracer schedules (:func:`asking_proof_questions`).
-    """
+    """A term whose value is a truth value."""
 
     def __bool__(self) -> bool:
         """Record a guard while tracing binders; answer a proof's case split; otherwise refuse."""
@@ -1396,20 +876,7 @@ class Var(SymbolicMixin, prim.Variable):
 
 
 class Dim(Var):
-    """A symbolic dimension token for naming extents in annotations.
-
-    Declaring ``n = Dim("n")`` (or ``n, m = dims("n m")``) binds symbolic
-    dimension names in Python so that dependent index annotations such as
-    ``Fn[Fin[n + 1], Real]`` work both under ``from __future__ import
-    annotations`` (with no ``F821`` undefined-name lint errors) and under eager
-    annotation evaluation. A function or claim parameter of the same name
-    shadows a module-level ``Dim`` during both symbolic reading and concrete
-    reruns.
-
-    A ``Dim`` represents an integer extent inside an index type or arithmetic
-    expression (``Fin[n]``, ``Fin[n + 1]``, ``2 * n``), not a sort: annotating
-    a parameter directly with a ``Dim`` (``x: n``) is refused.
-    """
+    """A symbolic dimension token for naming extents in annotations."""
 
     def __init__(self, name: str) -> None:
         if not isinstance(name, str):
@@ -1422,21 +889,7 @@ class Dim(Var):
 
 
 def dims(names: str | Sequence[str]) -> tuple[Dim, ...]:
-    """Create a tuple of :class:`Dim` tokens from a name string or sequence.
-
-    A string may separate names by whitespace and/or commas::
-
-        n, m, n_q = dims("n m n_q")
-        n, m, n_q = dims("n, m, n_q")
-
-    Always returns a ``tuple[Dim, ...]`` so tuple unpacking has a precise static
-    type; use ``Dim("n")`` directly for a single dimension token.
-
-    Raises:
-        TypeError: If ``names`` is neither a string nor a sequence of strings.
-        ValueError: If no names are given, any name is not a valid Python
-            identifier, or a name is repeated.
-    """
+    """Create a tuple of :class:`Dim` tokens from a name string or sequence."""
     if isinstance(names, str):
         parts = names.replace(",", " ").split()
     elif isinstance(names, Sequence) and not isinstance(names, bytes | bytearray):
@@ -1519,13 +972,7 @@ class LogicalNot(PropositionMixin, prim.LogicalNot):
 @_hashed_unless_annotation
 @expr_dataclass(eq=False)
 class Forall(PropositionMixin, prim.ExpressionNode):
-    """Universal quantification over index-type binders.
-
-    ``binders`` are ``(variable, domain)`` pairs, outermost first, exactly as
-    written in the generator expression. ``guard`` is the generator's ``if``
-    clause when there is one, and restricts the domain rather than weakening the
-    body, which is what a decision procedure wants to see.
-    """
+    """Universal quantification over index-type binders."""
 
     binders: tuple[tuple[Var, Any], ...]
     body: Any
@@ -1547,12 +994,7 @@ class Exists(PropositionMixin, prim.ExpressionNode):
 @_hashed_unless_annotation
 @expr_dataclass(eq=False)
 class Sum(SymbolicMixin, prim.ExpressionNode):
-    """A reduction over binders: the value of ``lanky.sum(body for i in dom)``.
-
-    This is not pymbolic's ``Sum`` (which is addition, and is :class:`Add`
-    here). A plugin lowers this node through ``registry.term_lowerings``; that
-    is how loopty turns it into a loopy reduction.
-    """
+    """A reduction over binders: the value of ``lanky.sum(body for i in dom)``."""
 
     binders: tuple[tuple[Var, Any], ...]
     body: Any
@@ -1593,18 +1035,7 @@ class Abs(SymbolicMixin, prim.ExpressionNode):
 @_hashed_unless_annotation
 @expr_dataclass(eq=False)
 class Extremum(SymbolicMixin, prim.ExpressionNode):
-    """The larger or the smaller of its arguments: ``max(a, b)`` or ``min(a, b)``.
-
-    An annotation's ``max`` and ``min`` of terms (:func:`max_`, :func:`min_`),
-    as Python's of numbers: ``abs(u0 - nu * (u0 - u1)) <= max(abs(u0),
-    abs(u1))`` says a step stays within the larger of the two values it
-    mixes. Lean's is ``max a b``, core Lean's for the integers and Mathlib's
-    for the reals; complex numbers have no order, as in Python.
-
-    Attributes:
-        function: ``"max"`` or ``"min"``.
-        arguments: What it is the largest or the smallest of, two or more.
-    """
+    """The larger or the smaller of its arguments: ``max(a, b)`` or ``min(a, b)``."""
 
     function: str
     arguments: tuple[Any, ...]
@@ -1628,28 +1059,7 @@ _PARTS: dict[str, Callable[[Any], Any]] = {
 @_hashed_unless_annotation
 @expr_dataclass(eq=False)
 class Elementary(SymbolicMixin, prim.ExpressionNode):
-    """A function of one argument: ``exp(x)``, ``log(x)``, ``sqrt(x)``, ``real(z)``, ``conj(z)``.
-
-    A node of its own rather than a :class:`Call` of a variable named ``exp``,
-    because a call is how a family is applied, and a family is a parameter the
-    statement binds: a statement that binds a family called ``exp`` means that
-    family, and one that writes ``lanky.exp`` means the function every reader
-    knows. At concrete values it is ``math``'s function for a real argument and
-    ``cmath``'s for a complex one (:func:`elementary_value`); the Lean printer
-    writes it as ``Real.exp`` or ``Complex.exp``, which is Mathlib. Its mapper
-    method is ``map_elementary``. Its argument can be a number: an
-    annotation's ``exp(1)`` is ``e`` to every oracle, and not the float
-    nearest it (#81).
-
-    The parts of a complex number are nodes of this kind too, by numpy's
-    names: ``real(z)``, ``imag(z)`` and ``conj(z)``, which Python computes as
-    ``z.real``, ``z.imag`` and ``z.conjugate()``, so that of a real number
-    they are the number, ``0`` and the number. The Lean printer writes
-    ``Complex.re z``, ``Complex.im z`` and ``(starRingEnd ℂ) z``, Mathlib's
-    conjugate. ``-beta * conj(alpha) / real(alpha * conj(alpha))`` is
-    ``-beta / alpha`` divided out by the conjugate, one real division, as a
-    kernel computes it.
-    """
+    """A function of one argument: ``exp(x)``, ``log(x)``, ``sqrt(x)``, ``real(z)``, ``conj(z)``."""
 
     function: str
     argument: Any
@@ -1658,17 +1068,7 @@ class Elementary(SymbolicMixin, prim.ExpressionNode):
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class OpaqueFunction:
-    """A mathematical function declared by its signature, with an optional numerical reader.
-
-    Optional CAS metadata:
-
-    - ``sympy_name``: name of the corresponding callable on ``sympy`` (for
-      example ``"hankel1"`` or ``"besselj"``) when the CAS bridge should
-      translate applications of this declaration to and from SymPy.
-    - ``expand_func``: whether :func:`lanky.cas.simplify_difference` should
-      follow ``sympy.simplify`` with ``sympy.expand_func`` for identities
-      involving this declaration (useful for special-function order recurrences).
-    """
+    """A mathematical function declared by its signature, with an optional numerical reader."""
 
     name: str
     signature: Any
@@ -1733,14 +1133,7 @@ def opaque(
     sympy_name: str | None = None,
     expand_func: bool = False,
 ) -> OpaqueFunction:
-    """Declare a function of complex arguments and values, or give its scalar ``Fn`` signature.
-
-    Lean quantifies the function and can use only its declared hypotheses. Python calls
-    ``evaluate`` on concrete arguments. The exact tester accepts rationals and validated
-    interval enclosures. Pass ``sympy_name`` to connect the declaration to a SymPy
-    function in the CAS bridge, and ``expand_func=True`` when simplifying differences
-    involving it should apply ``sympy.expand_func``.
-    """
+    """Declare a function of complex arguments and values, or give its scalar ``Fn`` signature."""
     from lanky.prelude import Complex, Fn, FnType, Sort
 
     if not isinstance(name, str) or not name.isidentifier():
@@ -1790,22 +1183,47 @@ _COUNTERPART: dict[type, type] = {
 }
 
 
-def init_args(expr: Any) -> tuple[Any, ...]:
-    """The constructor arguments of a pymbolic node, in order.
+_INIT_GETTERS: dict[type, Callable[[Any], tuple[Any, ...]]] = {}
 
-    Every node is a dataclass, so its fields are its constructor arguments.
-    """
-    if dataclasses.is_dataclass(expr):
-        return tuple(getattr(expr, field.name) for field in dataclasses.fields(expr))
+
+def _empty_args(_expr: Any) -> tuple[Any, ...]:
+    return ()
+
+
+def _getinitargs_fallback(expr: Any) -> tuple[Any, ...]:
     return tuple(expr.__getinitargs__())
 
 
-def lift(expr: Any) -> Any:
-    """Re-tag a plain pymbolic node as its lanky counterpart, shallowly.
+def _single_attr_getter(name: str) -> Callable[[Any], tuple[Any, ...]]:
+    getter = operator.attrgetter(name)
 
-    Children are left alone: they were built by lanky operators already, or they
-    are constants.
-    """
+    def _one(expr: Any) -> tuple[Any, ...]:
+        return (getter(expr),)
+
+    return _one
+
+
+def init_args(expr: Any) -> tuple[Any, ...]:
+    """Return constructor arguments of a pymbolic node in field order."""
+    cls = type(expr)
+    getter = _INIT_GETTERS.get(cls)
+    if getter is None:
+        if dataclasses.is_dataclass(cls):
+            names = tuple(field.name for field in dataclasses.fields(cls))
+            if not names:
+                getter = _empty_args
+            elif len(names) == 1:
+                getter = _single_attr_getter(names[0])
+            else:
+                getter = operator.attrgetter(*names)
+        else:
+            getter = _getinitargs_fallback
+        _INIT_GETTERS[cls] = getter
+    return getter(expr)
+
+
+def lift(expr: Any) -> Any:
+    """Re-tag a plain pymbolic node as its lanky counterpart, shallowly."""
     counterpart = _COUNTERPART.get(type(expr))
     if counterpart is None:
         return expr
@@ -1822,22 +1240,7 @@ _FRESH = itertools.count()
 
 
 class _Trace:
-    """One binder-tracing context: the binders and guards of one generator.
-
-    :func:`current_trace` hands the innermost one to a domain being iterated
-    and to a host that traces code of its own. These parts are public:
-
-    - ``binders``: the ``(variable, domain)`` pairs bound so far, outermost
-      first, one per ``for`` clause the generator has reached.
-    - ``names``: the names the generator's ``for`` clauses give their
-      targets, read off its code, in order. The next binder is named after
-      the next of them, so a host may give a binder another name by
-      replacing its entry before the binder is bound.
-    - :meth:`bind`, which binds the next binder over a domain.
-
-    The guards are lanky's: only the generator's ``if`` clause records one
-    (:func:`asked_by_if_clause`).
-    """
+    """One binder-tracing context: the binders and guards of one generator."""
 
     def __init__(self, names: Sequence[str] = (), code: Any = None) -> None:
         self.names = list(names)
@@ -1874,48 +1277,12 @@ _TRACE_STACK: list[_Trace] = []
 
 
 def current_trace() -> _Trace | None:
-    """The innermost binder trace, or ``None`` outside tracing.
-
-    Index types call this from ``__iter__`` to decide whether to yield one
-    generic point or to enumerate concretely. It is public, as are the
-    trace's ``binders`` and ``names`` and its ``bind`` (:class:`_Trace`): a
-    host that traces code of its own, such as loopty, binds its domains'
-    points with them.
-    """
+    """The innermost binder trace, or ``None`` outside tracing."""
     return _TRACE_STACK[-1] if _TRACE_STACK else None
 
 
 def asked_by_if_clause(frame: Any, prop: Any) -> bool:
-    """Whether a truth value asked for now is the ``if`` clause of the generator being traced.
-
-    Inside a generator that lanky traces for binders, as the one of
-    ``lanky.sum(t for k in Fin[n] if c)``, lanky answers one truth question
-    itself: the ``if`` clause's, which it records as the guard. It refuses
-    every other (:class:`SymbolicBoolError`), since a guard recorded there
-    would say something else than what was written: a conditional expression
-    in the term, Python's ``not``, a comparison of two tuples, ``min`` of two
-    terms, an ``if`` in a function the term calls.
-
-    A host that traces code of its own, such as loopty, can answer those by
-    following each branch. It asks this first::
-
-        frame = sys._getframe(1)
-        if asked_by_if_clause(frame, prop):
-            ...  # the generator's if clause: lanky answers, and records the guard
-        else:
-            ...  # anything else: a branch the host follows both ways
-
-    ``frame`` is the frame that asked, ``sys._getframe(1)`` in a
-    ``__bool__``, and ``prop`` the proposition asked about. The question is
-    about the innermost binder trace (:func:`current_trace`); outside one
-    the answer is ``False``. Asking records nothing.
-
-    ``if a and b`` asks two questions, and both are the clause's. ``if a or
-    b`` asks about ``a`` in a way lanky refuses, since its answer would drop
-    ``b``, and that question is not the clause's: a host that answers it
-    changes which points the clause keeps, so a host compares the guards its
-    runs record as well as their terms.
-    """
+    """Whether a truth value asked for now is the ``if`` clause of the generator being traced."""
     trace = current_trace()
     if trace is None:
         return False
@@ -1929,31 +1296,13 @@ _SORT_POINTS: ContextVar[Callable[[Any], Sequence[Any]] | None] = ContextVar(
 )
 
 
-@contextmanager
-def concrete_sorts(points: Callable[[Any], Sequence[Any]]) -> Iterator[None]:
-    """Iterate every sort concretely while the block runs: an annotation rerun at a point.
-
-    An annotation is read once on terms, where ``for k in Nat`` binds one
-    generic point. The faithfulness check (:mod:`lanky.faithful`) runs the
-    same annotation again at concrete values of its parameters, and there a
-    sort is a domain to walk like any other: ``Nat``, which has no end,
-    iterates ``points(Nat)``, a finite sample of it, which the check then
-    evaluates the term over too, and a ``Fin`` whose bound is a number that
-    is not an ``int`` is walked as the evaluator walks it, to the bound's
-    integer part.
-    """
-    token = _SORT_POINTS.set(points)
-    try:
-        yield
-    finally:
-        _SORT_POINTS.reset(token)
+def concrete_sorts(points: Callable[[Any], Sequence[Any]]) -> Any:
+    """Iterate every sort concretely via ``points(sort)`` while the block runs."""
+    return override(_SORT_POINTS, points)
 
 
 def sort_points(sort: Any) -> Sequence[Any] | None:
-    """The points ``sort`` iterates in a rerun at concrete values, or ``None`` outside one.
-
-    See :func:`concrete_sorts`.
-    """
+    """The points ``sort`` iterates in a rerun at concrete values, or ``None`` outside one."""
     points = _SORT_POINTS.get()
     return None if points is None else points(sort)
 
@@ -1969,27 +1318,13 @@ _LITERAL_BINDERS: ContextVar[bool] = ContextVar("lanky_literal_binders", default
 
 
 def literal_binders() -> bool:
-    """Whether ``Fin[3]`` is a binder over ``Fin(3)`` here, and not walked.
-
-    It is while :func:`evaluate_annotations` reads an annotation again whose
-    first reading mixed a literal domain with a symbolic one in one
-    comprehension (:class:`MixedDomains`): ``all(grad[x, e] == ... for x in
-    Fin[3] for e in Fin[ne])`` is then a universal over ``x in Fin(3), e in
-    Fin(ne)``, and ``sum(... for d in Fin[3] for c in Fin[n])`` a sum over
-    both. Everywhere else a literal domain is walked, so that ``sum(c[t] for
-    t in Fin[2])`` is ``c[0] + c[1]`` and runs under plain ``python``.
-    """
+    """Whether ``Fin[3]`` is a binder over ``Fin(3)`` here, and not walked."""
     return _LITERAL_BINDERS.get()
 
 
-@contextmanager
-def _binding_literals() -> Iterator[None]:
-    """Make every literal domain a binder while the block runs (:func:`literal_binders`)."""
-    token = _LITERAL_BINDERS.set(True)
-    try:
-        yield
-    finally:
-        _LITERAL_BINDERS.reset(token)
+def _binding_literals() -> Any:
+    """Make every literal domain a binder while the block runs."""
+    return override(_LITERAL_BINDERS, True)
 
 
 class _Driven:
@@ -2026,25 +1361,7 @@ class _Driven:
 
 
 def _binder_names(gen: Any) -> Sequence[str]:
-    """Read the loop-target names off a generator expression's code object.
-
-    The names are what makes a printed statement readable: ``forall r in
-    Fin(n)`` rather than ``forall _i7 in Fin(n)``. They are taken from the
-    bytecode, in the order the targets are stored, because the obvious source
-    is wrong in a case that matters: a target a nested comprehension closes
-    over is a cell variable rather than a local, so ``co_varnames`` has only
-    ``.0`` in it for the outer generator of ``all(all(p(i, j) for j in ...) for
-    i in ...)``. Reading the stores keeps that ``i``, and keeps the order.
-
-    An unrecognized shape (a tuple target, say) gives no name, and the binder
-    falls back to a fresh one, which is correct and merely less readable.
-
-    The names are read once per code object (:func:`_code_binder_names`). A
-    kernel's body runs the same comprehension once per instance when it is
-    run natively, and disassembling it each time was most of what a sum
-    cost: about 15 of the 45 seconds of a check of a file whose faithful
-    checks run sum-factorized kernels (lanky #125).
-    """
+    """Read the loop-target names off a generator expression's code object."""
     code = getattr(gen, "gi_code", None)
     if code is None:
         return ()
@@ -2084,11 +1401,7 @@ def _drive(gen: Iterable[Any]) -> _Driven:
 
 
 def binders(gen: Iterable[Any]) -> tuple[tuple[Var, Any], ...]:
-    """Return the ``(variable, index type)`` pairs bound by ``gen``.
-
-    The generator is consumed. In symbolic mode each index type yields exactly
-    one fresh variable, so one pair per ``for`` clause comes back.
-    """
+    """Return the ``(variable, index type)`` pairs bound by ``gen``."""
     return _drive(gen).binders
 
 
@@ -2101,30 +1414,7 @@ _OUTSIDE = {
 
 
 def _refuse_a_dropped_guard(driven: _Driven, word: str) -> None:
-    """Raise if a generator over a concrete domain captured a symbolic guard.
-
-    A concrete domain (``Fin[3]``) is walked point by point, so the generator
-    binds no binder and the quantifier is answered by the builtin, over the
-    values it yielded. A guard that mentions a variable of the statement
-    (``if n > 100``) has no truth value at a point. Asking for one while the
-    generator is traced records it and answers ``True``, so every point was
-    yielded and the guard was dropped: ``sum(1 for i in Fin[3] if n > 100)``
-    became ``3`` before any sampling happened, and the statement around it a
-    constant, refuted at draws where it is true. ``all`` and ``any`` dropped
-    the guard the same way whenever the body was a concrete value.
-
-    Keeping the guard point by point would need it recorded against each value
-    rather than pooled in the trace, so it is refused instead, naming the ways
-    to write the condition that do keep it: outside the quantifier, for a
-    condition that does not mention the loop variable, or over a domain with a
-    symbolic bound, where the quantifier is a term that carries its guard. The
-    body can carry it too, as ``~(n > 100) | (i >= 0)``: a symbolic body over
-    a concrete domain is the conjunction of its values at the points
-    (:func:`_over_points`).
-
-    Raises:
-        SymbolicBoolError: If the trace bound no binder and recorded a guard.
-    """
+    """Raise if a generator over a concrete domain captured a symbolic guard."""
     if driven.binders or driven.guard is None:
         return
     # The trace pools what every point recorded, so a guard that does not
@@ -2157,19 +1447,7 @@ def _refuse_a_dropped_guard(driven: _Driven, word: str) -> None:
 
 
 def _over_points(values: Sequence[Any], word: str) -> Any:
-    """``all`` or ``any`` (``word``) of what a generator over a concrete domain yielded.
-
-    Concrete values are answered as the builtin answers them. A value that is a
-    term is no truth value until it is evaluated, so the answer is the
-    conjunction, or the disjunction, of the terms, unless a concrete value
-    settles it: ``all(exp(k) >= 1 + k for k in range(3))`` is ``exp(0) >= 1 &
-    exp(1) >= 2 & exp(2) >= 3``, since ``exp`` of a number in an annotation is
-    a term (#81), where the builtin asked each of them for a truth value and
-    the annotation could not be read; ``all(f(k) for k in range(3))``, of a
-    family ``f``, was ``True``, the builtin's answer from the terms'
-    structure. A term that is a number and no proposition is held as it is, as
-    the body of a :class:`Forall` is, and each oracle refuses it there.
-    """
+    """``all`` or ``any`` (``word``) of what a generator over a concrete domain yielded."""
     terms = tuple(value for value in values if isinstance(value, prim.ExpressionNode))
     concrete = [value for value in values if not isinstance(value, prim.ExpressionNode)]
     if word == "all":
@@ -2182,16 +1460,7 @@ def _over_points(values: Sequence[Any], word: str) -> Any:
 
 
 def forall(gen: Iterable[Any]) -> Any:
-    """Universal quantification; the replacement for the builtin ``all``.
-
-    Symbolic domains give a :class:`Forall` term, concrete ones the plain
-    ``bool`` that ``all`` would have answered, or the conjunction of the
-    values that are terms (:func:`_over_points`).
-
-    Raises:
-        SymbolicBoolError: If the domain is concrete and the guard symbolic,
-            which the builtin would drop (see :func:`_refuse_a_dropped_guard`).
-    """
+    """Universal quantification; the replacement for the builtin ``all``."""
     driven = _drive(gen)
     if not driven.binders:
         _refuse_a_dropped_guard(driven, "all")
@@ -2200,15 +1469,7 @@ def forall(gen: Iterable[Any]) -> Any:
 
 
 def exists(gen: Iterable[Any]) -> Any:
-    """Existential quantification; the replacement for the builtin ``any``.
-
-    Over a concrete domain, the disjunction of the values that are terms
-    unless a concrete one is true (:func:`_over_points`).
-
-    Raises:
-        SymbolicBoolError: If the domain is concrete and the guard symbolic,
-            as for :func:`forall`.
-    """
+    """Existential quantification; the replacement for the builtin ``any``."""
     driven = _drive(gen)
     if not driven.binders:
         _refuse_a_dropped_guard(driven, "any")
@@ -2217,18 +1478,7 @@ def exists(gen: Iterable[Any]) -> Any:
 
 
 def sum_(gen: Iterable[Any]) -> Any:
-    """Reduction; the replacement for the builtin ``sum``, exported as ``lanky.sum``.
-
-    Over a symbolic domain this is a :class:`Sum` term whose reduced domain is
-    known; over a concrete one it is the ordinary Python (or numpy) sum, so the
-    same source runs under plain ``python``.
-
-    Raises:
-        SymbolicBoolError: If the domain is concrete and the guard symbolic,
-            as for :func:`forall`. A sum of symbolic values over a concrete
-            domain is added up without asking any value for its truth, so
-            nothing else would have noticed the guard go.
-    """
+    """Reduction; the replacement for the builtin ``sum``, exported as ``lanky.sum``."""
     driven = _drive(gen)
     if not driven.binders:
         _refuse_a_dropped_guard(driven, "sum")
@@ -2237,11 +1487,7 @@ def sum_(gen: Iterable[Any]) -> Any:
 
 
 def mixed_partial(function: Any, point: Any, x_order: Any, y_order: Any) -> MixedPartial:
-    """Read the real mixed derivative of a scalar field on the plane at a symbolic order.
-
-    The two orders count derivatives in the real and imaginary coordinate
-    directions. Finite differences provide no exact reading of this operation.
-    """
+    """Read the real mixed derivative of a scalar field on the plane at a symbolic order."""
     if not any(isinstance(arg, prim.ExpressionNode) for arg in (point, x_order, y_order)) and not (
         _ANNOTATION_CODE.get() and _asked_by_annotation(sys._getframe(1))
     ):
@@ -2265,11 +1511,7 @@ def mixed_partial(function: Any, point: Any, x_order: Any, y_order: Any) -> Mixe
 
 
 def has_sum(series: Any, limit: Any) -> HasSum:
-    """State that an infinite sum indexed by Nat converges to the given limit.
-
-    A finite evaluation cannot determine convergence. In an annotation, write
-    ``has_sum(sum(a[n] for n in Nat), limit)``.
-    """
+    """State that an infinite sum indexed by Nat converges to the given limit."""
     from lanky.prelude import Nat
 
     if not isinstance(series, Sum):
@@ -2287,12 +1529,7 @@ def abs_(value: Any) -> Any:
 
 
 def _extremum(function: str, values: tuple[Any, ...], given: dict[str, Any]) -> Any:
-    """``max`` or ``min`` of two or more terms as an :class:`Extremum`; else Python's own.
-
-    Python's own is :class:`BuiltinName`'s, which refuses a term it would
-    compute on (inside a list, through a generator, under a ``key``) and a
-    hash or a text of one the builtin asks for (#63, #73).
-    """
+    """``max`` or ``min`` of two or more terms as an :class:`Extremum`; else Python's own."""
     if len(values) >= 2 and not given and any(
         isinstance(value, prim.ExpressionNode) for value in values
     ):
@@ -2311,23 +1548,7 @@ def min_(*values: Any, **given: Any) -> Any:
 
 
 def elementary_value(function: str, value: Any) -> Any:
-    """The value of an elementary function at a number, as Python computes it.
-
-    A real argument (an ``int``, a ``float``, a ``Fraction`` or a numpy scalar)
-    goes to :mod:`math` and a complex one to :mod:`cmath`, so ``exp(x)`` for a
-    real ``x`` is a ``float``, as it is in the file run as a program. A point
-    where Python has no value is refused with :exc:`UndefinedValue`, which is a
-    gap between the readings and not a counterexample. The property tester
-    does not use it: in its exact reading (:func:`exact_reading`) the value is
-    :func:`lanky.intervals.elementary`'s.
-
-    Raises:
-        UndefinedValue: If Python's function raises at ``value``: the logarithm
-            of a number that is not positive, the square root of a negative
-            one, or an exponential that overflows a float. Inside
-            :func:`totalized` the first two are Mathlib's values instead.
-        TypeError: If ``value`` is not a number, a ``bool`` included.
-    """
+    """The value of an elementary function at a number, as Python computes it."""
     if function not in ELEMENTARY_FUNCTIONS:
         raise ValueError(f"unknown elementary function {function!r}")
     if isinstance(value, bool) or not isinstance(value, numbers.Complex):
@@ -2358,23 +1579,7 @@ def elementary_value(function: str, value: Any) -> Any:
 
 
 def _elementary(function: str) -> Callable[[Any], Any]:
-    """The function a statement calls to apply one elementary function.
-
-    Of a term it is an :class:`Elementary` node. Of a number it is one too
-    where the code of an annotation being read calls it (#81): ``exp(1) >
-    2.718281828459045`` was the float ``math.exp(1)`` compared with its own
-    value, the constant ``False``, while the annotation was read, and the
-    tester refuted a claim that is true of ``e``, which every oracle reads as
-    the rational the float holds. Kept a node, each oracle reads it its own
-    way: the tester encloses ``e`` (:func:`lanky.intervals.elementary`), the
-    Lean printer writes ``Real.exp 1``, and the CAS bridge sympy's ``E``.
-    Anywhere else it is Python's value (:func:`elementary_value`): in the file
-    run as a program, in the annotation run again as Python by the
-    faithfulness check, and in a function the annotation calls, whose code
-    may compute with the number as Python does (``math.floor(exp(2))``, an
-    ``if``). That is where an annotation reads a name a helper defined, so a
-    helper's ``exp(1)`` is the float it computes, as any number is.
-    """
+    """The function a statement calls to apply one elementary function."""
 
     def apply(value: Any) -> Any:
         if isinstance(value, prim.ExpressionNode):
@@ -2417,16 +1622,7 @@ conj = _elementary("conj")
 
 
 def reading_annotation() -> bool:
-    """Whether a statement is being read in this context: an annotation, or a written proof.
-
-    A library whose functions build a node of its own for a term, a kernel's
-    ``loopty.math.conj`` say, asks this to build lanky's instead where the
-    term is a statement's: ``conj(alpha)`` in a theorem's annotation is the
-    conjugate every oracle reads, and not a family named ``conj``. So is
-    ``log(abs(alpha))`` in a step of the theorem's proof, which is traced
-    on the same terms (:func:`asking_proof_questions`) and is matched
-    against the facts it cites.
-    """
+    """Whether a statement is being read in this context: an annotation, or a written proof."""
     return bool(_ANNOTATION_CODE.get()) or _PROOF_QUESTIONS.get() is not None
 
 
@@ -2461,11 +1657,7 @@ EVALUATED_BUILTINS = frozenset(
 
 
 def _holds_symbolic(value: Any) -> bool:
-    """Whether ``value`` is a term, or a container that holds one.
-
-    A lanky type answers for itself: ``len(Fin[n])`` and iterating ``Nat`` are
-    refused by the type, and ``len(Fin[3])`` is ``3``.
-    """
+    """Whether ``value`` is a term, or a container that holds one."""
     if isinstance(value, prim.ExpressionNode):
         return True
     if isinstance(value, tuple | list | set | frozenset):
@@ -2477,14 +1669,7 @@ def _holds_symbolic(value: Any) -> bool:
 
 @contextmanager
 def _untraced() -> Iterator[None]:
-    """Suspend binder tracing while the block runs, whatever generator is being traced.
-
-    A builtin called from a generator's body runs while that generator is
-    traced, so a symbolic domain it iterates would bind a binder of the
-    quantifier around it, and a proposition it asks for a truth value would
-    be recorded as that quantifier's guard. With the stack empty both are
-    refused, as they are outside any annotation.
-    """
+    """Suspend binder tracing while the block runs, whatever generator is being traced."""
     saved = list(_TRACE_STACK)
     _TRACE_STACK.clear()
     try:
@@ -2494,46 +1679,10 @@ def _untraced() -> Iterator[None]:
 
 
 class BuiltinName(Var):
-    """A builtin of Python's that an annotation names and nothing in it binds.
-
-    A :class:`Scope` invents a variable for every name it does not have, and
-    Python looks a name up in the globals before the builtins, so ``min``,
-    ``round`` and ``complex`` in an annotation were variables like ``n``:
-    ``min(x, y)`` the application of a free name, as a family is applied, and
-    ``round(0.5) == 1`` a statement about whatever Lean reads ``round`` as
-    (#63, #64). A builtin's name is this instead. Called at concrete
-    arguments it is the builtin, if it is one of :data:`EVALUATED_BUILTINS`:
-    ``round(0.5)`` is ``0`` and ``complex(-1, -0.0)`` the complex number, as
-    in the file run as a program. Called with a term among its arguments, or
-    a container that holds one, it is refused, naming the builtin: lanky has
-    no term for the builtin, and Python would compute it on the term,
-    comparing two propositions where ``min`` compares two numbers. A term's
-    hash the builtin asks for is refused, as it is in the annotation's own
-    frame (#73): ``set(i for k in range(1))`` hashed ``i`` here and held it,
-    so ``0 in`` it was ``False``. A builtin that hands back an iterator,
-    ``zip``, ``enumerate`` or ``reversed``, is run to the end where it is
-    called, so that a symbolic domain it walks is refused there and binds no
-    binder of the generator around it. The builtins that mean something else
-    in an annotation (:data:`BUILTIN_OVERRIDES`) are never looked up here.
-
-    Named and not called, it is the variable it always was, a free name, as
-    ``x: int`` is: a theorem refuses a parameter whose annotation is one
-    (:class:`lanky.theory.Theorem`), a plugin can refuse it as loopty refuses
-    a sort that is a free name, and the Lean printer declines a statement
-    that mentions it (:func:`lanky.lean.statement_of`).
-    """
+    """A builtin of Python's that an annotation names and nothing in it binds."""
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
-        """The builtin at concrete arguments; refused at symbolic ones.
-
-        Raises:
-            TypeError: If an argument is a term, or holds one, if the builtin is
-                not one an annotation may call, or if the builtin raises it,
-                as it does when it iterates a symbolic domain or hashes a term.
-            SymbolicBoolError: If the builtin asks a proposition for its truth
-                value, as ``max`` does of a generator over a concrete domain
-                whose body is symbolic.
-        """
+        """The builtin at concrete arguments; refused at symbolic ones."""
         shown = ", ".join(
             [_shown(arg) for arg in args]
             + [f"{key}={_shown(value)}" for key, value in kwargs.items()]
@@ -2587,15 +1736,7 @@ def _shown(value: Any) -> str:
 
 
 class Scope(dict):
-    """A mapping in which every unknown name is a symbolic variable.
-
-    This is the whole of lanky's "parser": used as the globals of ``eval``, it
-    lets Python itself read an annotation such as ``Fn[Fin[n], Nat]`` in which
-    ``n`` has no value anywhere. Dunder names still raise :exc:`KeyError`, so
-    the interpreter's own bookkeeping (``__builtins__``) is undisturbed. The
-    name of one of Python's builtins is a :class:`BuiltinName`, a variable
-    that is the builtin when it is called at concrete values.
-    """
+    """A mapping in which every unknown name is a symbolic variable."""
 
     def __missing__(self, name: str) -> Any:
         """Invent a variable for ``name``, remembering it for later lookups."""
@@ -2614,39 +1755,7 @@ def _is_builtin(name: str) -> bool:
 def evaluate_annotations(
     fn: Any, values: dict[str, Any] | None = None, *, quantified: Collection[str] = (),
 ) -> dict[str, Any]:
-    """Evaluate every annotation of ``fn`` as an expression.
-
-    Annotations are strings under ``from __future__ import annotations`` and
-    objects otherwise; both are handled, the strings by evaluating them here in
-    a :class:`Scope` seeded with the function's globals, the parameters as
-    variable proxies, and the builtins that quantify (``all``, ``any``, ``sum``,
-    ``abs``). The result is keyed by parameter name, in signature order, with
-    the return annotation last under the key ``"return"``.
-
-    ``values`` overrides the proxies, which is how the same annotation is reused
-    as a predicate over concrete values.
-
-    Names in ``quantified`` retain a binder for a literal ``Fin`` in their
-    expressions. A numerical language can request this for its postcondition
-    while ordinary parameter annotations keep their usual evaluation.
-
-    While a string is evaluated, a term is unhashable to its code, so that a
-    dict or a set lookup keyed by one is refused rather than answered as if
-    the key were absent (see :func:`_refuse_hashing`).
-
-    A comprehension that walks a domain with a literal bound beside one with
-    a symbolic bound, ``all(grad[x, e] == ... for x in Fin[3] for e in
-    Fin[ne])``, cannot be read point by point (:class:`MixedDomains`), so the
-    annotation is read again with every literal domain a binder
-    (:func:`literal_binders`): a universal over ``x in Fin(3), e in
-    Fin(ne)``. An annotation without one reads as it always has.
-
-    Raises:
-        TypeError: If an annotation reads ``all``, ``any``, ``sum`` or ``abs``,
-            which is not a parameter's name, and the function's module binds
-            that name to something other than Python's builtin or lanky's
-            own (see :func:`_refuse_a_shadowed_override`).
-    """
+    """Evaluate every annotation of ``fn`` as an expression."""
     raw = inspect.get_annotations(fn, eval_str=False)
     namespace = getattr(fn, "__globals__", {})
     scope = Scope(namespace)
@@ -2714,13 +1823,7 @@ def _dim_used_as_sort(annotation: Any) -> Dim | None:
 def _refuse_a_dim_sort_annotation(
     fn: Any, parameter: str, annotation: Any, namespace: Any
 ) -> None:
-    """Refuse a :class:`Dim` misused as a parameter sort annotation.
-
-    ``Dim("n")`` names an integer extent inside ``Fin[n]`` or an arithmetic
-    expression, not a sort; annotating a parameter as ``x: n`` or
-    ``x: Fn[n, Real]`` would otherwise be misread as a proposition or a
-    malformed family domain.
-    """
+    """Refuse a :class:`Dim` misused as a parameter sort annotation."""
     if parameter == "return":
         return
     dim = _dim_used_as_sort(annotation)
@@ -2830,28 +1933,8 @@ _OVERRIDE_MEANING = {
 def _refuse_a_shadowed_override(
     fn: Any, parameter: str, code: Any, namespace: Any, own: frozenset[str] = frozenset()
 ) -> None:
-    """Refuse an annotation that reads a name lanky overrides and its module binds otherwise (#100).
-
-    In an annotation ``all``, ``any``, ``sum`` and ``abs`` are lanky's
-    (:data:`BUILTIN_OVERRIDES`), put in the scope after the module's globals,
-    so a module's own ``def all(gen): return False``, or numpy's ``abs`` from
-    ``from numpy import abs``, was passed over: the claim was read with
-    lanky's ``all``, the tester passed it and Lean proved it, while Python,
-    running the annotation as the module has it, calls the module's. lanky's
-    ``all`` is Python's at concrete values, so the module's binding is
-    honored where it is Python's builtin, and where it is lanky's own
-    (``from lanky import sum``), which is what lanky reads anyway. A name the
-    annotation does not read, ``sum`` of ``np.sum`` included, is no matter:
-    a helper the annotation calls reads its module's binding in the reading
-    as when it is run again, and the faithful fact compares the two
-    (:mod:`lanky.faithful`). Nor is a name in ``own``, the names the
-    annotation's scope binds over lanky's: a parameter of the function named
-    ``abs`` is the parameter in both readings, whatever the module binds
-    ``abs`` to (#105).
-
-    Raises:
-        TypeError: If ``code``, the annotation of ``parameter`` compiled,
-            reads such a name and ``namespace`` binds it to anything else.
+    """Refuse an annotation that reads a name lanky overrides and its module binds otherwise
+    (#100).
     """
     reads = code_reads(code).names
     for name, ours in BUILTIN_OVERRIDES.items():
@@ -2896,27 +1979,11 @@ def _binding(value: Any) -> str:
 
 
 def truth_value(value: Any, prop: Any) -> bool:
-    """``value`` as the truth value of ``prop``, refusing what is not one.
-
-    A statement is a proposition, so what it evaluates to at a draw has to be a
-    truth value. ``bool()`` takes anything: ``def t(n: Nat) -> n + 1`` claims
-    nothing, and Lean declines it because its goal has type ``Nat``, but
-    Python's truthiness made every draw of it a pass and the malformed claim
-    was reported ``TESTED``. A hypothesis was read the same way, and so was
-    every operand of a connective and every body of a quantifier, so
-    ``(n + 1) | (n > 5)`` passed as well. A numpy boolean, which a comparison
-    of numpy values answers, is a truth value; a number, a table or ``None``
-    is not.
-
-    Raises:
-        TypeError: If ``value`` is not a Boolean. The property-test oracle
-            reports that as a test that could not run, so the fact stays
-            ``ASSUMED`` with the reason in its provenance.
-    """
+    """Return ``value`` as a ``bool`` (accepting ``numpy.bool_``), or raise ``TypeError``."""
+    if type(value) is bool:
+        return value
     if isinstance(value, bool):
         return value
-    # numpy is a dependency but nothing else here needs it, so it is imported
-    # only on the way to refusing a value
     import numpy
 
     if isinstance(value, numpy.bool_):
@@ -2929,11 +1996,7 @@ def truth_value(value: Any, prop: Any) -> bool:
 
 @functools.cache
 def _refined_type() -> type:
-    """:class:`lanky.prelude.Refined`, imported when first asked for.
-
-    The prelude imports this module, so the class cannot be imported at the
-    top of it.
-    """
+    """:class:`lanky.prelude.Refined`, imported when first asked for."""
     from lanky.prelude import Refined
 
     return Refined
@@ -2948,20 +2011,7 @@ def _base_domain(domain: Any) -> Any:
 
 
 class _Walk:
-    """What one walk over a quantifier's binders met.
-
-    ``sampled`` lists the domains the walk drew points from rather than
-    enumerating them, each once, in the order they were met. ``visited``
-    counts the assignments the refinements admitted, and ``reached`` the ones
-    the guard admitted as well. ``unsure`` counts the points the walk could
-    place neither in the guarded domain nor out of it (:class:`OpenPoint`).
-
-    Whether a domain was drawn from is recorded as the walk goes rather than
-    read off the binders, because a walk can end before it gets to a sampled
-    binder: over ``i in Fin[n], k in Nat`` at ``n = 0`` the first binder has
-    no point, ``Nat`` is never drawn from, and the domain is empty rather than
-    unexplored, so the quantifier is decided over it.
-    """
+    """What one walk over a quantifier's binders met."""
 
     def __init__(self) -> None:
         self.sampled: list[Any] = []
@@ -2981,25 +2031,7 @@ class _Walk:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class OpenPoint:
-    """A point of a quantifier's walk that the values in hand put neither in its domain nor out.
-
-    :meth:`LankyEvaluationMapper.guarded_assignments` yields one, in place of
-    ``None``, where the guard or a refinement has no answer at the point (see
-    :data:`_OPEN`: an undecided quantifier in it, a division by zero), and
-    where a binder's domain cannot be enumerated at all, because its bound has
-    no answer (``Fin[10 // i]`` at ``i = 0``). A quantifier reads its points
-    as one conjunction or one disjunction, three-valued, so such a point does
-    not end the walk: a body that settles it there settles it, and otherwise
-    the point is open (see :meth:`LankyEvaluationMapper.map_forall`).
-
-    Attributes:
-        reason: The open answer, which is raised again when no point settles
-            the quantifier.
-        bound: Whether the binders are bound at the point, so that the body
-            can be read there. They are where a guard or a refinement is
-            open; a domain that could not be enumerated has no points to bind,
-            and stands for all of them at once.
-    """
+    """A point of a quantifier's walk that the values in hand put neither in its domain nor out."""
 
     reason: Exception
     bound: bool = True
@@ -3034,65 +2066,7 @@ def _where(polarity: Polarity) -> str:
 
 
 class LankyEvaluationMapper(_PymbolicEvaluationMapper):
-    """Evaluate a lanky term at concrete values.
-
-    Quantifiers and reductions need their binder domains enumerated. An index
-    type says how (``points(evaluate)``); anything else, a sort such as ``Nat``
-    with no finite extent, is handed to ``sampler``, which is how the property
-    tester tests a statement about all naturals.
-
-    The two kinds of domain are not equally informative, and the difference is
-    the whole reason :class:`Undecided` exists. An enumerated domain is the
-    domain, so both quantifiers are decided over it. A sampled domain is a
-    handful of points out of infinitely many, and only one of the two answers
-    survives that: a ``forall`` that fails at a drawn point really is false
-    there, but an ``exists`` that finds no witness among four draws has learned
-    nothing, so it declines rather than answering ``False``.
-
-    The other answer of a ``forall``, ``True`` because every draw held, is
-    evidence and not proof, and what evidence is worth depends on where it is
-    read. The mapper carries the :class:`Polarity` of the node it evaluates:
-    the connectives and the quantifiers say where their operands stand, and
-    any other node uses the values below it as values, so a proposition under
-    it stands both ways. A sampled ``forall`` answers ``True`` only where it
-    stands ``POSITIVE``, where the statement asserts it and a pass is what
-    ``TESTED`` means; anywhere else the ``True`` would be used as a certainty,
-    and it declines. It declines as well when no draw reached its guarded
-    domain, because a ``forall`` that held at no point was not seen to hold.
-    A sum over a sampled domain declines wherever it stands: draws are not the
-    domain, and their sum is not the sum.
-
-    A refined domain ``T & p`` (:class:`lanky.prelude.Refined`) has the points
-    of ``T`` at which ``p`` holds. ``p`` talks about the binder (``k > 0`` for
-    the binder ``k``), so it can only be read with the binder bound, and that
-    is done here, point by point, as a guard is read: ``T`` is walked or
-    sampled, each point is bound, and the points the refinement rejects are
-    skipped. Whether the domain is enumerated is whether ``T`` is, so
-    ``Fin[n] & p`` still decides both quantifiers. This is the reading the Lean
-    printer gives the same binder (``T`` plus the guard ``p``), so the two
-    readings of the statement agree.
-
-    A connective reads its operands three-valued (:func:`conjoin`,
-    :func:`disjoin`). An operand the values in hand cannot answer does not
-    stop it, and a later operand that settles it, a ``False`` in a
-    conjunction or a ``True`` in a disjunction, answers it all the same, so
-    the order the operands are written in does not change the answer. A
-    quantifier reads its points the same way, a universal as the conjunction
-    of its points and an existential as their disjunction (:meth:`map_forall`,
-    :meth:`map_exists`), so ``all(p(i) for i in Fin[2])`` and ``p(0) & p(1)``
-    agree; a point whose guard or refinement has no answer is settled by a
-    body that settles it whatever the guard, and is open otherwise.
-
-    Wherever a proposition's truth is read, in a connective, a guard, a
-    refinement or the body of a quantifier, the value has to be a truth value
-    (:func:`truth_value`). pymbolic's own connectives apply Python's
-    truthiness, which reads a number as a proposition.
-
-    A mapper made inside :func:`exact_reading` reads numbers exactly, as the
-    property tester does: its constants, true divisions, powers, elementary
-    functions and comparisons are :mod:`lanky.intervals`'s (``exact``). One
-    made outside it reads them as Python does.
-    """
+    """Evaluate a lanky term at concrete values."""
 
     def __init__(
         self,
@@ -3109,16 +2083,11 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         self.exact = _EXACT.get()
 
     def rec(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
-        """Evaluate ``expr``, where the node that asked for it puts it.
-
-        A connective or a quantifier keeps the polarity it is given and says
-        where its own operands stand. So does a comparison, because what an
-        equality of two enclosures is worth depends on where it stands
-        (:meth:`map_comparison`); its two sides are values, and stand
-        ``MIXED``. Any other node, an arithmetic operation, a call or a sum,
-        uses the values below it as they are, so what is below it is evaluated
-        standing ``MIXED``.
-        """
+        """Evaluate ``expr`` at ``self.polarity`` (``MIXED`` below value nodes)."""
+        if not args and not kwargs and type(self) is LankyEvaluationMapper:
+            if not isinstance(expr, prim.ExpressionNode):
+                return _intervals().exact(expr) if self.exact else expr
+            return _eval_cached(expr, self.context, self.sampler, self.polarity, self.exact)
         if (
             self.polarity is Polarity.MIXED
             or isinstance(expr, _POLAR)
@@ -3140,24 +2109,11 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
 
     @staticmethod
     def is_exhaustive(domain: Any) -> bool:
-        """Whether walking this domain visits every one of its points.
-
-        An index type with a bound answers ``points``, so its extent is the
-        whole domain; anything else is sampled. A refinement is walked by
-        walking what it refines, so it is exhaustive when that is: every point
-        of ``Fin[n]`` is visited and each is kept or skipped.
-        """
+        """Whether walking this domain visits every one of its points."""
         return getattr(_base_domain(domain), "points", None) is not None
 
     def _points(self, domain: Any) -> Iterable[Any]:
-        """The concrete points of one binder domain, before any refinement.
-
-        A refined domain yields the points of the domain it refines, and
-        :meth:`assignments` keeps the ones the refinement admits, because the
-        refinement can only be read with the binder bound. The sampler is
-        handed the base too: a draw of ``Nat & p`` made without the binder's
-        name could not judge ``p``, and used to come back unfiltered.
-        """
+        """The concrete points of one binder domain, before any refinement."""
         base = _base_domain(domain)
         points = getattr(base, "points", None)
         if points is not None:
@@ -3167,16 +2123,7 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         raise ValueError(f"cannot enumerate the binder domain {domain!r}")
 
     def _admits(self, domain: Any, polarity: Polarity) -> bool:
-        """Whether the point just bound is a point of ``domain``.
-
-        Only a refinement can say no. Its propositions are read under the
-        current assignment, the binder included, the innermost refinement
-        first, so ``Nat & (k > 0) & (10 // k > 1)`` never divides by zero, and
-        standing at ``polarity``. A proposition that cannot be answered
-        raises, as a guard does, unless a later one rejects the point, and
-        the caller decides what that means (the property tester drops the
-        draw).
-        """
+        """Whether the point just bound is a point of ``domain``."""
         if not isinstance(domain, _refined_type()):
             return True
         # One conjunction, read three-valued (conjoin): a proposition that
@@ -3193,23 +2140,7 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         binder_list: Sequence[tuple[Var, Any]],
         refinements: Polarity | None = None,
     ) -> Iterator[None]:
-        """Bind every binder in turn, yielding once per assignment.
-
-        The restoration is in a ``finally`` because every consumer here
-        short-circuits: a ``forall`` stops at a counterexample and an
-        ``exists`` at a witness, and a walk that ends at the first ``yield``
-        never reaches code placed after the loop. A binder that shadows an
-        outer one of the same name would then leave the inner point behind,
-        and the rest of the enclosing statement would be evaluated at it: the
-        inner ``i`` of ``all(any(i == 0 for i in Fin[1]) & (i < 2) for i in
-        Fin[3])`` would answer the outer ``i < 2`` and turn a false statement
-        into a pass.
-
-        A point a refined domain does not admit (:meth:`_admits`) is bound,
-        judged and skipped, so no assignment yielded here is outside the
-        domain its binder declares. The refinements stand at ``refinements``,
-        by default where a universal standing here puts them, opposite to it.
-        """
+        """Bind every binder in turn, yielding once per assignment."""
         if refinements is None:
             refinements = self.polarity.flipped()
         return self._walk(list(binder_list), refinements, _Walk())
@@ -3222,17 +2153,7 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         keep_open: bool = False,
         unsure: Exception | None = None,
     ) -> Iterator[OpenPoint | None]:
-        """The walk :meth:`assignments` describes, recording what it drew in ``walk``.
-
-        Without ``keep_open`` a refinement or a domain bound with no answer at
-        a point raises, and the walk ends there. With it the walk goes on, as
-        a quantifier reads its points (see :meth:`guarded_assignments`): a
-        point a refinement cannot answer is bound and yielded as an
-        :class:`OpenPoint`, and every point under it inherits the open answer,
-        ``unsure``, unless a refinement below rejects it; a binder whose
-        domain cannot be enumerated is yielded once, as an :class:`OpenPoint`
-        with nothing bound, in place of the points it would have had.
-        """
+        """The walk :meth:`assignments` describes, recording what it drew in ``walk``."""
         if not binder_list:
             yield None if unsure is None else OpenPoint(unsure)
             return
@@ -3266,39 +2187,7 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
                 self.context[var.name] = saved
 
     def guarded_assignments(self, expr: Forall | Exists) -> Iterator[OpenPoint | None]:
-        """Bind a quantifier's binders at each point of its guarded domain.
-
-        The points are the assignments :meth:`assignments` yields at which the
-        guard holds too, and each is yielded as ``None``. A universal's
-        refinements and guard are the antecedent of what it claims, and stand
-        opposite to it; an existential's are conjuncts of it, and stand where
-        it does. The caller evaluates the body at each point and stops at the
-        answer it is looking for, a counterexample to a universal or a witness
-        to an existential, which closes the walk.
-
-        A point the guard or a refinement has no answer at is not the end of
-        the walk (#29). It is bound and yielded as an :class:`OpenPoint`
-        carrying the open answer, and so is a binder domain that cannot be
-        enumerated, with nothing bound, since a quantifier is a conjunction or
-        a disjunction of its points and reads them three-valued, as
-        :func:`conjoin` reads operands. A guard or a refinement that rejects
-        the point still settles it, whatever another could not answer. Only a
-        point yielded as ``None`` counts as one the walk reached.
-
-        A walk that runs to its end is where sampling can leave the answer
-        open, and that is settled here, after the last point. When the walk
-        drew from no sampled domain it was exhaustive, and the caller's answer
-        stands: no counterexample, or no witness, anywhere in the domain.
-
-        Raises:
-            Undecided: If the walk drew from a sampled domain and the answer
-                the caller would give is not one: an existential that found
-                no witness among draws; a universal that reached no point of
-                its guarded domain, because the guard or a refinement rejected
-                every draw; and a universal that held at every point it
-                reached but does not stand ``POSITIVE``, so that its ``True``
-                would be used as a certainty (see :class:`Polarity`).
-        """
+        """Bind a quantifier's binders at each point of its guarded domain."""
         universal = isinstance(expr, Forall)
         antecedent = self.polarity.flipped() if universal else self.polarity
         walk = _Walk()
@@ -3346,19 +2235,11 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         return truth_value(self._at(polarity, expr), expr)
 
     def map_logical_and(self, expr: prim.LogicalAnd) -> bool:
-        """Every operand, left to right, stopping at the first false one.
-
-        An operand the values in hand cannot answer does not stop the walk: a
-        later false one still settles the conjunction (:func:`conjoin`).
-        """
+        """Every operand, left to right, stopping at the first false one."""
         return conjoin(lambda child=child: self._truth(child) for child in expr.children)
 
     def map_logical_or(self, expr: prim.LogicalOr) -> bool:
-        """Some operand, left to right, stopping at the first true one.
-
-        An operand the values in hand cannot answer does not stop the walk: a
-        later true one still settles the disjunction (:func:`disjoin`).
-        """
+        """Some operand, left to right, stopping at the first true one."""
         return disjoin(lambda child=child: self._truth(child) for child in expr.children)
 
     def map_logical_not(self, expr: prim.LogicalNot) -> bool:
@@ -3366,65 +2247,15 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         return not self._truth_at(self.polarity.flipped(), expr.child)
 
     def map_forall(self, expr: Forall) -> Any:
-        """True when the body holds at every point of the guarded domain.
-
-        A ``False`` is a real counterexample over any domain. Over a sampled
-        domain a ``True`` is evidence rather than proof, which is exactly what
-        the ``TESTED`` status means where the statement asserts the ``forall``
-        and nothing anywhere else (:meth:`guarded_assignments` declines it
-        there).
-
-        The points are read three-valued, as the operands of a conjunction
-        are (:func:`conjoin`), so the order of the domain does not change the
-        answer (#29): a point whose body has no answer is passed over, and a
-        later point where the body fails is a counterexample all the same;
-        when none is, the first open answer is raised again. A point whose
-        guard or refinement has no answer (an :class:`OpenPoint`) is settled
-        when the body holds there, since an implication with a true
-        consequent holds whatever its antecedent, and is open otherwise.
-
-        The walk is closed explicitly on the way out. Leaving it to the
-        collector would work in CPython and rest on refcounting for something
-        that has to hold: until the walk is closed its ``finally`` has not run,
-        and the binding this quantifier replaced is still the inner point.
-
-        Raises:
-            Undecided: If no point is a counterexample and one has no answer,
-                or the ``ZeroDivisionError`` or :class:`UndefinedValue` that
-                one raised; or if a sampled walk met no counterexample and
-                that is not an answer here (:meth:`guarded_assignments`).
-        """
+        """True when the body holds at every point of the guarded domain."""
         return self._quantify(expr)
 
     def map_exists(self, expr: Exists) -> Any:
-        """True when the body holds somewhere in the guarded domain.
-
-        The points are read three-valued, as the operands of a disjunction
-        are (:func:`disjoin`): a witness after a point that has no answer is
-        a witness all the same. A point whose guard or refinement has no
-        answer is settled when the body fails there, since it is then no
-        witness whatever its guard, and is open otherwise.
-
-        Raises:
-            Undecided: If no point is a witness and one has no answer, or
-                the ``ZeroDivisionError`` or :class:`UndefinedValue` that one
-                raised; or if no witness turned up and a binder domain was
-                sampled rather than enumerated, so "no witness among these
-                points" is not "no witness" (:meth:`guarded_assignments`).
-        """
+        """True when the body holds somewhere in the guarded domain."""
         return self._quantify(expr)
 
     def _quantify(self, expr: Forall | Exists) -> bool:
-        """Read a quantifier's points as one conjunction or one disjunction, three-valued.
-
-        A universal is settled by a point where the body fails, and an
-        existential by one where it holds; such a point settles it only when
-        the point is certainly in the guarded domain. When nothing settles it,
-        the first open answer is raised again, whatever the end of a sampled
-        walk would have said: that a sampled universal held at every draw, or
-        that no witness was drawn, is not what happened at a draw that had no
-        answer.
-        """
+        """Read a quantifier's points as one conjunction or one disjunction, three-valued."""
         settles = isinstance(expr, Exists)
         pending: Exception | None = None
         try:
@@ -3457,18 +2288,7 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         raise Undecided("a finite sample cannot determine convergence of a series")
 
     def map_lanky_sum(self, expr: Sum) -> Any:
-        """Add the body over the guarded domain.
-
-        A reduction visits every point, so nothing short-circuits here; the
-        walk is still closed explicitly, because an exception raised in the
-        body leaves the loop the same way a witness does. Everything in a sum
-        is used as a value and stands ``MIXED``.
-
-        Raises:
-            Undecided: If the walk draws from a sampled domain. The sum of a
-                handful of draws is not the sum over the domain, and it is
-                declined before the body is evaluated at a draw.
-        """
+        """Add the body over the guarded domain."""
         total: Any = 0
         walk = _Walk()
         with closing(self._walk(list(expr.binders), self.polarity, walk)) as points:
@@ -3484,11 +2304,7 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         return builtins.abs(self.rec(expr.operand))
 
     def map_extremum(self, expr: Extremum) -> Any:
-        """The larger or the smaller of the arguments' values, as Python's ``max`` or ``min``.
-
-        In the exact reading two enclosures that overlap are not ordered,
-        and the comparison declines (:class:`Undecided`) rather than pick one.
-        """
+        """The larger or the smaller of the arguments' values, as Python's ``max`` or ``min``."""
         values = [self.rec(argument) for argument in expr.arguments]
         return getattr(builtins, expr.function)(values)
 
@@ -3496,22 +2312,14 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         return expr.symbol.value(tuple(self.rec(arg) for arg in expr.arguments), exact=self.exact)
 
     def map_elementary(self, expr: Elementary) -> Any:
-        """The function at the value of its argument, as :func:`elementary_value` has it.
-
-        In the exact reading it is :func:`lanky.intervals.elementary`'s: exact
-        where the value is rational, and enclosed where it is not.
-        """
+        """The function at the value of its argument, as :func:`elementary_value` has it."""
         value = self.rec(expr.argument)
         if self.exact:
             return _intervals().elementary(expr.function, value)
         return elementary_value(expr.function, value)
 
     def map_constant(self, expr: Any) -> Any:
-        """A number is its own value; in the exact reading a float is the rational it holds.
-
-        So is a complex number's pair of parts (:func:`lanky.intervals.exact`),
-        which is how the Lean printer reads both literals.
-        """
+        """A number is its own value; in the exact reading a float is the rational it holds."""
         if self.exact:
             return _intervals().exact(expr)
         return expr
@@ -3531,27 +2339,7 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         return base**exponent
 
     def map_comparison(self, expr: prim.Comparison) -> Any:
-        """Compare the two sides, which are values and stand ``MIXED``.
-
-        In the exact reading a side can be an enclosure (see
-        :mod:`lanky.intervals`), and a comparison with one is answered by
-        :func:`lanky.intervals.compare`: true where the enclosures prove it,
-        false where they exclude it, and a false answer is as definite as a
-        proof. Where they straddle it, it is undecided, with one exception. An
-        equality between two transcendental numbers is never proved by
-        enclosures, so an equality the statement asserts, one standing
-        ``POSITIVE``, holds where the enclosures agree to within
-        :data:`lanky.intervals.AGREEMENT` bits (:func:`lanky.intervals.agree`).
-        That is evidence and not proof, which is what ``TESTED`` means, and it
-        is the reading a sampled universal that held at every draw gets: under
-        a negation, in a hypothesis or a guard, or used as a value, the
-        ``True`` would be used as a certainty, and the comparison is undecided
-        there. So is an order whose enclosures overlap, wherever it stands.
-
-        Raises:
-            Undecided: Where the enclosures straddle the comparison, but for
-                an asserted equality they agree to.
-        """
+        """Compare the two sides, which are values and stand ``MIXED``."""
         left = self._at(Polarity.MIXED, expr.left)
         right = self._at(Polarity.MIXED, expr.right)
         if self.exact:
@@ -3572,47 +2360,11 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
             raise
 
     def _settle(self, expr: prim.Comparison, answer: bool | None, left: Any, right: Any) -> bool:
-        """What a comparison of enclosures answers, given what the enclosures said.
-
-        Raises:
-            Undecided: Where they straddle it (see :meth:`map_comparison`).
-        """
-        if answer is not None:
-            return answer
-        intervals = _intervals()
-        sides = f"{intervals.describe(left)} and {intervals.describe(right)}"
-        if expr.operator != "==":
-            raise Undecided(
-                f"the two sides of {render(expr)} are enclosed at this draw in {sides}, "
-                "which overlap, so the enclosures neither prove it nor refute it, and "
-                "the statement is undecided here"
-            )
-        if self.polarity is not Polarity.POSITIVE:
-            raise Undecided(
-                f"the two sides of {render(expr)} agree to within their enclosures at "
-                f"this draw, {sides}, which is evidence that they are equal and not "
-                f"proof, and the equality stands where {_where(self.polarity)}, which "
-                "needs a certain answer, so the statement is undecided here"
-            )
-        if not intervals.agree(left, right):
-            raise Undecided(
-                f"the two sides of {render(expr)} are enclosed at this draw in {sides}, "
-                f"which overlap but are wider than {intervals.AGREEMENT} bits of their "
-                "size, too wide for the agreement to be evidence, so the statement is "
-                "undecided here"
-            )
-        return True
+        """Resolve an interval comparison answer at ``self.polarity``."""
+        return _settle_exact(expr, self.polarity, answer, left, right)
 
     def map_foreign(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
-        """A constant pymbolic has no class for, a ``Fraction``, is its own value.
-
-        A term with one in it is written with a ``Fraction`` operand, which a
-        term's operators take (#76), or built node by node, by a plugin, and
-        it is a literal like any other: the Lean printer reads an integral one
-        as the integer it equals, and the evaluator refused it as an invalid
-        foreign object, which left the property tester unable to run the
-        statement at all.
-        """
+        """A constant pymbolic has no class for, a ``Fraction``, is its own value."""
         if isinstance(expr, Fraction):
             return expr
         return super().map_foreign(expr, *args, **kwargs)
@@ -3626,29 +2378,7 @@ _UNSET = _Unset()
 
 
 def _decline_sampled_pass(expr: Forall, walk: _Walk, polarity: Polarity) -> None:
-    """Decline a universal that met no counterexample among draws, where that is no answer.
-
-    ``walk`` drew from a sampled domain, so the pass is a handful of draws
-    that held. Two things make that worth nothing, and either one declines.
-
-    No draw reached the guarded domain. A guard or a refinement that rejects
-    every draw (``k > 100``, or ``Nat & (k == 1000)``, over naturals drawn up
-    to five) leaves a ``forall`` that held at every point it looked at because
-    it looked at none. Over an enumerated domain that is the vacuous truth it
-    looks like; over draws it says nothing about whether the guarded domain is
-    empty, and the guard and the refinement spellings of one statement are
-    declined alike.
-
-    The universal does not stand ``POSITIVE``. Held at every draw is evidence
-    that it holds, which the statement may use where it asserts the universal
-    and nowhere else: under a negation, in a hypothesis or the guard of a
-    universal, the ``True`` would count against the statement or let a draw
-    into the test, and inside a sum or a comparison it would be used as a
-    value.
-
-    Raises:
-        Undecided: In either case.
-    """
+    """Decline a universal that met no counterexample among draws, where that is no answer."""
     names = walk.names()
     if not walk.reached:
         if walk.visited:
@@ -3677,11 +2407,7 @@ def _decline_sampled_pass(expr: Forall, walk: _Walk, polarity: Polarity) -> None
 
 
 def _decline_sampled_sum(expr: Sum, walk: _Walk) -> None:
-    """Decline a sum whose walk drew from a sampled domain.
-
-    Raises:
-        Undecided: If ``walk`` drew from one.
-    """
+    """Decline a sum whose walk drew from a sampled domain."""
     if walk.sampled:
         raise Undecided(
             f"{render(expr)} adds up over {walk.names()}, which is sampled "
@@ -3697,13 +2423,8 @@ _POINT_COUNTER: ContextVar[Callable[[], None] | None] = ContextVar(
 )
 
 
-@contextmanager
-def count_walk_points(counter: Callable[[], None]) -> Iterator[None]:
-    token = _POINT_COUNTER.set(counter)
-    try:
-        yield
-    finally:
-        _POINT_COUNTER.reset(token)
+def count_walk_points(counter: Callable[[], None]) -> Any:
+    return override(_POINT_COUNTER, counter)
 
 
 def counted_points(points: Iterable[Any]) -> Iterable[Any]:
@@ -3724,18 +2445,775 @@ def binder_assignments(
     context: dict[str, Any],
     sampler: Callable[[Any], Iterable[Any]] | None = None,
 ) -> Iterator[None]:
-    """Yield once per assignment of ``binder_list``, binding them in ``context``.
-
-    The context is mutated in place and restored afterwards, including when the
-    walk is abandoned part way: the restoration is in a ``finally``, so closing
-    the iterator puts back the bindings it replaced. A caller that breaks out
-    of the loop should close it (``contextlib.closing``) rather than leave that
-    to the collector. This is what a sampler uses to walk a quantified
-    hypothesis point by point. A refined domain yields only the points its
-    refinement admits (see :class:`LankyEvaluationMapper`), read as the
-    antecedent of a universal the statement asserts, so standing ``NEGATIVE``.
-    """
+    """Yield once per assignment of ``binder_list``, binding them in ``context``."""
     yield from LankyEvaluationMapper(context, sampler).assignments(list(binder_list))
+
+
+def _settle_exact(
+    expr: prim.Comparison, polarity: Polarity, answer: bool | None, left: Any, right: Any
+) -> bool:
+    """Resolve an interval comparison answer at ``polarity``."""
+    if answer is not None:
+        return answer
+    intervals = _intervals()
+    sides = f"{intervals.describe(left)} and {intervals.describe(right)}"
+    if expr.operator != "==":
+        raise Undecided(
+            f"the two sides of {render(expr)} are enclosed at this draw in {sides}, "
+            "which overlap, so the enclosures neither prove it nor refute it, and "
+            "the statement is undecided here"
+        )
+    if polarity is not Polarity.POSITIVE:
+        raise Undecided(
+            f"the two sides of {render(expr)} agree to within their enclosures at "
+            f"this draw, {sides}, which is evidence that they are equal and not "
+            f"proof, and the equality stands where {_where(polarity)}, which "
+            "needs a certain answer, so the statement is undecided here"
+        )
+    if not intervals.agree(left, right):
+        raise Undecided(
+            f"the two sides of {render(expr)} are enclosed at this draw in {sides}, "
+            f"which overlap but are wider than {intervals.AGREEMENT} bits of their "
+            "size, too wide for the agreement to be evidence, so the statement is "
+            "undecided here"
+        )
+    return True
+
+
+def _exact_quot(numerator: Any, denominator: Any) -> Any:
+    if type(numerator) is int and type(denominator) is int:
+        return Fraction(numerator, denominator)
+    return _intervals().quotient(numerator, denominator)
+
+
+def _exact_pow(base: Any, exponent: Any) -> Any:
+    if type(exponent) is int and (type(base) is int or type(base) is Fraction):
+        if type(base) is int and exponent < 0:
+            return Fraction(base) ** exponent
+        return base**exponent
+    return _intervals().power(base, exponent)
+
+
+def _exact_cmp(
+    op_fn: Callable[[Any, Any], Any],
+    op_str: str,
+    expr: prim.Comparison,
+    polarity: Polarity,
+    left: Any,
+    right: Any,
+) -> Any:
+    tl, tr = type(left), type(right)
+    if (tl is int or tl is Fraction) and (tr is int or tr is Fraction):
+        return op_fn(left, right)
+    intervals = _intervals()
+    if isinstance(left, intervals.NUMBER_TYPES) or isinstance(right, intervals.NUMBER_TYPES):
+        answer = intervals.compare(op_str, left, right)
+        if answer is not NotImplemented:
+            return _settle_exact(expr, polarity, answer, left, right)
+    try:
+        return op_fn(left, right)
+    except TypeError as exc:
+        if op_str not in ("==", "!=") and (
+            isinstance(left, complex) or isinstance(right, complex)
+        ):
+            raise UnorderedComplex(str(exc)) from exc
+        raise
+
+
+def _ord_cmp(op_fn: Callable[[Any, Any], Any], left: Any, right: Any) -> Any:
+    try:
+        return op_fn(left, right)
+    except TypeError as exc:
+        if isinstance(left, complex) or isinstance(right, complex):
+            raise UnorderedComplex(str(exc)) from exc
+        raise
+
+
+def _eval_direct(
+    expr: Any, context: dict[str, Any], sampler: Any, polarity: Polarity, exact: bool
+) -> Any:
+    """Direct ``type(node)`` dispatch evaluator without pymbolic mapper overhead."""
+    cls = type(expr)
+    if cls is int or cls is bool or cls is Fraction:
+        return expr
+    if cls is Var or cls is prim.Variable:
+        try:
+            return context[expr.name]
+        except KeyError:
+            raise UnknownVariableError(expr.name) from None
+    if cls is float or cls is complex:
+        return _intervals().exact(expr) if exact else expr
+    if cls is Add or cls is prim.Sum:
+        children = expr.children
+        if not children:
+            return 0
+        acc = _eval_direct(children[0], context, sampler, Polarity.MIXED, exact)
+        for child in children[1:]:
+            acc = acc + _eval_direct(child, context, sampler, Polarity.MIXED, exact)
+        return acc
+    if cls is Product or cls is prim.Product:
+        children = expr.children
+        if not children:
+            return 1
+        acc = _eval_direct(children[0], context, sampler, Polarity.MIXED, exact)
+        for child in children[1:]:
+            acc = acc * _eval_direct(child, context, sampler, Polarity.MIXED, exact)
+        return acc
+    if cls is Comparison or cls is prim.Comparison:
+        left = _eval_direct(expr.left, context, sampler, Polarity.MIXED, exact)
+        right = _eval_direct(expr.right, context, sampler, Polarity.MIXED, exact)
+        op_fn = _COMPARISONS[expr.operator]
+        if exact:
+            return _exact_cmp(op_fn, expr.operator, expr, polarity, left, right)
+        if expr.operator in ("==", "!="):
+            return op_fn(left, right)
+        return _ord_cmp(op_fn, left, right)
+    if cls is Subscript or cls is prim.Subscript:
+        agg = _eval_direct(expr.aggregate, context, sampler, Polarity.MIXED, exact)
+        idx = _eval_direct(expr.index, context, sampler, Polarity.MIXED, exact)
+        return agg[idx]
+    if cls is Call or cls is prim.Call:
+        fn = _eval_direct(expr.function, context, sampler, Polarity.MIXED, exact)
+        params = expr.parameters
+        if len(params) == 1:
+            return fn(_eval_direct(params[0], context, sampler, Polarity.MIXED, exact))
+        return fn(*(_eval_direct(p, context, sampler, Polarity.MIXED, exact) for p in params))
+    if cls is FloorDiv or cls is prim.FloorDiv:
+        num = _eval_direct(expr.numerator, context, sampler, Polarity.MIXED, exact)
+        den = _eval_direct(expr.denominator, context, sampler, Polarity.MIXED, exact)
+        return num // den
+    if cls is Remainder or cls is prim.Remainder:
+        num = _eval_direct(expr.numerator, context, sampler, Polarity.MIXED, exact)
+        den = _eval_direct(expr.denominator, context, sampler, Polarity.MIXED, exact)
+        return num % den
+    if cls is Quotient or cls is prim.Quotient:
+        num = _eval_direct(expr.numerator, context, sampler, Polarity.MIXED, exact)
+        den = _eval_direct(expr.denominator, context, sampler, Polarity.MIXED, exact)
+        return _exact_quot(num, den) if exact else num / den
+    if cls is Power or cls is prim.Power:
+        base = _eval_direct(expr.base, context, sampler, Polarity.MIXED, exact)
+        exp_val = _eval_direct(expr.exponent, context, sampler, Polarity.MIXED, exact)
+        return _exact_pow(base, exp_val) if exact else base**exp_val
+    if cls is LogicalAnd or cls is prim.LogicalAnd:
+        pending: Exception | None = None
+        for child in expr.children:
+            try:
+                val = _eval_direct(child, context, sampler, polarity, exact)
+                if type(val) is not bool:
+                    val = truth_value(val, child)
+                if not val:
+                    return False
+            except _OPEN as exc:
+                if pending is None:
+                    pending = exc
+        if pending is not None:
+            raise pending
+        return True
+    if cls is LogicalOr or cls is prim.LogicalOr:
+        pending = None
+        for child in expr.children:
+            try:
+                val = _eval_direct(child, context, sampler, polarity, exact)
+                if type(val) is not bool:
+                    val = truth_value(val, child)
+                if val:
+                    return True
+            except _OPEN as exc:
+                if pending is None:
+                    pending = exc
+        if pending is not None:
+            raise pending
+        return False
+    if cls is LogicalNot or cls is prim.LogicalNot:
+        val = _eval_direct(expr.child, context, sampler, polarity.flipped(), exact)
+        return not (val if type(val) is bool else truth_value(val, expr.child))
+    if cls is Abs:
+        return builtins.abs(_eval_direct(expr.operand, context, sampler, Polarity.MIXED, exact))
+    if cls is Elementary:
+        arg = _eval_direct(expr.argument, context, sampler, Polarity.MIXED, exact)
+        return _intervals().elementary(expr.function, arg) if exact else elementary_value(
+            expr.function, arg
+        )
+    if cls is Extremum:
+        return getattr(builtins, expr.function)(
+            [_eval_direct(a, context, sampler, Polarity.MIXED, exact) for a in expr.arguments]
+        )
+    if cls is OpaqueCall:
+        return expr.symbol.value(
+            tuple(_eval_direct(a, context, sampler, Polarity.MIXED, exact) for a in expr.arguments),
+            exact=exact,
+        )
+    if cls is tuple:
+        return tuple(_eval_direct(item, context, sampler, Polarity.MIXED, exact) for item in expr)
+    if cls is Forall or cls is Exists:
+        fin_type = _prelude_types()[0]
+        if all(type(domain) is fin_type for _v, domain in expr.binders):
+            settles = cls is Exists
+            antecedent = polarity if settles else polarity.flipped()
+            counter = _POINT_COUNTER.get()
+            binders = expr.binders
+            guard_node = expr.guard
+            body_node = expr.body
+            last = len(binders) - 1
+            pending = None
+
+            def _qloop(level: int) -> bool | None:
+                nonlocal pending
+                if level > last:
+                    admitted: bool | Exception = True
+                    if guard_node is not None:
+                        try:
+                            g = _eval_direct(guard_node, context, sampler, antecedent, exact)
+                            if type(g) is not bool:
+                                g = truth_value(g, guard_node)
+                            if not g:
+                                return None
+                        except _OPEN as exc:
+                            admitted = exc
+                    try:
+                        b = _eval_direct(body_node, context, sampler, polarity, exact)
+                        if type(b) is not bool:
+                            b = truth_value(b, body_node)
+                    except _OPEN as exc:
+                        if pending is None:
+                            pending = exc
+                        return None
+                    if b != settles:
+                        return None
+                    if admitted is True:
+                        return settles
+                    if pending is None:
+                        pending = admitted  # type: ignore[assignment]
+                    return None
+                var, dom = binders[level]
+                name = var.name
+                saved = context.get(name, _UNSET)
+                try:
+                    try:
+                        n = int(_eval_direct(dom.bound, context, sampler, Polarity.MIXED, exact))
+                    except _OPEN as exc:
+                        if pending is None:
+                            pending = exc
+                        return None
+                    for pt in range(n):
+                        if counter is not None:
+                            counter()
+                        context[name] = pt
+                        res = _qloop(level + 1)
+                        if res is not None:
+                            return res
+                finally:
+                    if saved is _UNSET:
+                        context.pop(name, None)
+                    else:
+                        context[name] = saved
+                return None
+
+            res = _qloop(0)
+            if res is not None:
+                return res
+            if pending is not None:
+                raise pending
+            return not settles
+        mapper = LankyEvaluationMapper(context, sampler, polarity)
+        mapper.exact = exact
+        return mapper._quantify(expr)
+    if cls is Sum:
+        mapper = LankyEvaluationMapper(context, sampler, Polarity.MIXED)
+        mapper.exact = exact
+        return mapper.map_lanky_sum(expr)
+    if cls is MixedPartial:
+        raise Undecided("mixed derivatives require a derivative certificate")
+    if cls is HasSum:
+        raise Undecided("a finite sample cannot determine convergence of a series")
+    if cls is LeftShift or cls is prim.LeftShift:
+        return _eval_direct(expr.shiftee, context, sampler, Polarity.MIXED, exact) << _eval_direct(
+            expr.shift, context, sampler, Polarity.MIXED, exact
+        )
+    if cls is RightShift or cls is prim.RightShift:
+        return _eval_direct(expr.shiftee, context, sampler, Polarity.MIXED, exact) >> _eval_direct(
+            expr.shift, context, sampler, Polarity.MIXED, exact
+        )
+    if cls is BitwiseXor or cls is prim.BitwiseXor:
+        children = expr.children
+        acc = _eval_direct(children[0], context, sampler, Polarity.MIXED, exact)
+        for child in children[1:]:
+            acc = acc ^ _eval_direct(child, context, sampler, Polarity.MIXED, exact)
+        return acc
+    if not isinstance(expr, prim.ExpressionNode):
+        return _intervals().exact(expr) if exact else expr
+    mapper = LankyEvaluationMapper(context, sampler, polarity)
+    mapper.exact = exact
+    return _PymbolicEvaluationMapper.rec(mapper, expr)
+
+
+_SEEN_EVAL: set[tuple[int, bool, int]] = set()
+_EXACT_COMPILED_CACHE: dict[tuple[int, bool, int], Callable[[dict[str, Any], Any], Any]] = {}
+
+
+def _cache_finalize(cache: dict[Any, Any], key: Any, expr: Any) -> None:
+    try:
+        weakref.finalize(expr, cache.pop, key, None)
+    except TypeError:
+        if len(cache) > 4096:
+            cache.clear()
+
+
+def _eval_cached(
+    expr: Any, context: dict[str, Any], sampler: Any, polarity: Polarity, exact: bool
+) -> Any:
+    """Evaluate via direct dispatch on first call and compiled bytecode on repeat calls."""
+    key = (id(expr), exact, polarity.value)
+    fn = _EXACT_COMPILED_CACHE.get(key)
+    if fn is not None:
+        return fn(context, sampler)
+    if key not in _SEEN_EVAL:
+        if len(_SEEN_EVAL) > 8192:
+            _SEEN_EVAL.clear()
+        _SEEN_EVAL.add(key)
+        return _eval_direct(expr, context, sampler, polarity, exact)
+    fn = compile_eval(expr, exact=exact, polarity=polarity)
+    return fn(context, sampler)
+
+
+def _compile_logical(
+    children: tuple[Any, ...], settles: bool, exact: bool, polarity: Polarity
+) -> Callable[[dict[str, Any], Any], bool]:
+    compiled = tuple(
+        (child, compile_eval(child, exact=exact, polarity=polarity)) for child in children
+    )
+
+    def _eval_logic(ctx: dict[str, Any], sampler: Any) -> bool:
+        pending: Exception | None = None
+        for node, fn in compiled:
+            try:
+                val = fn(ctx, sampler)
+                if type(val) is not bool:
+                    val = truth_value(val, node)
+                if val == settles:
+                    return settles
+            except _OPEN as exc:
+                if pending is None:
+                    pending = exc
+        if pending is not None:
+            raise pending
+        return not settles
+
+    return _eval_logic
+
+
+def _compile_sum(expr: Sum, exact: bool) -> Callable[[dict[str, Any], Any], Any]:
+    fin_type = _prelude_types()[0]
+    body_fn = compile_eval(expr.body, exact=exact, polarity=Polarity.MIXED)
+    guard_node = expr.guard
+    guard_fn = (
+        None
+        if guard_node is None
+        else compile_eval(guard_node, exact=exact, polarity=Polarity.MIXED)
+    )
+    if all(type(domain) is fin_type for _var, domain in expr.binders):
+        bound_fns = tuple(
+            (var.name, compile_eval(domain.bound, exact=exact, polarity=Polarity.MIXED))
+            for var, domain in expr.binders
+        )
+        if len(bound_fns) == 1 and guard_fn is None:
+            v0, b0 = bound_fns[0]
+
+            def _sum1(ctx: dict[str, Any], sampler: Any) -> Any:
+                saved = ctx.get(v0, _UNSET)
+                counter = _POINT_COUNTER.get()
+                total: Any = 0
+                try:
+                    n0 = int(b0(ctx, sampler))
+                    if counter is None:
+                        for p0 in range(n0):
+                            ctx[v0] = p0
+                            total = total + body_fn(ctx, sampler)
+                    else:
+                        for p0 in range(n0):
+                            counter()
+                            ctx[v0] = p0
+                            total = total + body_fn(ctx, sampler)
+                finally:
+                    if saved is _UNSET:
+                        ctx.pop(v0, None)
+                    else:
+                        ctx[v0] = saved
+                return total
+
+            return _sum1
+
+        last = len(bound_fns) - 1
+
+        def _sum_fin(ctx: dict[str, Any], sampler: Any) -> Any:
+            counter = _POINT_COUNTER.get()
+            total: Any = 0
+
+            def _loop(level: int) -> None:
+                nonlocal total
+                name, bfn = bound_fns[level]
+                saved = ctx.get(name, _UNSET)
+                try:
+                    n = int(bfn(ctx, sampler))
+                    for pt in range(n):
+                        if counter is not None:
+                            counter()
+                        ctx[name] = pt
+                        if level == last:
+                            if guard_fn is not None:
+                                g = guard_fn(ctx, sampler)
+                                if type(g) is not bool:
+                                    g = truth_value(g, guard_node)
+                                if not g:
+                                    continue
+                            total = total + body_fn(ctx, sampler)
+                        else:
+                            _loop(level + 1)
+                finally:
+                    if saved is _UNSET:
+                        ctx.pop(name, None)
+                    else:
+                        ctx[name] = saved
+
+            _loop(0)
+            return total
+
+        return _sum_fin
+
+    def _sum_general(ctx: dict[str, Any], sampler: Any) -> Any:
+        mapper = LankyEvaluationMapper(ctx, sampler, Polarity.MIXED)
+        mapper.exact = exact
+        return mapper.map_lanky_sum(expr)
+
+    return _sum_general
+
+
+def _compile_quantifier(
+    expr: Forall | Exists, exact: bool, polarity: Polarity
+) -> Callable[[dict[str, Any], Any], bool]:
+    fin_type = _prelude_types()[0]
+    settles = isinstance(expr, Exists)
+    antecedent = polarity if settles else polarity.flipped()
+    body_node = expr.body
+    guard_node = expr.guard
+    body_fn = compile_eval(body_node, exact=exact, polarity=polarity)
+    guard_fn = (
+        None if guard_node is None else compile_eval(guard_node, exact=exact, polarity=antecedent)
+    )
+    if all(type(domain) is fin_type for _var, domain in expr.binders):
+        bound_fns = tuple(
+            (var.name, compile_eval(domain.bound, exact=exact, polarity=Polarity.MIXED))
+            for var, domain in expr.binders
+        )
+        if not bound_fns:
+            def _quant0(ctx: dict[str, Any], sampler: Any) -> bool:
+                admitted: bool | Exception = True
+                if guard_fn is not None:
+                    try:
+                        g = guard_fn(ctx, sampler)
+                        if type(g) is not bool:
+                            g = truth_value(g, guard_node)
+                        if not g:
+                            return not settles
+                    except _OPEN as exc:
+                        admitted = exc
+                try:
+                    b = body_fn(ctx, sampler)
+                    if type(b) is not bool:
+                        b = truth_value(b, body_node)
+                except _OPEN:
+                    raise
+                if b != settles:
+                    return not settles
+                if admitted is True:
+                    return settles
+                raise admitted  # type: ignore[misc]
+
+            return _quant0
+
+        last = len(bound_fns) - 1
+
+        def _quant_fin(ctx: dict[str, Any], sampler: Any) -> bool:
+            counter = _POINT_COUNTER.get()
+            pending: Exception | None = None
+
+            def _loop(level: int) -> bool | None:
+                nonlocal pending
+                name, bfn = bound_fns[level]
+                saved = ctx.get(name, _UNSET)
+                try:
+                    try:
+                        n = int(bfn(ctx, sampler))
+                    except _OPEN as exc:
+                        if pending is None:
+                            pending = exc
+                        return None
+                    for pt in range(n):
+                        if counter is not None:
+                            counter()
+                        ctx[name] = pt
+                        if level == last:
+                            admitted: bool | Exception = True
+                            if guard_fn is not None:
+                                try:
+                                    g = guard_fn(ctx, sampler)
+                                    if type(g) is not bool:
+                                        g = truth_value(g, guard_node)
+                                    if not g:
+                                        continue
+                                except _OPEN as exc:
+                                    admitted = exc
+                            try:
+                                b = body_fn(ctx, sampler)
+                                if type(b) is not bool:
+                                    b = truth_value(b, body_node)
+                            except _OPEN as exc:
+                                if pending is None:
+                                    pending = exc
+                                continue
+                            if b != settles:
+                                continue
+                            if admitted is True:
+                                return settles
+                            if pending is None:
+                                pending = admitted  # type: ignore[assignment]
+                        else:
+                            res = _loop(level + 1)
+                            if res is not None:
+                                return res
+                finally:
+                    if saved is _UNSET:
+                        ctx.pop(name, None)
+                    else:
+                        ctx[name] = saved
+                return None
+
+            res = _loop(0)
+            if res is not None:
+                return res
+            if pending is not None:
+                raise pending
+            return not settles
+
+        return _quant_fin
+
+    def _quant_general(ctx: dict[str, Any], sampler: Any) -> bool:
+        mapper = LankyEvaluationMapper(ctx, sampler, polarity)
+        mapper.exact = exact
+        return mapper._quantify(expr)
+
+    return _quant_general
+
+
+_SUB_NODES = (
+    Forall, Exists, Sum, LogicalAnd, LogicalOr, LogicalNot,
+    prim.LogicalAnd, prim.LogicalOr, prim.LogicalNot, MixedPartial, HasSum,
+)
+
+
+def _compile_expr_body(
+    expr: Any,
+    *,
+    exact: bool,
+    polarity: Polarity,
+    arg2: str,
+    sub_compiler: Callable[[Any, Polarity], Callable[[dict[str, Any], Any], Any]],
+    fallback_emit: Callable[[Any, Polarity, Callable[[Any, str], str]], str],
+    arith_ops: dict[str, str] | None = None,
+    extra_env: dict[str, Any] | None = None,
+) -> Callable[[dict[str, Any], Any], Any]:
+    """Compile an expression node to a flat ``(ctx, arg2) -> value`` Python callable."""
+    env: dict[str, Any] = {
+        "_abs": builtins.abs,
+        "_max": builtins.max,
+        "_min": builtins.min,
+        "_truth": truth_value,
+        "_ord_cmp": _ord_cmp,
+    }
+    if exact:
+        env["_quot"] = _exact_quot
+        env["_pow"] = _exact_pow
+        env["_ecmp"] = _exact_cmp
+        env["_elem"] = _intervals().elementary
+    else:
+        env["_elem"] = elementary_value
+    if extra_env:
+        env.update(extra_env)
+    ops = arith_ops or {}
+    var_names: set[str] = set()
+    counter = [0]
+
+    def bind(val: Any, prefix: str = "_c") -> str:
+        idx = counter[0]
+        counter[0] = idx + 1
+        name = f"{prefix}{idx}"
+        env[name] = val
+        return name
+
+    def emit(node: Any, pol: Polarity) -> str:
+        nc = type(node)
+        if nc is int:
+            return repr(node) if -10**9 < node < 10**9 else bind(node)
+        if nc is bool:
+            return "True" if node else "False"
+        if nc is Var or nc is prim.Variable:
+            var_names.add(node.name)
+            return f"ctx[{node.name!r}]"
+        if nc is Fraction:
+            return bind(node)
+        if nc is float or nc is complex:
+            return bind(_intervals().exact(node) if exact else node)
+        if nc is Add or nc is prim.Sum:
+            if not node.children:
+                return "0"
+            return "(" + " + ".join(emit(c, Polarity.MIXED) for c in node.children) + ")"
+        if nc is Product or nc is prim.Product:
+            if not node.children:
+                return "1"
+            return "(" + " * ".join(emit(c, Polarity.MIXED) for c in node.children) + ")"
+        if nc is FloorDiv or nc is prim.FloorDiv:
+            a, b = emit(node.numerator, Polarity.MIXED), emit(node.denominator, Polarity.MIXED)
+            return f"{ops['fdiv']}({a}, {b})" if "fdiv" in ops else f"({a} // {b})"
+        if nc is Remainder or nc is prim.Remainder:
+            a, b = emit(node.numerator, Polarity.MIXED), emit(node.denominator, Polarity.MIXED)
+            return f"{ops['mod']}({a}, {b})" if "mod" in ops else f"({a} % {b})"
+        if nc is Quotient or nc is prim.Quotient:
+            a, b = emit(node.numerator, Polarity.MIXED), emit(node.denominator, Polarity.MIXED)
+            if "tdiv" in ops:
+                return f"{ops['tdiv']}({a}, {b})"
+            return f"_quot({a}, {b})" if exact else f"({a} / {b})"
+        if nc is Power or nc is prim.Power:
+            a, b = emit(node.base, Polarity.MIXED), emit(node.exponent, Polarity.MIXED)
+            if "pow" in ops:
+                return f"{ops['pow']}({a}, {b})"
+            return f"_pow({a}, {b})" if exact else f"({a} ** {b})"
+        if nc is LeftShift or nc is prim.LeftShift:
+            a, b = emit(node.shiftee, Polarity.MIXED), emit(node.shift, Polarity.MIXED)
+            return f"{ops['lsh']}({a}, {b})" if "lsh" in ops else f"({a} << {b})"
+        if nc is RightShift or nc is prim.RightShift:
+            return f"({emit(node.shiftee, Polarity.MIXED)} >> {emit(node.shift, Polarity.MIXED)})"
+        if nc is BitwiseXor or nc is prim.BitwiseXor:
+            return "(" + " ^ ".join(emit(c, Polarity.MIXED) for c in node.children) + ")"
+        if nc is Subscript or nc is prim.Subscript:
+            return f"{emit(node.aggregate, Polarity.MIXED)}[{emit(node.index, Polarity.MIXED)}]"
+        if nc is Call or nc is prim.Call:
+            args = ", ".join(emit(p, Polarity.MIXED) for p in node.parameters)
+            return f"{emit(node.function, Polarity.MIXED)}({args})"
+        if nc is Comparison or nc is prim.Comparison:
+            left = emit(node.left, Polarity.MIXED)
+            right = emit(node.right, Polarity.MIXED)
+            op_str = node.operator
+            op_fn = _COMPARISONS[op_str]
+            if exact:
+                op_n, node_n, pol_n = bind(op_fn, "_op"), bind(node, "_n"), bind(pol, "_p")
+                return f"_ecmp({op_n}, {op_str!r}, {node_n}, {pol_n}, {left}, {right})"
+            if op_str in ("==", "!="):
+                return f"({left} {op_str} {right})"
+            return f"_ord_cmp({bind(op_fn, '_op')}, {left}, {right})"
+        if nc is Abs:
+            return f"_abs({emit(node.operand, Polarity.MIXED)})"
+        if nc is Elementary:
+            return f"_elem({node.function!r}, {emit(node.argument, Polarity.MIXED)})"
+        if nc is Extremum:
+            args = ", ".join(emit(a, Polarity.MIXED) for a in node.arguments)
+            return f"_{node.function}([{args}])"
+        if nc is OpaqueCall:
+            args = ", ".join(emit(a, Polarity.MIXED) for a in node.arguments)
+            tup = f"({args},)" if len(node.arguments) == 1 else f"({args})"
+            return f"{bind(node.symbol, '_s')}.value({tup}, exact={exact!r})"
+        if nc is tuple:
+            items = ", ".join(emit(item, Polarity.MIXED) for item in node)
+            return f"({items},)" if len(node) == 1 else f"({items})"
+        if nc in _SUB_NODES:
+            return f"{bind(sub_compiler(node, pol), '_f')}(ctx, {arg2})"
+        if not isinstance(node, prim.ExpressionNode):
+            return bind(_intervals().exact(node) if exact else node)
+        return fallback_emit(node, pol, bind)
+
+    raw = eval(f"lambda ctx, {arg2}: {emit(expr, polarity)}", env)  # noqa: S307 - generated from AST
+    if not var_names:
+        return raw
+    raw_code = raw.__code__
+
+    def fn(ctx: dict[str, Any], arg: Any) -> Any:
+        try:
+            return raw(ctx, arg)
+        except KeyError as exc:
+            tb = exc.__traceback__
+            while tb is not None and tb.tb_next is not None:
+                tb = tb.tb_next
+            if (
+                tb is not None
+                and tb.tb_frame.f_code is raw_code
+                and exc.args
+                and type(exc.args[0]) is str
+                and exc.args[0] in var_names
+                and exc.args[0] not in ctx
+            ):
+                raise UnknownVariableError(exc.args[0]) from None
+            raise
+
+    return fn
+
+
+def compile_eval(
+    expr: Any, *, exact: bool = False, polarity: Polarity = Polarity.POSITIVE
+) -> Callable[[dict[str, Any], Any], Any]:
+    """Compile ``expr`` into a fast ``(context, sampler) -> value`` callable."""
+    if not isinstance(expr, prim.ExpressionNode):
+        val = _intervals().exact(expr) if exact else expr
+        return lambda _ctx, _s, _v=val: _v
+
+    key = (id(expr), exact, polarity.value)
+    cached = _EXACT_COMPILED_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    cls = type(expr)
+    if cls is LogicalAnd or cls is prim.LogicalAnd:
+        fn = _compile_logical(expr.children, False, exact, polarity)
+    elif cls is LogicalOr or cls is prim.LogicalOr:
+        fn = _compile_logical(expr.children, True, exact, polarity)
+    elif cls is LogicalNot or cls is prim.LogicalNot:
+        child = expr.child
+        child_fn = compile_eval(child, exact=exact, polarity=polarity.flipped())
+
+        def fn(ctx: dict[str, Any], sampler: Any) -> bool:
+            v = child_fn(ctx, sampler)
+            return not (v if type(v) is bool else truth_value(v, child))
+    elif cls is Sum:
+        fn = _compile_sum(expr, exact)
+    elif cls is Forall or cls is Exists:
+        fn = _compile_quantifier(expr, exact, polarity)
+    elif cls is MixedPartial:
+        def fn(_ctx: dict[str, Any], _sampler: Any) -> Any:
+            raise Undecided("mixed derivatives require a derivative certificate")
+    elif cls is HasSum:
+        def fn(_ctx: dict[str, Any], _sampler: Any) -> Any:
+            raise Undecided("a finite sample cannot determine convergence of a series")
+    else:
+        def _fb_emit(node: Any, pol: Polarity, bind: Callable[[Any, str], str]) -> str:
+            def _fallback(
+                ctx: dict[str, Any], sampler: Any, _e: Any = node, _p: Polarity = pol
+            ) -> Any:
+                mapper = LankyEvaluationMapper(ctx, sampler, _p)
+                mapper.exact = exact
+                return _PymbolicEvaluationMapper.rec(mapper, _e)
+
+            return f"{bind(_fallback, '_fb')}(ctx, sampler)"
+
+        fn = _compile_expr_body(
+            expr,
+            exact=exact,
+            polarity=polarity,
+            arg2="sampler",
+            sub_compiler=lambda n, p: compile_eval(n, exact=exact, polarity=p),
+            fallback_emit=_fb_emit,
+        )
+
+    _EXACT_COMPILED_CACHE[key] = fn
+    _cache_finalize(_EXACT_COMPILED_CACHE, key, expr)
+    return fn
 
 
 def evaluate(
@@ -3744,30 +3222,12 @@ def evaluate(
     sampler: Callable[[Any], Iterable[Any]] | None = None,
     polarity: Polarity = Polarity.POSITIVE,
 ) -> Any:
-    """Evaluate ``expr`` at the values in ``context``.
-
-    A proposition evaluates to a ``bool``, which is what makes an annotation
-    double as a property test. ``polarity`` is where ``expr`` stands in the
-    statement (:class:`Polarity`): a goal stands ``POSITIVE``, and a
-    hypothesis ``NEGATIVE``. It matters only for what ``sampler`` draws.
-
-    Raises:
-        Undecided: If a quantifier or a sum over a domain ``sampler`` supplied
-            has no answer from the draws (see
-            :meth:`LankyEvaluationMapper.guarded_assignments`): an existential
-            that found no witness, a universal that reached no point of its
-            guarded domain or that held at every draw where it does not stand
-            ``POSITIVE``, or a sum. Sampled points are not the domain, so there
-            is no answer to return, and the caller drops the draw instead.
-        TypeError: If an operand of a connective, a guard or the body of a
-            quantifier is not a truth value (:func:`truth_value`). What the
-            whole of ``expr`` evaluates to is the caller's to judge.
-    """
+    """Evaluate ``expr`` at ``context`` (with ``sampler`` for unbounded sorts and ``polarity``)."""
+    exact = _EXACT.get()
     if not isinstance(expr, prim.ExpressionNode):
-        # A constant is read as the mapper reads one, so that a float a
-        # definition assigns is the rational it holds in the exact reading.
-        return _intervals().exact(expr) if _EXACT.get() else expr
-    return LankyEvaluationMapper(dict(context or {}), sampler, polarity)(expr)
+        return _intervals().exact(expr) if exact else expr
+    ctx = {} if context is None else (context if type(context) is dict else dict(context))
+    return _eval_cached(expr, ctx, sampler, polarity, exact)
 
 
 # }}}
@@ -3777,188 +3237,264 @@ def evaluate(
 
 
 def structurally_equal(left: Any, right: Any) -> bool:
-    """Compare two terms as syntax trees.
-
-    ``==`` builds a proposition, so tests and caches need this instead.
-    """
-    if isinstance(left, prim.ExpressionNode) or isinstance(right, prim.ExpressionNode):
-        if not (
-            isinstance(left, prim.ExpressionNode) and isinstance(right, prim.ExpressionNode)
-        ):
+    """Compare two terms as syntax trees (``==`` on terms builds a proposition)."""
+    if left is right and type(left) is not float and type(left) is not complex:
+        return True
+    if isinstance(left, prim.ExpressionNode):
+        if not isinstance(right, prim.ExpressionNode):
             return False
         if left.mapper_method != right.mapper_method:
             return False
-        return structurally_equal(init_args(left), init_args(right))
+        la, ra = init_args(left), init_args(right)
+        if len(la) != len(ra):
+            return False
+        for a, b in zip(la, ra, strict=True):
+            if a is b and type(a) is not float and type(a) is not complex:
+                continue
+            if not structurally_equal(a, b):
+                return False
+        return True
+    if isinstance(right, prim.ExpressionNode):
+        return False
     if isinstance(left, tuple) and isinstance(right, tuple):
-        return len(left) == len(right) and all(
-            structurally_equal(a, b) for a, b in zip(left, right, strict=True)
-        )
+        if len(left) != len(right):
+            return False
+        for a, b in zip(left, right, strict=True):
+            if a is b and type(a) is not float and type(a) is not complex:
+                continue
+            if not structurally_equal(a, b):
+                return False
+        return True
     return bool(left == right)
 
 
 def conjuncts(prop: Any) -> tuple[Any, ...]:
-    """Split a proposition into its top-level conjuncts.
-
-    A guard built from several hypotheses is one ``and``; a tester wants them
-    back as a list, because each is a separate filter.
-    """
+    """Split a proposition into its top-level conjuncts."""
     if prop is None:
         return ()
     if isinstance(prop, prim.LogicalAnd):
-        out: tuple[Any, ...] = ()
+        out: list[Any] = []
         for child in prop.children:
-            out += conjuncts(child)
-        return out
+            out.extend(conjuncts(child))
+        return tuple(out)
     return (prop,)
 
 
-def _domain_names(var: Var, domain: Any) -> frozenset[str]:
-    """The names a binder's domain mentions, apart from the binder itself.
-
-    A ``Fin`` bound is read as it always was. A refinement adds the names its
-    propositions mention, less its own binder, which is what they are about:
-    ``Fin[n] & (k < m)`` for the binder ``k`` mentions ``n`` and ``m``. It used
-    to be read through ``bound``, which a refinement does not have, so both
-    were missed.
-    """
+def _collect_domain_names(var: Var, domain: Any, out: set[str]) -> None:
     if isinstance(domain, _refined_type()):
-        return _domain_names(var, domain.base) | (free_variables(domain.props) - {var.name})
-    return free_variables(getattr(domain, "bound", None))
+        _collect_domain_names(var, domain.base, out)
+        props: set[str] = set()
+        _collect_free_variables(domain.props, props)
+        props.discard(var.name)
+        out.update(props)
+        return
+    bound = getattr(domain, "bound", None)
+    if bound is not None:
+        _collect_free_variables(bound, out)
+
+
+def _collect_free_variables(expr: Any, out: set[str]) -> None:
+    cls = type(expr)
+    if cls is int or cls is float or cls is Fraction or cls is bool or expr is None or cls is str:
+        return
+    if cls is Var:
+        out.add(expr.name)
+        return
+    if cls is Add or cls is Product or cls is LogicalAnd or cls is LogicalOr:
+        for child in expr.children:
+            _collect_free_variables(child, out)
+        return
+    if cls is Comparison:
+        _collect_free_variables(expr.left, out)
+        _collect_free_variables(expr.right, out)
+        return
+    if cls is Subscript:
+        _collect_free_variables(expr.aggregate, out)
+        _collect_free_variables(expr.index, out)
+        return
+    if cls is Call:
+        _collect_free_variables(expr.function, out)
+        for p in expr.parameters:
+            _collect_free_variables(p, out)
+        return
+    if cls is tuple or cls is list:
+        for item in expr:
+            _collect_free_variables(item, out)
+        return
+    if cls is Forall or cls is Exists or cls is Sum or isinstance(expr, Forall | Exists | Sum):
+        bound: set[str] = set()
+        for var, domain in expr.binders:
+            dom: set[str] = set()
+            _collect_domain_names(var, domain, dom)
+            if bound:
+                dom.difference_update(bound)
+            out.update(dom)
+            bound.add(var.name)
+        inner: set[str] = set()
+        _collect_free_variables(expr.body, inner)
+        if expr.guard is not None:
+            _collect_free_variables(expr.guard, inner)
+        inner.difference_update(bound)
+        out.update(inner)
+        return
+    if cls is MixedPartial or isinstance(expr, MixedPartial):
+        inner = set()
+        _collect_free_variables(expr.body, inner)
+        inner.discard(expr.variable.name)
+        out.update(inner)
+        _collect_free_variables(expr.point, out)
+        _collect_free_variables(expr.x_order, out)
+        _collect_free_variables(expr.y_order, out)
+        return
+    if isinstance(expr, Var):
+        out.add(expr.name)
+        return
+    if isinstance(expr, prim.ExpressionNode):
+        for arg in init_args(expr):
+            _collect_free_variables(arg, out)
+        return
+    if isinstance(expr, tuple | list):
+        for item in expr:
+            _collect_free_variables(item, out)
 
 
 def free_variables(expr: Any) -> frozenset[str]:
-    """The names a term mentions that no binder of the term binds.
+    """Return names mentioned by ``Var`` nodes in ``expr`` that no binder binds."""
+    if type(expr) is Var:
+        return frozenset((expr.name,))
+    out: set[str] = set()
+    _collect_free_variables(expr, out)
+    return frozenset(out)
 
-    A binder's domain is read with the binders before it bound, and not its
-    own: ``all(j < n for i in Fin[n] for j in Fin[i])`` evaluates ``Fin[i]``
-    after the outer ``i`` is bound, so that ``i`` is the binder and the term
-    mentions ``n`` alone, while in ``all(i > 0 for i in Fin[i])`` the domain is
-    evaluated before its binder exists, and its ``i`` is free. A refinement is
-    about its own binder, which :func:`_domain_names` leaves out.
-    """
-    if isinstance(expr, Var):
-        return frozenset({expr.name})
-    if isinstance(expr, MixedPartial):
-        return (free_variables(expr.body) - {expr.variable.name}) | free_variables(
-            (expr.point, expr.x_order, expr.y_order)
-        )
-    if isinstance(expr, Forall | Exists | Sum):
-        bound: set[str] = set()
-        domains: frozenset[str] = frozenset()
-        for var, domain in expr.binders:
-            domains |= _domain_names(var, domain) - bound
-            bound.add(var.name)
-        inner = free_variables(expr.body) | free_variables(expr.guard)
-        return (inner - bound) | domains
-    if isinstance(expr, prim.ExpressionNode):
-        out: frozenset[str] = frozenset()
-        for arg in init_args(expr):
-            out |= free_variables(arg)
-        return out
-    if isinstance(expr, tuple | list):
-        out = frozenset()
+
+def _collect_sort_free_names(sort: Any, own: str | None, out: set[str]) -> None:
+    fin_type, fn_type, refined, sum_type = _prelude_types()
+    if isinstance(sort, refined):
+        _collect_sort_free_names(sort.base, own, out)
+        props: set[str] = set()
+        for p in sort.props:
+            _collect_free_names(p, props)
+        if own is not None:
+            props.discard(own)
+        out.update(props)
+    elif isinstance(sort, fin_type):
+        _collect_free_names(sort.bound, out)
+    elif isinstance(sort, fn_type):
+        _collect_sort_free_names(sort.domain, None, out)
+        _collect_sort_free_names(sort.codomain, None, out)
+    elif isinstance(sort, sum_type):
+        for piece in sort.pieces:
+            _collect_sort_free_names(piece, None, out)
+    elif isinstance(sort, prim.ExpressionNode):
+        _collect_free_names(sort, out)
+
+
+def _collect_free_names(expr: Any, out: set[str]) -> None:
+    cls = type(expr)
+    if cls is int or cls is float or cls is Fraction or cls is bool or expr is None or cls is str:
+        return
+    if cls is Var or cls is prim.Variable:
+        out.add(expr.name)
+        return
+    if cls is Add or cls is Product or cls is LogicalAnd or cls is LogicalOr:
+        for child in expr.children:
+            _collect_free_names(child, out)
+        return
+    if cls is Comparison:
+        _collect_free_names(expr.left, out)
+        _collect_free_names(expr.right, out)
+        return
+    if cls is Subscript:
+        _collect_free_names(expr.aggregate, out)
+        _collect_free_names(expr.index, out)
+        return
+    if cls is Call:
+        _collect_free_names(expr.function, out)
+        for p in expr.parameters:
+            _collect_free_names(p, out)
+        return
+    if cls is tuple or cls is list:
         for item in expr:
-            out |= free_variables(item)
-        return out
-    return frozenset()
+            _collect_free_names(item, out)
+        return
+    if cls is Forall or cls is Exists or cls is Sum or isinstance(expr, Forall | Exists | Sum):
+        bound: set[str] = set()
+        for var, domain in expr.binders:
+            dom: set[str] = set()
+            _collect_sort_free_names(domain, var.name, dom)
+            if bound:
+                dom.difference_update(bound)
+            out.update(dom)
+            bound.add(var.name)
+        inner: set[str] = set()
+        _collect_free_names(expr.body, inner)
+        if expr.guard is not None:
+            _collect_free_names(expr.guard, inner)
+        inner.difference_update(bound)
+        out.update(inner)
+        return
+    if cls is MixedPartial or isinstance(expr, MixedPartial):
+        inner = set()
+        _collect_free_names(expr.body, inner)
+        inner.discard(expr.variable.name)
+        out.update(inner)
+        _collect_free_names(expr.point, out)
+        _collect_free_names(expr.x_order, out)
+        _collect_free_names(expr.y_order, out)
+        return
+    if isinstance(expr, prim.Variable):
+        out.add(expr.name)
+        return
+    if isinstance(expr, prim.ExpressionNode):
+        for child in init_args(expr):
+            _collect_free_names(child, out)
+        return
+    if isinstance(expr, tuple | list | set | frozenset):
+        for item in expr:
+            _collect_free_names(item, out)
+        return
+    if cls is dict or isinstance(expr, dict):
+        for k, v in expr.items():
+            _collect_free_names(k, out)
+            _collect_free_names(v, out)
 
 
 def free_names(expr: Any) -> frozenset[str]:
-    """Every name ``expr`` mentions that no binder of it binds, wherever it stands.
-
-    :func:`free_variables`, reading four more places, since what an oracle is
-    handed has to be closed: a plain pymbolic ``Variable``, which a term built
-    node by node can hold; a family's domain and codomain, which the Lean
-    erasure prints as ``Int → Nat`` but which the statement still sizes by its
-    bound; a sort that is itself a term, a name nothing defines, such as the
-    misspelt ``Flaot`` of ``Fn[Fin[n], Flaot]`` (see :func:`sort_free_names`);
-    and an argument written as a set or a dict, ``f({"slot": m})``, whose
-    keys and values are read as a list's items are (#87).
-    The Lean printer declines a statement with a free name
-    (:func:`lanky.lean.statement_of`), and so does the property tester
-    (:func:`lanky.testing.check`). :func:`free_variables` is what a plugin
-    sizes a kernel with, and is left as it is.
+    """Return every unbound name in ``expr``, including plain ``Variable``s, sorts, and
+    containers.
     """
-    if isinstance(expr, prim.Variable):
-        return frozenset({expr.name})
-    if isinstance(expr, MixedPartial):
-        return (free_names(expr.body) - {expr.variable.name}) | free_names(
-            (expr.point, expr.x_order, expr.y_order)
-        )
-    if isinstance(expr, Forall | Exists | Sum):
-        bound: set[str] = set()
-        found: set[str] = set()
-        for var, domain in expr.binders:
-            # a domain is evaluated before its own binder exists
-            found |= sort_free_names(domain, var.name) - bound
-            bound.add(var.name)
-        for part in (expr.body, expr.guard):
-            found |= free_names(part) - bound
-        return frozenset(found)
-    if isinstance(expr, prim.ExpressionNode):
-        found = set()
-        for child in init_args(expr):
-            found |= free_names(child)
-        return frozenset(found)
-    if isinstance(expr, tuple | list | set | frozenset):
-        # a node's children, and an argument written as a list, a tuple or a
-        # set, which holds terms as deep as it is nested
-        return frozenset().union(*(free_names(item) for item in expr))
-    if isinstance(expr, dict):
-        # an argument written as a dict, whose values can be terms (#87)
-        return frozenset().union(*(free_names(item) for item in (*expr.keys(), *expr.values())))
-    return frozenset()
+    if type(expr) is Var or type(expr) is prim.Variable:
+        return frozenset((expr.name,))
+    out: set[str] = set()
+    _collect_free_names(expr, out)
+    return frozenset(out)
 
 
 def sort_free_names(sort: Any, own: str | None = None) -> frozenset[str]:
-    """The free names of what a sort carries (see :func:`free_names`).
-
-    A ``Fin`` bound, the pieces of a sum, a family's domain and codomain, and
-    a refinement's propositions are read, and a sort that is a term is read as
-    one, so a name standing where a sort should is free. A refinement is about
-    the variable it refines, ``own``, which is not free in it. One inside a
-    family's type refines the family's index, which has no name, so ``own`` is
-    ``None`` there.
-    """
-    from lanky.prelude import FinType, FnType, Refined, SumType
-
-    if isinstance(sort, Refined):
-        props: frozenset[str] = frozenset().union(*(free_names(p) for p in sort.props))
-        return sort_free_names(sort.base, own) | (props - {own})
-    if isinstance(sort, FinType):
-        return free_names(sort.bound)
-    if isinstance(sort, FnType):
-        return sort_free_names(sort.domain) | sort_free_names(sort.codomain)
-    if isinstance(sort, SumType):
-        return frozenset().union(*(sort_free_names(piece) for piece in sort.pieces))
-    if isinstance(sort, prim.ExpressionNode):
-        return free_names(sort)
-    return frozenset()
+    """Return free names carried by a sort (excluding ``own`` in refinements)."""
+    out: set[str] = set()
+    _collect_sort_free_names(sort, own, out)
+    return frozenset(out)
 
 
-#: Precedence, loosest first. ``_NEG`` is a unary minus, which binds more
-#: tightly than ``*`` and more loosely than ``**``, as Python has it.
+#: Precedence, loosest first.
 _OR, _AND, _NOT, _CMP, _ADD, _MUL, _NEG, _POW, _ATOM = range(9)
 
 
 def _binders_text(expr: Forall | Exists | Sum) -> str:
-    """Render ``i in Fin(n), j in Fin(m)`` for a quantifier or reduction."""
     return ", ".join(f"{var.name} in {domain}" for var, domain in expr.binders)
 
 
 def _negated(expr: Any) -> Any:
-    """What a product ``-1*t`` negates, ``t``, or ``None`` for anything else."""
     return negated_product(expr, product_cls=Product)
 
 
 def _signed(child: Any) -> tuple[bool, str]:
-    """Split a summand into a sign and its text, so that ``a + (-1)*b`` prints as ``a - b``.
-
-    Subtraction is not a pymbolic node: ``a - b`` is a sum with a negated
-    summand, and printing it as written is what makes a statement readable.
-    The text is what follows a binary minus, which binds as loosely as a
-    sum does.
-    """
+    cls = type(child)
+    if cls is int:
+        if child < 0:
+            return True, str(-child)
+        return False, str(child)
     negated = _negated(child)
     if negated is not None:
         return True, _render(negated, _MUL)
@@ -3968,48 +3504,22 @@ def _signed(child: Any) -> tuple[bool, str]:
 
 
 def _sum_text(children: Sequence[Any]) -> str:
-    """Render the summands of a sum, with subtraction where a summand is negated.
-
-    The first summand has no minus to stand behind, so a negation there is a
-    unary minus, rendered as one (see :func:`_render`): ``-(n // 2) + 1`` is
-    not ``-n // 2 + 1``, which Python reads as ``(-n) // 2 + 1``.
-    """
-    parts = []
-    for position, child in enumerate(children):
-        if position == 0:
-            parts.append(_render(child, _ADD))
-            continue
+    parts = [_render(children[0], _ADD)]
+    for child in children[1:]:
         negated, text = _signed(child)
         parts.append(f"{' - ' if negated else ' + '}{text}")
     return "".join(parts)
 
 
 def _product_text(children: Sequence[Any], negated: bool = False) -> str:
-    """Render the factors of a product, the first behind a unary minus if ``negated``.
-
-    Python reads ``*``, ``/``, ``//`` and ``%`` from the left, so a factor
-    after the first one that is a product or a division itself is bracketed,
-    as the right operand of a left-associative operator has to be:
-    ``a*(b // c)`` is not ``a*b // c``, which is ``(a*b) // c``. A first
-    factor behind a minus is rendered as a unary minus's operand (see
-    :func:`_render`).
-    """
-    parts = []
-    for position, child in enumerate(children):
-        if position == 0:
-            parts.append(f"-{_render(child, _NEG)}" if negated else _render(child, _MUL))
-        else:
-            parts.append(_render(child, _MUL + 1))
+    first = f"-{_render(children[0], _NEG)}" if negated else _render(children[0], _MUL)
+    if len(children) == 1:
+        return first
+    parts = [first, *(_render(child, _MUL + 1) for child in children[1:])]
     return "*".join(parts)
 
 
 def _number_text(value: numbers.Number, outer: int) -> str:
-    """Render a number, bracketed where its sign or its slash would be misread.
-
-    ``Fraction(1, 3)`` reads ``1/3``, a division, and a negative number has
-    a unary minus in front: ``x**(1/3)`` and ``(-2)**n`` are not ``x**1/3``
-    and ``-2**n``, which Python reads as ``(x**1)/3`` and ``-(2**n)``.
-    """
     text = str(value)
     if "/" in text:
         level = _MUL
@@ -4021,24 +3531,50 @@ def _number_text(value: numbers.Number, outer: int) -> str:
 
 
 def _render(expr: Any, outer: int) -> str:
-    """Render ``expr``, parenthesized for a context of precedence ``outer``.
-
-    A negation, which pymbolic builds as the product ``(-1)*t``, is a unary
-    minus (#69): ``-x`` and ``-x*y`` rather than ``-1*x`` and ``-1*x*y``,
-    and ``(-x)**2`` with its brackets. What follows the minus is rendered at
-    the precedence of a unary minus, so ``-(a // b)`` keeps its brackets,
-    since Python reads ``-a // b`` as ``(-a) // b``.
-    """
-    if isinstance(expr, Var | prim.Variable):
+    cls = type(expr)
+    if cls is Var or cls is prim.Variable:
         return expr.name
-    if isinstance(expr, numbers.Number):
-        return _number_text(expr, outer)
-    if isinstance(expr, Forall | Exists):
-        universal = isinstance(expr, Forall)
+    if cls is int:
+        return str(expr) if expr >= 0 or outer <= _NEG else f"({expr})"
+    if cls is Add or cls is prim.Sum:
+        return _parens(_sum_text(expr.children), _ADD, outer)
+    if cls is Product or cls is prim.Product:
+        negated = _negated(expr)
+        if negated is None:
+            return _parens(_product_text(expr.children), _MUL, outer)
+        if isinstance(negated, prim.Product) and _negated(negated) is None:
+            return _parens(_product_text(negated.children, negated=True), _MUL, outer)
+        return _parens(f"-{_render(negated, _NEG)}", _NEG, outer)
+    if cls is Comparison or cls is prim.Comparison:
+        text = f"{_render(expr.left, _ADD)} {expr.operator} {_render(expr.right, _ADD)}"
+        return _parens(text, _CMP, outer)
+    if cls is Subscript or cls is prim.Subscript:
+        index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
+        return f"{_render(expr.aggregate, _ATOM)}[{', '.join(_render(i, _OR) for i in index)}]"
+    if cls is Call or cls is prim.Call:
+        args = ", ".join(_render(arg, _OR) for arg in expr.parameters)
+        return f"{_render(expr.function, _ATOM)}({args})"
+    if cls is FloorDiv or cls is prim.FloorDiv:
+        text = f"{_render(expr.numerator, _MUL)} // {_render(expr.denominator, _POW)}"
+        return _parens(text, _MUL, outer)
+    if cls is Quotient or cls is prim.Quotient:
+        text = f"{_render(expr.numerator, _MUL)} / {_render(expr.denominator, _POW)}"
+        return _parens(text, _MUL, outer)
+    if cls is Remainder or cls is prim.Remainder:
+        text = f"{_render(expr.numerator, _MUL)} % {_render(expr.denominator, _POW)}"
+        return _parens(text, _MUL, outer)
+    if cls is Power or cls is prim.Power:
+        text = f"{_render(expr.base, _POW + 1)}**{_render(expr.exponent, _POW)}"
+        return _parens(text, _POW, outer)
+    if cls is LogicalAnd or cls is prim.LogicalAnd:
+        return _parens(" and ".join(_render(c, _AND + 1) for c in expr.children), _AND, outer)
+    if cls is LogicalOr or cls is prim.LogicalOr:
+        return _parens(" or ".join(_render(c, _OR + 1) for c in expr.children), _OR, outer)
+    if cls is LogicalNot or cls is prim.LogicalNot:
+        return _parens(f"not {_render(expr.child, _CMP + 1)}", _NOT, outer)
+    if cls is Forall or cls is Exists:
+        universal = cls is Forall
         if not expr.binders:
-            # A closed statement with hypotheses and no variables. There is
-            # nothing to quantify, so it reads as the sequent it is rather than
-            # as "forall nothing".
             if expr.guard is None:
                 return _render(expr.body, outer)
             joiner = " |- " if universal else " and "
@@ -4048,75 +3584,42 @@ def _render(expr: Any, outer: int) -> str:
         guard = f" where {_render(expr.guard, _OR)}" if expr.guard is not None else ""
         text = f"{word} {_binders_text(expr)}{guard}. {_render(expr.body, _OR)}"
         return _parens(text, _OR, outer)
-    if isinstance(expr, MixedPartial):
-        args = ", ".join(_render(arg, _OR) for arg in (expr.point, expr.x_order, expr.y_order))
-        return f"mixed_partial(lambda {expr.variable.name}: {_render(expr.body, _OR)}, {args})"
-    if isinstance(expr, HasSum):
-        return f"has_sum({_render(expr.series, _OR)}, {_render(expr.limit, _OR)})"
-    if isinstance(expr, Sum):
+    if cls is Sum:
         guard = f" if {_render(expr.guard, _OR)}" if expr.guard is not None else ""
         return f"sum({_render(expr.body, _OR)} for {_binders_text(expr)}{guard})"
-    if isinstance(expr, Abs):
+    if cls is Abs:
         return f"abs({_render(expr.operand, _OR)})"
-    if isinstance(expr, Extremum):
-        return f"{expr.function}({', '.join(_render(arg, _OR) for arg in expr.arguments)})"
-    if isinstance(expr, OpaqueCall):
-        return f"{expr.symbol.name}({', '.join(_render(arg, _OR) for arg in expr.arguments)})"
-    if isinstance(expr, Elementary):
+    if cls is Elementary:
         return f"{expr.function}({_render(expr.argument, _OR)})"
-    if isinstance(expr, prim.Comparison):
-        text = (
-            f"{_render(expr.left, _ADD)} {expr.operator} {_render(expr.right, _ADD)}"
-        )
-        return _parens(text, _CMP, outer)
-    if isinstance(expr, prim.LogicalAnd | prim.LogicalOr):
-        joiner, level = (
-            (" and ", _AND) if isinstance(expr, prim.LogicalAnd) else (" or ", _OR)
-        )
-        text = joiner.join(_render(child, level + 1) for child in expr.children)
-        return _parens(text, level, outer)
-    if isinstance(expr, prim.LogicalNot):
-        return _parens(f"not {_render(expr.child, _CMP + 1)}", _NOT, outer)
-    if isinstance(expr, prim.Sum):
-        return _parens(_sum_text(expr.children), _ADD, outer)
-    if isinstance(expr, prim.Product):
-        negated = _negated(expr)
-        if negated is None:
-            return _parens(_product_text(expr.children), _MUL, outer)
-        if isinstance(negated, prim.Product) and _negated(negated) is None:
-            # -x*y is (-x)*y, a product: its first factor stands behind the minus
-            return _parens(_product_text(negated.children, negated=True), _MUL, outer)
-        return _parens(f"-{_render(negated, _NEG)}", _NEG, outer)
+    if cls is Extremum:
+        return f"{expr.function}({', '.join(_render(arg, _OR) for arg in expr.arguments)})"
+    if cls is OpaqueCall:
+        return f"{expr.symbol.name}({', '.join(_render(arg, _OR) for arg in expr.arguments)})"
+    if cls is MixedPartial:
+        args = ", ".join(_render(arg, _OR) for arg in (expr.point, expr.x_order, expr.y_order))
+        return f"mixed_partial(lambda {expr.variable.name}: {_render(expr.body, _OR)}, {args})"
+    if cls is HasSum:
+        return f"has_sum({_render(expr.series, _OR)}, {_render(expr.limit, _OR)})"
+    if isinstance(expr, prim.Variable):
+        return expr.name
+    if isinstance(expr, numbers.Number):
+        return _number_text(expr, outer)
     if isinstance(expr, prim.QuotientBase):
-        if isinstance(expr, prim.FloorDiv):
-            symbol = "//"
-        elif isinstance(expr, prim.Remainder):
-            symbol = "%"
-        else:
-            symbol = "/"
-        text = f"{_render(expr.numerator, _MUL)} {symbol} {_render(expr.denominator, _POW)}"
-        return _parens(text, _MUL, outer)
-    if isinstance(expr, prim.Power):
-        # ** groups to the right, so a power as the base is bracketed
-        text = f"{_render(expr.base, _POW + 1)}**{_render(expr.exponent, _POW)}"
-        return _parens(text, _POW, outer)
-    if isinstance(expr, prim.Call):
-        args = ", ".join(_render(arg, _OR) for arg in expr.parameters)
-        return f"{_render(expr.function, _ATOM)}({args})"
-    if isinstance(expr, prim.Subscript):
-        index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
-        return (
-            f"{_render(expr.aggregate, _ATOM)}"
-            f"[{', '.join(_render(i, _OR) for i in index)}]"
+        symbol = (
+            "//" if isinstance(expr, prim.FloorDiv)
+            else "%" if isinstance(expr, prim.Remainder)
+            else "/"
+        )
+        return _parens(
+            f"{_render(expr.numerator, _MUL)} {symbol} {_render(expr.denominator, _POW)}",
+            _MUL,
+            outer,
         )
     return str(expr)
 
 
 def render(expr: Any) -> str:
-    """Render a term as readable Python-like source.
-
-    This is what the ledger shows and what a Lean printer is measured against.
-    """
+    """Render a term as readable Python-like source."""
     return _render(expr, _OR)
 
 

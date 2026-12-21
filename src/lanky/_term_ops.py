@@ -1,11 +1,4 @@
-"""Shared low-level AST, term-inspection, and formatting helpers for core lanky modules.
-
-Consolidates term-manipulation utilities that were previously duplicated across
-``lean.py``, ``matching.py``, ``outline.py``, ``induction.py``, ``suggest.py``,
-``_hyp_suggest.py``, ``obligations.py``, ``oracles/lean.py``, ``terms.py``,
-``testing.py``, ``faithful.py``, ``semantics.py``, ``citations.py``,
-``surface.py``, ``sums.py``, ``opaque_parameters.py``, and ``proofs/``.
-"""
+"""Shared low-level AST, term-inspection, and formatting helpers for core lanky modules."""
 
 from __future__ import annotations
 
@@ -13,7 +6,9 @@ import dis
 import functools
 import inspect
 import numbers
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from fractions import Fraction
 from typing import Any
 
@@ -33,6 +28,7 @@ __all__ = [
     "fresh_name",
     "is_positive_literal",
     "negated_product",
+    "override",
     "parens",
     "shown_value",
     "subscript_application",
@@ -41,6 +37,16 @@ __all__ = [
 
 #: Dictionary key holding the constant term in affine-form mappings.
 CONSTANT_KEY = ""
+
+
+@contextmanager
+def override(var: ContextVar[Any], value: Any) -> Iterator[None]:
+    """Temporarily set a ``ContextVar`` to ``value`` and restore it on exit."""
+    token = var.set(value)
+    try:
+        yield
+    finally:
+        var.reset(token)
 
 
 def unrefined(sort: Any) -> Any:
@@ -187,22 +193,31 @@ def negated_product(
     if not isinstance(expr, prim.Product) or len(expr.children) < 2:
         return None
     first = expr.children[0]
-    if isinstance(first, numbers.Integral) and not isinstance(first, bool) and int(first) == -1:
+    if (type(first) is int and first == -1) or (
+        isinstance(first, numbers.Integral) and not isinstance(first, bool) and int(first) == -1
+    ):
         rest = expr.children[1:]
         return rest[0] if len(rest) == 1 else product_cls(rest)
     if allow_trailing and len(expr.children) == 2:
         second = expr.children[1]
         if (
-            isinstance(second, numbers.Integral)
-            and not isinstance(second, bool)
-            and int(second) == -1
+            (type(second) is int and second == -1)
+            or (
+                isinstance(second, numbers.Integral)
+                and not isinstance(second, bool)
+                and int(second) == -1
+            )
         ):
             return first
     return None
 
 
 def _is_constant_form(form: Mapping[str, Any]) -> bool:
-    return all(value == 0 for name, value in form.items() if name != CONSTANT_KEY)
+    return len(form) == 1 or all(value == 0 for name, value in form.items() if name != CONSTANT_KEY)
+
+
+_FRACTION_ZERO = Fraction(0)
+_FRACTION_ONE = Fraction(1)
 
 
 def affine_form(
@@ -212,19 +227,25 @@ def affine_form(
     integral_fn: Callable[[Any], Any] | None = None,
 ) -> dict[str, Any] | None:
     """Return ``expr`` as ``{var: coeff, "": constant}``, or ``None`` if non-affine."""
-    if isinstance(expr, bool):
+    cls = type(expr)
+    if cls is bool:
         return None
-    zero: Any = Fraction(0) if rational else 0
-    one: Any = Fraction(1) if rational else 1
-
+    if cls is int:
+        return {CONSTANT_KEY: Fraction(expr) if rational else expr}
     if rational:
-        if isinstance(expr, int | Fraction):
+        if cls is Fraction:
+            return {CONSTANT_KEY: expr}
+        if isinstance(expr, int | Fraction) and not isinstance(expr, bool):
             return {CONSTANT_KEY: Fraction(expr)}
     else:
         coerced = integral_fn(expr) if integral_fn is not None else expr
+        if type(coerced) is int:
+            return {CONSTANT_KEY: coerced}
         if isinstance(coerced, numbers.Integral) and not isinstance(coerced, bool):
             return {CONSTANT_KEY: int(coerced)}
 
+    zero: Any = _FRACTION_ZERO if rational else 0
+    one: Any = _FRACTION_ONE if rational else 1
     if isinstance(expr, prim.Variable):
         return {CONSTANT_KEY: zero, expr.name: one}
     if isinstance(expr, prim.Sum):
@@ -268,16 +289,21 @@ def affine_rational(expr: Any) -> dict[str, Fraction] | None:
 
 def is_positive_literal(expr: Any, *, integer_only: bool = False) -> bool:
     """Whether ``expr`` is a positive numeric literal (excluding ``bool``)."""
-    if isinstance(expr, bool):
+    cls = type(expr)
+    if cls is int:
+        return expr > 0
+    if cls is bool or isinstance(expr, bool):
         return False
     if integer_only:
-        if isinstance(expr, Fraction):
+        if cls is Fraction or isinstance(expr, Fraction):
             return expr.denominator == 1 and expr.numerator > 0
         return isinstance(expr, int) and expr > 0
+    if cls is float or cls is Fraction:
+        return expr > 0
     return isinstance(expr, int | float | Fraction) and expr > 0
 
 
-@functools.lru_cache(maxsize=64)
+@functools.lru_cache(maxsize=1024)
 def code_instructions(code: Any) -> tuple[tuple[Any, ...], dict[int, int]]:
     """Return ``(instructions, {offset: index})`` for a Python code object."""
     listing = tuple(dis.get_instructions(code))

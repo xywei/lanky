@@ -1,61 +1,4 @@
-"""Named conditions, and ``with``: the claims of a block hold under what it assumes.
-
-The design idea. Engineers give the conditions their results share a name:
-the CFL condition, an expansion point away from zero, a conforming mesh.
-lanky lets them write it once::
-
-    @condition
-    def away_from_zero(alpha: Complex, beta: Complex, nonzero: alpha != 0):
-        \"\"\"The expansion point alpha is not zero.\"\"\"
-
-
-    with away_from_zero as (alpha, beta, nonzero):
-
-        @claim
-        def line_taylor(a: Fn[Nat, Complex], first_term: alpha * a[1] == beta, ...) -> ...:
-            ...
-
-A condition is written like a claim with no goal and no body: typed
-variables and named conditions, and a docstring. It has two uses, as one
-object:
-
-- *As a hypothesis.* Called on values it says whether the condition holds:
-  ``away_from_zero(alpha=2, beta=1)`` is ``True``, and in an annotation, where
-  the values are symbolic, the call is the proposition itself, so that
-  ``ok: cfl(c, dt, h)`` is a hypothesis like any other, which brings the
-  variables' sorts with it and reads in the ledger as it is written.
-- *As a setting.* ``with away_from_zero as (alpha, beta, nonzero):`` binds the
-  condition's variables and named conditions, in its signature's order and
-  under its names, and every claim defined in the block holds under it: its
-  statement is the condition's variables and conditions, then its own. A
-  ``with`` block makes no new scope in Python, so the claims keep their
-  module-level names and are cited by them.
-
-A ``with`` statement can assume two more things, written the same way
-(:class:`Assuming`): another claim's conditions, ``with
-line_taylor.conditions as (a, first_term, ode):``, and a whole claim, ``with
-line_taylor as (a, first_term, ode):``, whose goal then holds in the block too,
-cited by the claim's name. A claim built on a whole claim rests on it, so that
-its row reads ``under line_taylor`` until line_taylor is proved, and nothing
-built on an unproved claim passes for proved.
-
-How it works. :meth:`Assuming.__enter__` reads the names the ``with``
-statement binds off its bytecode, refuses a count or a name other than the
-signature's, and sets a context variable that :class:`lanky.theory.Claim`
-reads when it is decorated (:func:`in_force`); :meth:`Assuming.__exit__`
-clears it. The names are bound to what lanky reads them as, a variable's
-:class:`~lanky.terms.Var` and a named condition's proposition, and each
-module-level binding is remembered (:func:`bound_by`), so that a claim
-defined after the block that still uses one is refused, with the block to put
-it in.
-
-A condition is a fact of the ledger too (:meth:`Condition.fact`): its row is
-the check that its conditions can hold at all, by draws, and is never
-``proved``, since a condition is assumed and not claimed. A claim the draws
-refute is tested against the file's conditions (:func:`suggested_conditions`),
-and one that excludes every failing draw is named, with the ``with`` line to
-write.
-"""
+"""Named conditions, and ``with``: the claims of a block hold under what it assumes."""
 
 from __future__ import annotations
 
@@ -63,14 +6,14 @@ import dis
 import inspect
 import os
 import sys
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import override as _override
 from lanky.terms import LogicalAnd, Var, evaluate, evaluate_annotations, render, truth_value
 
 __all__ = [
@@ -93,12 +36,7 @@ __all__ = [
 
 
 class ConditionNotMet(ValueError):
-    """A claim called at values where one of its conditions fails: the question does not apply.
-
-    Attributes:
-        claim: The name of the claim called.
-        condition: The name of the condition that fails.
-    """
+    """A claim called at values where one of its conditions fails: the question does not apply."""
 
     def __init__(self, message: str, claim: str, condition: str) -> None:
         super().__init__(message)
@@ -108,15 +46,7 @@ class ConditionNotMet(ValueError):
 
 @dataclass(frozen=True)
 class Under:
-    """One thing in force: what a ``with`` statement assumed, and what it bound.
-
-    Attributes:
-        condition: What is assumed (:class:`Assuming`): a :class:`Condition`,
-            a claim's :class:`Conditions`, or a whole claim.
-        values: ``(name, value)`` for each name the ``with`` statement bound,
-            in the signature's order: a variable's :class:`~lanky.terms.Var`
-            and a condition's proposition.
-    """
+    """One thing in force: what a ``with`` statement assumed, and what it bound."""
 
     condition: Any
     values: tuple[tuple[str, Any], ...]
@@ -152,28 +82,16 @@ def in_force() -> tuple[Under, ...]:
     return _IN_FORCE.get()
 
 
-@contextmanager
-def assuming_in_force(entries: tuple[Under, ...]) -> Iterator[None]:
+def assuming_in_force(entries: tuple[Under, ...]) -> Any:
     """Temporarily set ``entries`` as the active :func:`in_force` tuple."""
-    token = _IN_FORCE.set(entries)
-    try:
-        yield
-    finally:
-        _IN_FORCE.reset(token)
+    return _override(_IN_FORCE, entries)
 
 
 def assume_under(
     outer: Sequence[Under],
     items: Sequence[Assuming],
 ) -> tuple[Under, ...]:
-    """Validate and append ``items`` (from ``@claim(under=...)``) after ``outer``.
-
-    Applies the same composition rules as nested ``with`` statements: no
-    condition assumed twice, every condition an assumed claim or its
-    ``.conditions`` requires already in force (either from an enclosing
-    ``with`` block or earlier in ``under=``), and no name collision except a
-    shared variable declared with the same sort.
-    """
+    """Validate and append ``items`` (from ``@claim(under=...)``) after ``outer``."""
     active = list(outer)
     for assumed in items:
         active.append(assumed._make_under(active, via_with=False))
@@ -186,13 +104,7 @@ def anything_bound() -> bool:
 
 
 def bound_by(namespace: Mapping[str, Any], name: str) -> tuple[Any, str] | None:
-    """What a ``with`` statement assumed when it bound ``name`` in ``namespace``; or ``None``.
-
-    Asked of a module-level name a claim reads: after its block, ``alpha``
-    still holds what ``with away_from_zero as (alpha, beta, nonzero)`` bound
-    it to, and a claim that uses it outside the block is refused. A name the
-    module has bound to something else since is its own again.
-    """
+    """What a ``with`` statement assumed when it bound ``name`` in ``namespace``; or ``None``."""
     entry = _BOUND.get((id(namespace), name))
     if entry is None or entry[0] is not namespace:
         return None
@@ -243,24 +155,7 @@ def signature_text(fn: Any, names: Sequence[str], name: str) -> str:
 
 
 class Assuming:
-    """What a ``with`` statement can assume: a condition, a claim's conditions, a whole claim.
-
-    Each gives its parts the same way, so that the three read alike in a
-    claim's statement, in the ledger and in the refusals:
-
-    - ``names``: what ``as`` binds, every name of its signature in order;
-    - ``assumed_variables`` and ``assumed_hypotheses``: what it puts in the
-      statement of each claim in the block, a whole claim's goal among the
-      hypotheses, under the claim's name;
-    - ``label``: how a statement names it after ``under``;
-    - ``required``: what has to be in force already, the conditions a claim
-      holds under itself;
-    - ``rests_on``: the facts a claim in the block rests on for it, a whole
-      claim's own;
-    - ``source_fn``, ``snapshot``, ``annotation_keys`` and
-      ``world_parameters``: what the faithfulness check runs again, and
-      where (:mod:`lanky.faithful`).
-    """
+    """What a ``with`` statement can assume: a condition, a claim's conditions, a whole claim."""
 
     #: What a refusal calls it: ``with cfl``, a condition, has ``variables and conditions``.
     what = "variables and conditions"
@@ -336,20 +231,7 @@ class Assuming:
         return Under(self, tuple(values))
 
     def __enter__(self) -> tuple[Any, ...]:
-        """Put it in force, and bind its variables and named conditions.
-
-        The names the ``with`` statement binds are read off its bytecode
-        (:func:`_targets`), so that a count or a name other than the
-        signature's is refused here, with the signature, rather than left
-        to Python's unpacking, which would bind ``b`` to what ``beta`` means.
-
-        Raises:
-            TypeError: If the names are not the signature's, in its order; if
-                it is in force here already; if what it requires is not (a
-                claim's conditions, or a whole claim, under conditions of its
-                own); or if one of its names is another's in force, other than
-                a variable both declare with one sort.
-        """
+        """Put it in force, and bind its variables and named conditions."""
         names = self.names
         line = with_line(self)
         frame = sys._getframe(1)
@@ -439,23 +321,7 @@ class Assuming:
 
 
 class Condition(Assuming):
-    """A named condition, read off a typed Python function with no goal and no body.
-
-    Attributes:
-        variables: ``(name, sort)`` pairs, in signature order.
-        hypotheses: ``(name, proposition)`` pairs: the named conditions.
-        snapshot: What the annotations reach, copied when they were read, as
-            a claim's (:func:`lanky.faithful.capture`), which the
-            faithfulness check of a claim under the condition runs the
-            condition's annotations again in.
-
-    Raises:
-        TypeError: If the function has a return annotation (a statement with
-            a goal is a ``@claim``), a body, a parameter that is not a plain
-            name (``*args``, a default), a parameter annotated with a builtin
-            of Python's, or no parameter at all; or if it is defined inside a
-            ``with`` block.
-    """
+    """A named condition, read off a typed Python function with no goal and no body."""
 
     #: What the ledger calls its fact, and the first word of its id.
     noun = "condition"
@@ -594,17 +460,7 @@ class Condition(Assuming):
         return fact_id(self.noun, self.qualname, module=self.module, line=self.line)
 
     def fact(self) -> Any:
-        """The condition's row: whether its conditions can hold at all, never ``proved``.
-
-        Its term is ``True`` under the condition's variables and conditions,
-        and only the oracles that draw are asked about it
-        (:func:`lanky.check.establish`): a pass says the draws found values
-        where the conditions hold, and where none did, the stronger oracles
-        are asked whether they are inconsistent, as for any claim's
-        hypotheses, and a condition that can never hold is ``vacuous`` and
-        fails the check. A condition is assumed, not claimed, so nothing
-        proves it.
-        """
+        """The condition's row: whether its conditions can hold at all, never ``proved``."""
         from lanky.ledger import Fact, Status
         from lanky.terms import Forall
 
@@ -645,22 +501,7 @@ class Condition(Assuming):
     # {{{ as a hypothesis
 
     def __call__(self, *values: Any, **named: Any) -> Any:
-        """Whether the condition holds at these values; at symbolic ones, the proposition.
-
-        The values are the variables', by position or by name, as
-        ``cfl(c, dt, h)`` or ``cfl(c=1, dt=0.1, h=0.2)``. At concrete values
-        the answer is a ``bool``: every named condition holds there. Where a
-        value is symbolic, as in an annotation, ``ok: cfl(c, dt, h)``, the
-        answer is the named conditions with the values put in for the
-        variables, one proposition, which is how a claim's hypothesis
-        reads it. While the faithfulness check runs an annotation again at
-        drawn values, the condition's own annotations are run again too, so
-        that the check reaches what they say (:mod:`lanky.faithful`).
-
-        Raises:
-            TypeError: If a variable has no value, or two, or a value is given
-                for a named condition, which is what the call answers.
-        """
+        """Whether the condition holds at these values; at symbolic ones, the proposition."""
         arguments = self._arguments(values, named)
         if any(_holds_term(value) for value in arguments.values()):
             from lanky.induction import substitute
@@ -698,11 +539,7 @@ def _call_arguments(
     named: Mapping[str, Any],
     filled: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The value of each variable, from a call by position or by name.
-
-    ``filled`` holds the values a ``with`` block gives already, which the call
-    leaves out: its positional values are the rest, in order.
-    """
+    """The value of each variable, from a call by position or by name."""
     filled = dict(filled or {})
     names = [name for name, _ in variables if name not in filled]
     conditions = [name for name, _ in hypotheses]
@@ -753,24 +590,7 @@ def _holds_everywhere(
 
 
 def condition(fn: Any = None, /) -> Any:
-    """Read a typed function with no goal and no body as a :class:`Condition`, and register it.
-
-    Parameters annotated with sorts are the condition's variables, and
-    parameters annotated with propositions are its named conditions::
-
-        @condition
-        def cfl(nu: Real, stable: (0 <= nu) & (nu <= 1)):
-            \"\"\"The CFL condition: the Courant number is between 0 and 1.\"\"\"
-
-    ``cfl(nu=0.5)`` is then ``True``, ``ok: cfl(nu)`` is a hypothesis of any
-    claim, and the claims written under ``with cfl as (nu, stable):`` hold
-    under it. ``lanky check`` gives it a row of its own, the check that its
-    conditions can hold (:meth:`Condition.fact`).
-
-    Raises:
-        TypeError: For anything :class:`Condition` refuses, and for an
-            argument that is not a function: ``@condition`` takes none.
-    """
+    """Read a typed function with no goal and no body as a :class:`Condition`, and register it."""
     if fn is None:
         return condition
     if not callable(fn) or isinstance(fn, Assuming) or not hasattr(fn, "__code__"):
@@ -787,15 +607,7 @@ def condition(fn: Any = None, /) -> Any:
 
 
 class Conditions(Assuming):
-    """A claim's conditions, ``line_taylor.conditions``: its variables and named conditions.
-
-    The half of a claim before its goal, as one object. ``with
-    line_taylor.conditions as (a, first_term, ode):`` assumes them for the
-    claims of the block, which then hold under line_taylor's conditions and
-    not under its goal; ``line_taylor.conditions.ode`` is one of them, the
-    proposition as line_taylor states it; and ``line_taylor.conditions(a=...)``
-    says whether they hold at values, as a condition does.
-    """
+    """A claim's conditions, ``line_taylor.conditions``: its variables and named conditions."""
 
     def __init__(self, claim: Any) -> None:
         self.__dict__["claim"] = claim
@@ -857,15 +669,7 @@ class Conditions(Assuming):
         return _conjunction([prop for _, prop in self.assumed_hypotheses])
 
     def __getattr__(self, name: str) -> Any:
-        """``line_taylor.conditions.ode``: one condition, the proposition as the claim states it.
-
-        Only the claim's own: a condition of what the claim holds under is
-        that one's, and is named as such. Inside a proof that ``lanky
-        check`` runs, the run in progress answers: in the claim's own proof
-        it is the fact ``ode`` names there, which ``by(...)`` cites, and in
-        another claim's proof it is refused, since that claim's proof is
-        what assumes it.
-        """
+        """``line_taylor.conditions.ode``: one condition, the proposition as the claim states it."""
         if name.startswith("_"):
             raise AttributeError(name)
         claim = self.claim
@@ -906,15 +710,7 @@ class Conditions(Assuming):
         return self.claim.fn
 
     def __call__(self, *values: Any, **named: Any) -> Any:
-        """Whether the claim's own conditions hold at these values; at symbolic ones, them.
-
-        While the faithfulness check runs an annotation that calls them again
-        at drawn values, the claim's own annotations of them are run again
-        too, as a condition's are (:func:`lanky.faithful.rerun_condition`),
-        so that the check reaches what they say; for a claim under a ``with``
-        block, whose annotations read the block's names, they are answered
-        from the term.
-        """
+        """Whether the claim's own conditions hold at these values; at symbolic ones, them."""
         arguments = _call_arguments(
             self.__name__, self.assumed_variables, self.assumed_hypotheses, values, named
         )
@@ -946,21 +742,8 @@ class Conditions(Assuming):
 def suggested_conditions(
     claim: Any, conditions: Iterable[Any], samples: int = 200, seed: int = 0
 ) -> list[str]:
-    """The lines that name each condition of the file excluding every draw that refutes ``claim``.
-
-    The claim's statement is drawn as the property tester draws it, with its
-    goal's leading ``for`` variables drawn too, so that a condition on one of
-    them is tested where the goal failed. A condition fits when its variables
-    are among the drawn names, it is false at every failing draw, and it is
-    true at a draw that passed, so that it leaves something to claim. Each
-    fitting condition is named with the ``with`` line that puts the claim
-    under it::
-
-        The condition cfl in this file excludes every failing draw: put the claim
-        under with cfl as (nu, stable).
-
-    Nothing rests on it: the claim under the condition is checked again, as
-    any claim is.
+    """The lines that name each condition of the file excluding every draw that refutes
+    ``claim``.
     """
     from lanky.terms import Forall, exact_reading
     from lanky.testing import valid_draws
@@ -1049,17 +832,7 @@ _STORES = frozenset({"STORE_NAME", "STORE_GLOBAL", "STORE_FAST", "STORE_DEREF"})
 
 
 def _targets(frame: Any) -> list[str] | str | None:
-    """The names the ``with`` statement running in ``frame`` binds; ``None`` where unreadable.
-
-    ``with away_from_zero as (alpha, beta, nonzero):`` is ``["alpha", "beta",
-    "nonzero"]``; ``with away_from_zero as s:`` is ``"s"`` and ``with
-    away_from_zero:`` is ``""``. The frame is stopped at the instruction that
-    calls ``__enter__`` (``BEFORE_WITH`` on Python 3.12 and 3.13, a ``CALL``
-    after them), and the instructions after it store what it returns: an
-    ``UNPACK_SEQUENCE`` and a store per name, a single store, or a
-    ``POP_TOP``. A target of another shape, ``(a, *rest)`` or ``obj.x``, is
-    ``None`` and left to Python, which unpacks it as it says.
-    """
+    """The names the ``with`` statement running in ``frame`` binds; ``None`` where unreadable."""
     if frame is None:
         return None
     try:

@@ -1,94 +1,10 @@
-"""Exact reals for the property tester: rationals, and enclosures where they stop.
-
-The design idea. Lean reads a statement over ``Real`` in ``ℝ``, and the property
-tester used to read it in floating point, so an identity that holds only up to
-rounding was refuted by the one and proved by the other: ``exp(x + y) ==
-exp(x) * exp(y)`` and ``(x + 0.1) - 0.1 == x`` were both refuted (#33). A
-refutation is meant to be as definite as a proof, and a rounding error is no
-counterexample, so the tester reads real numbers exactly.
-
-A draw of ``Real`` is a :class:`~fractions.Fraction`, whatever its exactness
-class, and a draw of ``Complex`` is a :class:`ComplexValue` with two fractions
-for parts. Ring arithmetic and true division are exact on them, which is all
-that ``(x + 0.1) - 0.1 == x`` and ``x / y * y == x`` need. A float literal is the
-rational number Python holds, as the Lean printer reads it, and a complex
-literal is its two parts read the same way (:func:`exact`); ``n / 2`` of an
-integer is the fraction (:func:`quotient`).
-
-Where the rationals stop, at ``exp``, ``log`` and ``sqrt`` and the complex
-``exp`` (:func:`elementary`), a value is *enclosed*: an :class:`Interval` is a
-closed interval with rational endpoints that contains the real number it stands
-for, and arithmetic on one gives an interval that contains the result. The
-endpoints are rounded outward to :data:`PRECISION` significant bits, which
-keeps the arithmetic cheap and the enclosure rigorous. A value that is rational
-after all is given exactly: ``exp(0)`` is ``1``, ``log(1)`` is ``0`` and
-``sqrt(9/4)`` is ``3/2``.
-
-A comparison with an enclosure in it has three answers (:func:`compare`). When
-the enclosures prove it, it is true; when they exclude it, it is false, and
-that is a counterexample as definite as a proof; when they straddle it, they
-say neither, and the draw decides nothing. An equality needs one more rule.
-Two enclosures can never show two transcendental numbers equal, so
-``exp(x + y) == exp(x) * exp(y)`` would be undecided at every draw. Where the
-statement asserts an equality, standing ``POSITIVE``
-(:class:`lanky.terms.Polarity`), agreement to within narrow enclosures
-(:func:`agree`) counts as holding: that is evidence, which is what ``TESTED``
-means, as a sampled universal that held at every draw is. Anywhere else, under
-a negation, in a hypothesis or a guard, or used as a value, the ``True`` would
-be used as a certainty, and the draw is undecided. An order that the
-enclosures straddle is undecided wherever it stands.
-
-One enclosure is one real number. The exponential of an argument is computed
-once and cached, so ``exp(x) == exp(y)`` at a draw where ``x`` and ``y`` are
-the same fraction compares one enclosure with itself, and that is equal for
-certain, which Python's containers take for granted as well. So is an
-operation on enclosures: ``2 * exp(x)`` computed twice at one draw is one
-object, which is what lets a table the tester fills from the definition
-``f(i) == 2 * exp(x)`` satisfy that definition when it is read back as a
-hypothesis. An enclosure less itself is ``0``, and over itself ``1``, and
-``exp(x) - exp(x)``, which pymbolic evaluates as ``exp(x) + (-1) * exp(x)``,
-is ``0`` as well.
-
-An infinity or a NaN is a float and no real number, and a complex number with
-one for a part is no complex number either. An enclosure is below ``inf`` for
-certain, and a NaN equals nothing, as Python compares them, but arithmetic
-with either, or a function of either, leaves the draw undecided.
-
-The complex logarithm and square root are Python's principal branches, as
-``cmath`` computes them: ``log z`` is ``log|z| + i atan2(im z, re z)``, its
-imaginary part enclosed with an arctangent series and ``π`` from Machin's
-formula, and ``sqrt z`` is the principal root, exact where it is rational
-(``sqrt(-3 + 4i)`` is ``1 + 2i``). Both have their branch cut on the
-non-positive real axis, where ``cmath`` picks a side by the sign of a zero
-imaginary part (``log(complex(-1, -0.0))`` is ``-πi``, and ``log(complex(-1,
-0.0))`` is ``πi``). An exact number has no signed zero, so an argument on the
-cut, or one whose enclosure meets it, is undecided: which side Python would
-take is not known there, and that is the only place where it matters.
-
-What is not enclosed is left undecided, never guessed: a complex logarithm or
-square root on its branch cut, an exponential, a cosine or a sine of an
-argument beyond :data:`EXP_LIMIT`, and a complex power that is not an integer
-power. A negative number to a power that is not an integer is the complex
-number Python answers with, its principal value, ``(-8) ** (1/3)`` being ``1 +
-√3 i`` (:func:`power`). A logarithm or a square root outside its Python
-domain raises :class:`~lanky.terms.UndefinedValue`, as Python's functions do,
-which is the gap to Mathlib's total functions that :mod:`lanky.semantics`
-notes, and so does the logarithm of a complex zero; an argument whose
-enclosure reaches the edge of the domain is undecided, since which side it is
-on is not known.
-
-Nothing here changes what a file computes when it runs: ``lanky.exp(0.5)`` at a
-number is Python's float, and so is :func:`lanky.terms.evaluate` at floats. The
-exact reading is the property tester's, and :func:`lanky.terms.exact_reading`
-turns it on.
-"""
+"""Exact reals for the property tester: rationals, and interval enclosures where they stop."""
 
 from __future__ import annotations
 
 import functools
 import math
 import numbers
-from collections import OrderedDict
 from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
@@ -133,7 +49,7 @@ EXP_LIMIT = 2**14
 
 #: The bits a series is summed with beyond :data:`PRECISION`, which absorb its
 #: rounding before the result is rounded outward.
-_GUARD = 32
+_GUARD = 20
 
 #: ``log 2`` to about sixteen digits, used only to pick the multiple of it to
 #: take out of an exponent: any multiple is sound, and this one leaves a small
@@ -144,42 +60,72 @@ _LN2_NEAR = Fraction(0.6931471805599453)
 # {{{ rounding
 
 
-def _floor_scaled(q: Fraction, shift: int) -> int:
-    """``floor(q * 2**shift)``."""
-    if shift >= 0:
-        return (q.numerator << shift) // q.denominator
-    return q.numerator // (q.denominator << -shift)
+_OBJ_NEW = object.__new__
+
+
+def _make_frac(num: int, den: int) -> Fraction:
+    f = _OBJ_NEW(Fraction)
+    f._numerator = num
+    f._denominator = den
+    return f
+
+
+_FROM_COPRIME = _make_frac if hasattr(Fraction(1, 2), "_numerator") else getattr(
+    Fraction, "_from_coprime_ints", Fraction
+)
+_F0 = _FROM_COPRIME(0, 1)
+_F1 = _FROM_COPRIME(1, 1)
+_FM1 = _FROM_COPRIME(-1, 1)
+_SMALL_FRAC: dict[int, Fraction] = {k: _FROM_COPRIME(k, 1) for k in range(-64, 65)}
+
+
+def _int_frac(n: int) -> Fraction:
+    return _SMALL_FRAC.get(n) or _FROM_COPRIME(n, 1)
 
 
 def _dyadic(mantissa: int, shift: int) -> Fraction:
-    """``mantissa / 2**shift``."""
-    if shift >= 0:
-        return Fraction(mantissa, 1 << shift)
-    return Fraction(mantissa << -shift)
+    """``mantissa / 2**shift`` reduced via trailing-zero bit-shift (no GCD)."""
+    if mantissa == 0:
+        return _F0
+    if shift <= 0:
+        return _FROM_COPRIME(mantissa << -shift, 1)
+    tz = (mantissa & -mantissa).bit_length() - 1
+    if tz >= shift:
+        return _FROM_COPRIME(mantissa >> shift, 1)
+    return _FROM_COPRIME(mantissa >> tz, 1 << (shift - tz))
+
+
+def _round_ratio(num: int, den: int, up: bool, bits: int = PRECISION) -> Fraction:
+    """Round ``num / den`` (``den > 0``) outward to ``bits`` significant bits without GCD."""
+    if num == 0:
+        return _F0
+    if den == 1:
+        return _FROM_COPRIME(num, 1)
+    if (den & (den - 1)) == 0:
+        s = den.bit_length() - 1
+        drop = num.bit_length() - bits
+        if drop <= 0:
+            return _dyadic(num, s)
+        m = -((-num) >> drop) if up else (num >> drop)
+        return _dyadic(m, s - drop)
+    shift = bits - (num.bit_length() - den.bit_length())
+    if up:
+        m = -((-num << shift) // den) if shift >= 0 else -(-num // (den << -shift))
+    else:
+        m = (num << shift) // den if shift >= 0 else num // (den << -shift)
+    return _dyadic(m, shift)
 
 
 def _round(q: Fraction, up: bool, bits: int = PRECISION) -> Fraction:
-    """``q`` rounded outward to ``bits`` significant bits: up when ``up``, down otherwise.
-
-    A rational that is short already is kept as it is, so that an endpoint such
-    as ``1/3`` stays exact; only a long one is rounded, and always in the
-    direction that keeps the number inside the interval.
-    """
-    if q.numerator.bit_length() + q.denominator.bit_length() <= 2 * bits:
+    """Round ``q`` outward to ``bits`` significant bits (up when ``up``, else down)."""
+    num, den = q._numerator, q._denominator
+    if num.bit_length() + den.bit_length() <= 2 * bits + 2:
         return q
-    shift = bits - (q.numerator.bit_length() - q.denominator.bit_length())
-    if up:
-        return _dyadic(-_floor_scaled(-q, shift), shift)
-    return _dyadic(_floor_scaled(q, shift), shift)
+    return _round_ratio(num, den, up, bits)
 
 
 def describe(q: Any, spec: str = "") -> str:
-    """A number for a reason or a repr.
-
-    A short rational is written as one, ``3/2``; a long one as the float
-    nearest it, formatted by ``spec`` when one is given, or as a power of two
-    when it is too large or too small for a float. An enclosure is its repr.
-    """
+    """A number for a reason or a repr."""
     if isinstance(q, Interval | ComplexValue):
         return repr(q)
     if isinstance(q, numbers.Rational):
@@ -210,14 +156,16 @@ def _text(q: Any) -> str:
 
 
 def _rational(value: Any) -> Fraction | None:
-    """A real number that is not an enclosure, as the rational it is; ``None`` otherwise.
-
-    A float is the rational number it holds, as the Lean printer reads one. An
-    infinity and a NaN are not real numbers, and neither is anything that is
-    not a number.
-    """
-    if isinstance(value, Fraction):
+    """Return ``value`` as a ``Fraction`` if it is a finite real (non-enclosure), else ``None``."""
+    cls = type(value)
+    if cls is Fraction:
         return value
+    if cls is int:
+        return _int_frac(value)
+    if cls is float:
+        return Fraction(value) if math.isfinite(value) else None
+    if cls is bool:
+        return _F1 if value else _F0
     if isinstance(value, numbers.Rational):
         return Fraction(int(value.numerator), int(value.denominator))
     if isinstance(value, numbers.Real):
@@ -227,7 +175,14 @@ def _rational(value: Any) -> Fraction | None:
 
 
 def _bounds(value: Any) -> tuple[Fraction, Fraction] | None:
-    """A real number as the endpoints of an enclosure of it, or ``None`` for anything else."""
+    cls = type(value)
+    if cls is Interval:
+        return value.lo, value.hi
+    if cls is Fraction:
+        return value, value
+    if cls is int:
+        f = _int_frac(value)
+        return f, f
     if isinstance(value, Interval):
         return value.lo, value.hi
     q = _rational(value)
@@ -235,7 +190,11 @@ def _bounds(value: Any) -> tuple[Fraction, Fraction] | None:
 
 
 def _nonfinite(value: Any) -> bool:
-    """Whether ``value`` is a float infinity or NaN, or a complex number with one for a part."""
+    cls = type(value)
+    if cls is int or cls is Fraction or cls is Interval or cls is bool:
+        return False
+    if cls is float:
+        return not math.isfinite(value)
     if isinstance(value, complex):
         return not (math.isfinite(value.real) and math.isfinite(value.imag))
     return (
@@ -246,7 +205,11 @@ def _nonfinite(value: Any) -> bool:
 
 
 def _is_nan(value: Any) -> bool:
-    """Whether ``value`` is a real float NaN."""
+    cls = type(value)
+    if cls is float:
+        return math.isnan(value)
+    if cls is int or cls is Fraction or cls is Interval or cls is bool:
+        return False
     return isinstance(value, numbers.Real) and _nonfinite(value) and math.isnan(float(value))
 
 
@@ -260,12 +223,7 @@ def _no_infinity(value: Any) -> Undecided:
 
 
 def _operand(value: Any) -> tuple[Fraction, Fraction] | None:
-    """The other operand of an enclosure's arithmetic as its bounds, ``None`` if no number.
-
-    Raises:
-        Undecided: For an infinity or a NaN (:func:`_nonfinite`), which Python
-            would compute with and the exact reading does not.
-    """
+    """The other operand of an enclosure's arithmetic as its bounds, ``None`` if no number."""
     bounds = _bounds(value)
     if bounds is None and _nonfinite(value):
         raise _no_infinity(value)
@@ -273,12 +231,7 @@ def _operand(value: Any) -> tuple[Fraction, Fraction] | None:
 
 
 def _real(value: Any) -> Fraction | Interval:
-    """A real number as a rational or an enclosure.
-
-    Raises:
-        Undecided: If ``value`` is an infinity or a NaN (:func:`_nonfinite`).
-        TypeError: If ``value`` is not a real number.
-    """
+    """A real number as a rational or an enclosure."""
     if isinstance(value, Interval):
         return value
     q = _rational(value)
@@ -290,11 +243,7 @@ def _real(value: Any) -> Fraction | Interval:
 
 
 def _complex_operand(value: Any) -> tuple[Any, Any] | None:
-    """The other operand of a complex number's arithmetic as its parts, ``None`` if no number.
-
-    Raises:
-        Undecided: For a number with an infinity or a NaN in it (:func:`_nonfinite`).
-    """
+    """The other operand of a complex number's arithmetic as its parts, ``None`` if no number."""
     parts = _parts(value)
     if parts is None and _nonfinite(value):
         raise _no_infinity(value)
@@ -329,17 +278,17 @@ def _is_zero(value: Any) -> bool:
 
 
 def exact(value: Any) -> Any:
-    """A constant of a term as the exact reading takes it.
-
-    An integer is itself. A finite float is the rational number it holds, and a
-    complex number with finite parts a :class:`ComplexValue` of them, which is
-    how the Lean printer reads both. Anything else is left as it is.
-    """
-    if isinstance(value, numbers.Rational):
+    """Return ``value`` in exact reading (floats -> ``Fraction``, complex -> ``ComplexValue``)."""
+    cls = type(value)
+    if cls is int or cls is Fraction or cls is bool:
         return value
-    if isinstance(value, complex):
+    if cls is float:
+        return Fraction(value) if math.isfinite(value) else value
+    if cls is complex:
         parts = _parts(value)
         return value if parts is None else ComplexValue(*parts)
+    if isinstance(value, numbers.Rational):
+        return value
     if isinstance(value, numbers.Real):
         q = _rational(value)
         return value if q is None else q
@@ -354,63 +303,61 @@ def exact(value: Any) -> Any:
 
 def _enclosure(lo: Fraction, hi: Fraction, bits: int = PRECISION) -> Fraction | Interval:
     """The number ``[lo, hi]`` encloses, rounded outward: the rational itself when they meet."""
-    if lo == hi:
+    if lo.numerator == hi.numerator and lo.denominator == hi.denominator:
         return lo
     return Interval(_round(lo, False, bits), _round(hi, True, bits))
 
 
-#: The results of the arithmetic and the functions of enclosures, by operation
-#: and operands, so that one operation on the same numbers gives one object
-#: (see the module docstring). The operands are kept with the result, so that
-#: no ``id`` in a key is taken by another object while the key is here.
-_RESULTS: OrderedDict[tuple[Any, ...], tuple[Any, tuple[Any, ...]]] = OrderedDict()
-
-#: How many results :data:`_RESULTS` keeps, the least recently used going first.
-#: A result it has let go is computed again as another object, which only
-#: decides less: two objects compare by their endpoints.
+_RESULTS: dict[tuple[Any, ...], tuple[Any, tuple[Any, ...]]] = {}
 _RESULTS_KEPT = 1 << 14
-
-#: The operations whose operands can be taken in either order.
 _COMMUTATIVE = frozenset(("+", "*"))
 
-#: The bounds of ``0``, ``1`` and ``-1``: adding the first or multiplying by the
-#: second gives an enclosure's own object back, and multiplying by the third its
-#: negation's.
-_ZERO = (Fraction(0), Fraction(0))
-_ONE = (Fraction(1), Fraction(1))
-_MINUS_ONE = (Fraction(-1), Fraction(-1))
 
-
-def _identity(value: Any) -> tuple[str, Any]:
-    """An operand as part of a key: an enclosure by the object, a rational by its value."""
+def _identity(value: Any) -> tuple[Any, ...]:
+    cls = type(value)
+    if cls is Interval:
+        return (0, id(value))
+    if cls is Fraction:
+        return (1, value.numerator, value.denominator)
+    if cls is int:
+        return (1, value, 1)
     if isinstance(value, Interval):
-        return ("enclosure", id(value))
-    return ("rational", _rational(value))
+        return (0, id(value))
+    q = _rational(value)
+    return (1, q.numerator, q.denominator) if q is not None else (2, id(value))
+
+
+def _key2(operation: str, a: Any, b: Any) -> tuple[Any, ...]:
+    k0, k1 = _identity(a), _identity(b)
+    if operation in _COMMUTATIVE and k1 < k0:
+        return (operation, k1, k0)
+    return (operation, k0, k1)
+
+
+def _store(key: tuple[Any, ...], result: Any, operands: tuple[Any, ...]) -> Any:
+    _RESULTS[key] = (result, operands)
+    if len(_RESULTS) > _RESULTS_KEPT:
+        for old in list(_RESULTS)[: _RESULTS_KEPT >> 2]:
+            _RESULTS.pop(old, None)
+    return result
 
 
 def _once(operation: str, operands: tuple[Any, ...], compute: Callable[[], Any]) -> Any:
-    """``compute()``, as the one object an operation on these operands gives.
-
-    An enclosure is one number, and an operation on the same numbers is one
-    number too, so it is given as one object. Without that, a table the tester
-    fills from a definition such as ``f(i) == 2 * exp(x)`` holds one enclosure
-    and the definition, read again as a hypothesis, computes another with the
-    same endpoints, which is no certain equality, and every draw that sets
-    ``f`` from ``exp`` is left undecided.
-    """
-    keys = tuple(_identity(operand) for operand in operands)
-    if operation in _COMMUTATIVE:
-        keys = tuple(sorted(keys))
-    key = (operation, *keys)
+    """Cache enclosure operations by operand identity so repeated ops yield one object."""
+    n = len(operands)
+    if n == 2:
+        key = _key2(operation, operands[0], operands[1])
+    elif n == 1:
+        key = (operation, _identity(operands[0]))
+    else:
+        keys = tuple(_identity(operand) for operand in operands)
+        if operation in _COMMUTATIVE:
+            keys = tuple(sorted(keys))
+        key = (operation, *keys)
     found = _RESULTS.get(key)
     if found is not None:
-        _RESULTS.move_to_end(key)
         return found[0]
-    result = compute()
-    _RESULTS[key] = (result, operands)
-    while len(_RESULTS) > _RESULTS_KEPT:
-        _RESULTS.popitem(last=False)
-    return result
+    return _store(key, compute(), operands)
 
 
 def _negation(value: Interval) -> Interval:
@@ -426,41 +373,123 @@ def _negates(a: Interval, b: Interval) -> bool:
     return found is not None and found[0] is b
 
 
+def _add_round(a: Fraction, b: Fraction, up: bool) -> Fraction:
+    an, ad, bn, bd = a._numerator, a._denominator, b._numerator, b._denominator
+    if ad == bd:
+        return _round_ratio(an + bn, ad, up)
+    return _round_ratio(an * bd + bn * ad, ad * bd, up)
+
+
+def _sub_round(a: Fraction, b: Fraction, up: bool) -> Fraction:
+    an, ad, bn, bd = a._numerator, a._denominator, b._numerator, b._denominator
+    if ad == bd:
+        return _round_ratio(an - bn, ad, up)
+    return _round_ratio(an * bd - bn * ad, ad * bd, up)
+
+
+def _mul_round(a: Fraction, b: Fraction, up: bool) -> Fraction:
+    return _round_ratio(a._numerator * b._numerator, a._denominator * b._denominator, up)
+
+
+def _div_round(a: Fraction, b: Fraction, up: bool) -> Fraction:
+    num = a._numerator * b._denominator
+    den = a._denominator * b._numerator
+    if den < 0:
+        num, den = -num, -den
+    return _round_ratio(num, den, up)
+
+
+def _enclosure_raw(lo: Fraction, hi: Fraction) -> Fraction | Interval:
+    if lo._numerator == hi._numerator and lo._denominator == hi._denominator:
+        return lo
+    obj = _OBJ_NEW(Interval)
+    obj.lo = lo
+    obj.hi = hi
+    return obj
+
+
+def _enclosure_mul(a0: Fraction, a1: Fraction, b0: Fraction, b1: Fraction) -> Fraction | Interval:
+    if a0._numerator >= 0 and b0._numerator >= 0:
+        return _enclosure_raw(_mul_round(a0, b0, False), _mul_round(a1, b1, True))
+    if a1._numerator <= 0 and b1._numerator <= 0:
+        return _enclosure_raw(_mul_round(a1, b1, False), _mul_round(a0, b0, True))
+    if a0._numerator >= 0 and b1._numerator <= 0:
+        return _enclosure_raw(_mul_round(a1, b0, False), _mul_round(a0, b1, True))
+    if a1._numerator <= 0 and b0._numerator >= 0:
+        return _enclosure_raw(_mul_round(a0, b1, False), _mul_round(a1, b0, True))
+    return _enclosure(*_product((a0, a1), (b0, b1)))
+
+
+def _enclosure_div(a0: Fraction, a1: Fraction, b0: Fraction, b1: Fraction) -> Fraction | Interval:
+    if b0._numerator <= 0 <= b1._numerator:
+        if b0._numerator == 0 and b1._numerator == 0:
+            raise ZeroDivisionError("division by zero")
+        raise Undecided(
+            f"the divisor is enclosed in [{describe(b0)}, {describe(b1)}], which contains "
+            "zero, so whether this divides by zero is not known at this draw"
+        )
+    if b0._numerator > 0:
+        if a0._numerator >= 0:
+            return _enclosure_raw(_div_round(a0, b1, False), _div_round(a1, b0, True))
+        if a1._numerator <= 0:
+            return _enclosure_raw(_div_round(a0, b0, False), _div_round(a1, b1, True))
+    elif b1._numerator < 0:
+        if a0._numerator >= 0:
+            return _enclosure_raw(_div_round(a1, b1, False), _div_round(a0, b0, True))
+        if a1._numerator <= 0:
+            return _enclosure_raw(_div_round(a1, b0, False), _div_round(a0, b1, True))
+    return _enclosure(*_quotient((a0, a1), (b0, b1)))
+
+
 def _product(
     a: tuple[Fraction, Fraction], b: tuple[Fraction, Fraction]
 ) -> tuple[Fraction, Fraction]:
     """The endpoints of the product of two enclosures."""
-    corners = (a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1])
-    return min(corners), max(corners)
+    a0, a1 = a
+    b0, b1 = b
+    if a0.numerator >= 0 and b0.numerator >= 0:
+        return a0 * b0, a1 * b1
+    if a1.numerator <= 0 and b1.numerator <= 0:
+        return a1 * b1, a0 * b0
+    if a0.numerator >= 0 and b1.numerator <= 0:
+        return a1 * b0, a0 * b1
+    if a1.numerator <= 0 and b0.numerator >= 0:
+        return a0 * b1, a1 * b0
+    c0, c1, c2, c3 = a0 * b0, a0 * b1, a1 * b0, a1 * b1
+    lo = c0 if c0 < c1 else c1
+    if c2 < lo:
+        lo = c2
+    if c3 < lo:
+        lo = c3
+    hi = c0 if c0 > c1 else c1
+    if c2 > hi:
+        hi = c2
+    if c3 > hi:
+        hi = c3
+    return lo, hi
 
 
 def _quotient(
     a: tuple[Fraction, Fraction], b: tuple[Fraction, Fraction]
 ) -> tuple[Fraction, Fraction]:
-    """The endpoints of the quotient of two enclosures.
-
-    Raises:
-        ZeroDivisionError: If the divisor is exactly zero, as Python raises.
-        Undecided: If the divisor's enclosure contains zero, so that whether
-            this divides by zero is not known.
-    """
+    """The endpoints of the quotient of two enclosures."""
     lo, hi = b
-    if lo <= 0 <= hi:
-        if lo == hi:
+    if lo._numerator <= 0 <= hi._numerator:
+        if lo._numerator == 0 and hi._numerator == 0:
             raise ZeroDivisionError("division by zero")
         raise Undecided(
             f"the divisor is enclosed in [{describe(lo)}, {describe(hi)}], which contains "
             "zero, so whether this divides by zero is not known at this draw"
         )
-    return _product(a, (1 / hi, 1 / lo))
+    hn, hd = hi._numerator, hi._denominator
+    ln, ld = lo._numerator, lo._denominator
+    rhi = _FROM_COPRIME(hd, hn) if hn > 0 else _FROM_COPRIME(-hd, -hn)
+    rlo = _FROM_COPRIME(ld, ln) if ln > 0 else _FROM_COPRIME(-ld, -ln)
+    return _product(a, (rhi, rlo))
 
 
 def _power_bound(q: Fraction, k: int, up: bool) -> Fraction:
-    """A bound on ``q ** k`` for ``k >= 1``: from above when ``up``, from below otherwise.
-
-    The power is taken by repeated squaring, rounding outward at every step, so
-    that a high power of a long endpoint does not grow its digits unrounded.
-    """
+    """A bound on ``q ** k`` for ``k >= 1``: from above when ``up``, from below otherwise."""
     if q < 0 and k % 2:
         return -_power_bound(-q, k, not up)
     base, result = abs(q), Fraction(1)
@@ -489,11 +518,7 @@ def _integer_power(bounds: tuple[Fraction, Fraction], k: int) -> Fraction | Inte
 
 
 def _floor(value: Any) -> int:
-    """The floor of a number, which an enclosure has only when it lies between two integers.
-
-    Raises:
-        Undecided: If the enclosure contains an integer inside it.
-    """
+    """The floor of a number, which an enclosure has only when it lies between two integers."""
     lo, hi = _bounds(value)
     if math.floor(lo) != math.floor(hi):
         raise Undecided(
@@ -503,23 +528,12 @@ def _floor(value: Any) -> int:
 
 
 class Interval:
-    """An enclosure of one real number: the closed interval ``[lo, hi]``, with ``lo < hi``.
-
-    Its arithmetic is interval arithmetic, with integers, fractions, floats (as
-    the rationals they hold) and other intervals, and every result contains the
-    number the operation gives. A result whose endpoints meet is that rational
-    number, not an interval. Its comparisons are the three-valued ones of
-    :func:`compare`, and a comparison the endpoints do not settle raises
-    :class:`~lanky.terms.Undecided`. It is not a truth value, and it has no
-    float: an enclosure is converted to nothing that would quietly round it.
-    Equality and hashing go by identity otherwise, since one interval object is
-    one number and two with the same endpoints need not be.
-    """
+    """An enclosure of one real number: the closed interval ``[lo, hi]``, with ``lo < hi``."""
 
     __slots__ = ("hi", "lo")
 
     def __init__(self, lo: Fraction, hi: Fraction) -> None:
-        if not lo < hi:
+        if lo.numerator * hi.denominator >= hi.numerator * lo.denominator:
             raise ValueError(f"an enclosure needs lo < hi, not [{lo}, {hi}]")
         self.lo = lo
         self.hi = hi
@@ -535,72 +549,143 @@ class Interval:
 
     def __add__(self, other: Any) -> Any:
         """Enclose ``self + other``: ``self`` plus ``0`` is itself, and plus ``-self`` is ``0``."""
+        ot = type(other)
+        if ot is Interval:
+            a, b_id = id(self), id(other)
+            key: tuple[Any, ...] = (
+                ("+", (0, a), (0, b_id)) if a <= b_id else ("+", (0, b_id), (0, a))
+            )
+            found = _RESULTS.get(key)
+            if found is not None:
+                return found[0]
+            if _negates(self, other):
+                return _F0
+            res = _enclosure_raw(
+                _add_round(self.lo, other.lo, False), _add_round(self.hi, other.hi, True)
+            )
+            return _store(key, res, (self, other))
+        if ot is int:
+            if other == 0:
+                return self
+            key = ("+", (0, id(self)), (1, other, 1))
+            found = _RESULTS.get(key)
+            if found is not None:
+                return found[0]
+            f = _int_frac(other)
+            res = _enclosure_raw(_add_round(self.lo, f, False), _add_round(self.hi, f, True))
+            return _store(key, res, (self, other))
         b = _operand(other)
         if b is None:
             return NotImplemented
-        if b == _ZERO:
+        if b[0] is b[1] and b[0]._numerator == 0:
             return self
-        if isinstance(other, Interval) and _negates(self, other):
-            return Fraction(0)
-        return _once("+", (self, other), lambda: _enclosure(self.lo + b[0], self.hi + b[1]))
+        key = _key2("+", self, other)
+        found = _RESULTS.get(key)
+        if found is not None:
+            return found[0]
+        res = _enclosure_raw(_add_round(self.lo, b[0], False), _add_round(self.hi, b[1], True))
+        return _store(key, res, (self, other))
 
     __radd__ = __add__
 
     def __sub__(self, other: Any) -> Any:
         """Enclose ``self - other``; an enclosure less itself is ``0``, as one number is."""
         if other is self:
-            return Fraction(0)
+            return _F0
         b = _operand(other)
         if b is None:
             return NotImplemented
-        if b == _ZERO:
+        if b[0] is b[1] and b[0]._numerator == 0:
             return self
-        return _once("-", (self, other), lambda: _enclosure(self.lo - b[1], self.hi - b[0]))
+        key = _key2("-", self, other)
+        found = _RESULTS.get(key)
+        if found is not None:
+            return found[0]
+        res = _enclosure_raw(_sub_round(self.lo, b[1], False), _sub_round(self.hi, b[0], True))
+        return _store(key, res, (self, other))
 
     def __rsub__(self, other: Any) -> Any:
         """Enclose ``other - self``."""
         b = _operand(other)
         if b is None:
             return NotImplemented
-        if b == _ZERO:
+        if b[0] is b[1] and b[0]._numerator == 0:
             return -self
-        return _once("r-", (self, other), lambda: _enclosure(b[0] - self.hi, b[1] - self.lo))
+        key = _key2("r-", self, other)
+        found = _RESULTS.get(key)
+        if found is not None:
+            return found[0]
+        res = _enclosure_raw(_sub_round(b[0], self.hi, False), _sub_round(b[1], self.lo, True))
+        return _store(key, res, (self, other))
 
     def __mul__(self, other: Any) -> Any:
         """Enclose ``self * other``: ``self`` times ``1`` is itself, times ``-1`` is ``-self``."""
+        ot = type(other)
+        if ot is Interval:
+            a, b_id = id(self), id(other)
+            key: tuple[Any, ...] = (
+                ("*", (0, a), (0, b_id)) if a <= b_id else ("*", (0, b_id), (0, a))
+            )
+            found = _RESULTS.get(key)
+            if found is not None:
+                return found[0]
+            return _store(
+                key, _enclosure_mul(self.lo, self.hi, other.lo, other.hi), (self, other)
+            )
         b = _operand(other)
         if b is None:
             return NotImplemented
-        if b == _ONE:
-            return self
-        if b == _MINUS_ONE:
-            return -self
-        return _once("*", (self, other), lambda: _enclosure(*_product((self.lo, self.hi), b)))
+        if b[0] is b[1]:
+            bn, bd = b[0]._numerator, b[0]._denominator
+            if bn == bd:
+                return self
+            if bn == -bd:
+                return -self
+        key = _key2("*", self, other)
+        found = _RESULTS.get(key)
+        if found is not None:
+            return found[0]
+        return _store(key, _enclosure_mul(self.lo, self.hi, b[0], b[1]), (self, other))
 
     __rmul__ = __mul__
 
     def __truediv__(self, other: Any) -> Any:
-        """Enclose ``self / other`` (see :func:`_quotient` for a divisor near zero).
-
-        An enclosure over itself is ``1`` where the enclosure excludes zero.
-        """
-        if other is self and not self.lo <= 0 <= self.hi:
-            return Fraction(1)
+        """Enclose ``self / other`` (see :func:`_quotient` for a divisor near zero)."""
+        if other is self and not self.lo._numerator <= 0 <= self.hi._numerator:
+            return _F1
+        if type(other) is Interval:
+            key: tuple[Any, ...] = ("/", (0, id(self)), (0, id(other)))
+            found = _RESULTS.get(key)
+            if found is not None:
+                return found[0]
+            return _store(
+                key, _enclosure_div(self.lo, self.hi, other.lo, other.hi), (self, other)
+            )
         b = _operand(other)
         if b is None:
             return NotImplemented
-        if b == _ONE:
-            return self
-        if b == _MINUS_ONE:
-            return -self
-        return _once("/", (self, other), lambda: _enclosure(*_quotient((self.lo, self.hi), b)))
+        if b[0] is b[1]:
+            bn, bd = b[0]._numerator, b[0]._denominator
+            if bn == bd:
+                return self
+            if bn == -bd:
+                return -self
+        key = _key2("/", self, other)
+        found = _RESULTS.get(key)
+        if found is not None:
+            return found[0]
+        return _store(key, _enclosure_div(self.lo, self.hi, b[0], b[1]), (self, other))
 
     def __rtruediv__(self, other: Any) -> Any:
         """Enclose ``other / self``."""
         b = _operand(other)
         if b is None:
             return NotImplemented
-        return _once("r/", (self, other), lambda: _enclosure(*_quotient(b, (self.lo, self.hi))))
+        key = _key2("r/", self, other)
+        found = _RESULTS.get(key)
+        if found is not None:
+            return found[0]
+        return _store(key, _enclosure_div(b[0], b[1], self.lo, self.hi), (self, other))
 
     def __floordiv__(self, other: Any) -> Any:
         """``floor(self / other)``, where the enclosure settles it."""
@@ -698,15 +783,7 @@ class Interval:
 
 
 class ComplexValue:
-    """A complex number with exact parts, or an enclosure of one.
-
-    Python's ``complex`` holds two floats, so it cannot be the exact complex
-    number a draw of ``Complex`` is. This holds two parts, ``real`` and
-    ``imag``, each a rational or an :class:`Interval`, and its arithmetic is the
-    field's, part by part: exact where the parts are, and enclosing where they
-    are not. ``abs`` is the modulus, as Python's is. Like Python's complex
-    numbers it has no order, and like an enclosure it is not a truth value.
-    """
+    """A complex number with exact parts, or an enclosure of one."""
 
     __slots__ = ("imag", "real")
 
@@ -848,12 +925,7 @@ def _comparable(value: Any) -> tuple[Any, Any] | None:
 
 
 def _order(op: str, left: Any, right: Any) -> bool | None:
-    """``left <op> right`` for two real numbers, or ``None`` where their enclosures overlap.
-
-    An enclosure is of a real number, so it is below ``inf`` and above
-    ``-inf`` for certain, and a NaN is equal to nothing and in no order, as
-    Python compares one.
-    """
+    """``left <op> right`` for two real numbers, or ``None`` where their enclosures overlap."""
     if _is_nan(left) or _is_nan(right):
         return op == "!="
     if left is right:
@@ -882,20 +954,7 @@ def _order(op: str, left: Any, right: Any) -> bool | None:
 
 
 def compare(op: str, left: Any, right: Any) -> bool | None:
-    """What the enclosures say about ``left <op> right``: ``True``, ``False``, or ``None``.
-
-    ``True`` when the enclosures prove the comparison and ``False`` when they
-    exclude it; either is certain. ``None`` when they straddle it, which is
-    what the caller decides about (see :meth:`lanky.terms.LankyEvaluationMapper.map_comparison`).
-    One object compared with itself is equal to itself. A complex number is
-    compared part by part, and only for equality.
-
-    Returns ``NotImplemented`` when an operand is not a number at all, so that
-    the comparison is Python's.
-
-    Raises:
-        TypeError: For an order between complex numbers, which Python refuses too.
-    """
+    """What the enclosures say about ``left <op> right``: ``True``, ``False``, or ``None``."""
     if isinstance(left, ComplexValue | complex) or isinstance(right, ComplexValue | complex):
         if op not in ("==", "!="):
             raise UnorderedComplex(
@@ -923,11 +982,7 @@ def compare(op: str, left: Any, right: Any) -> bool | None:
 
 
 def _settled(op: str, left: Any, right: Any) -> Any:
-    """``left <op> right`` as a truth value, for a comparison outside the evaluator.
-
-    Raises:
-        Undecided: If the enclosures straddle it.
-    """
+    """``left <op> right`` as a truth value, for a comparison outside the evaluator."""
     answer = compare(op, left, right)
     if answer is None:
         raise Undecided(
@@ -938,12 +993,7 @@ def _settled(op: str, left: Any, right: Any) -> Any:
 
 
 def _narrow(left: Any, right: Any) -> bool:
-    """Whether two real numbers are enclosed to :data:`AGREEMENT` bits of their size.
-
-    The size is at least ``1``, so below one the bits are absolute: the
-    difference of two sides that cancel, ``exp(x) * exp(-x) - 1``, is enclosed
-    around zero to the width the product had, and agrees with ``0``.
-    """
+    """Whether two real numbers are enclosed to :data:`AGREEMENT` bits of their size."""
     a, b = _bounds(left), _bounds(right)
     if a is None or b is None:
         return False
@@ -953,14 +1003,7 @@ def _narrow(left: Any, right: Any) -> bool:
 
 
 def agree(left: Any, right: Any) -> bool:
-    """Whether two numbers the enclosures cannot tell apart are enclosed narrowly.
-
-    Two enclosures that overlap agree to their width, and that is what an
-    equality between them is worth as evidence. Enclosures a long computation
-    has widened past :data:`AGREEMENT` bits of the size of the numbers say too
-    little, and an equality between them is left undecided. A complex number
-    agrees when both of its parts do.
-    """
+    """Whether two numbers the enclosures cannot tell apart are enclosed narrowly."""
     a, b = _parts(left), _parts(right)
     if a is None or b is None:
         return False
@@ -974,33 +1017,14 @@ def agree(left: Any, right: Any) -> bool:
 
 
 def quotient(numerator: Any, denominator: Any) -> Any:
-    """True division in the exact reading: ``n / 2`` of two integers is the fraction.
-
-    Raises:
-        ZeroDivisionError: At a zero divisor, as Python raises.
-    """
+    """True division in the exact reading: ``n / 2`` of two integers is the fraction."""
     if isinstance(numerator, numbers.Integral) and isinstance(denominator, numbers.Integral):
         return Fraction(int(numerator), int(denominator))
     return numerator / denominator
 
 
 def power(base: Any, exponent: Any) -> Any:
-    """``base ** exponent`` in the exact reading.
-
-    An integer exponent is exact on a rational base, a negative one on an
-    integer base included (Python's ``2 ** -1`` is a float, and here it is
-    ``1/2``), and encloses on an enclosed base. A power that is not an integer
-    is ``exp(exponent * log(base))`` for a positive base, and a square root,
-    exact where it is rational, when the exponent's denominator is two. A zero
-    base to a positive power is zero, and to a power that is not positive
-    raises ``ZeroDivisionError``, as Python's ``0 ** -0.5`` does. A negative
-    base to a power that is not an integer is the complex number Python
-    answers with, its principal value (:func:`_principal_power`, #89).
-
-    Raises:
-        Undecided: For a complex power that is not an integer power, and a
-            base or an exponent whose enclosure leaves its sign unknown.
-    """
+    """``base ** exponent`` in the exact reading."""
     k = _integer(exponent)
     if k is not None:
         if isinstance(base, numbers.Integral) and k < 0:
@@ -1036,28 +1060,7 @@ def power(base: Any, exponent: Any) -> Any:
 
 
 def _principal_power(base: Fraction | Interval, exponent: Fraction | Interval) -> ComplexValue:
-    """A negative ``base`` to a real ``exponent`` that is not an integer, as Python answers it.
-
-    Python computes ``(-8) ** Fraction(1, 3)``, and ``(-8.0) ** 0.5``, as a
-    complex number, the principal value ``exp(exponent * log(base))``, whose
-    logarithm has the imaginary part ``π`` for a negative real base: so it is
-    ``|base| ** exponent * (cos(π exponent) + i sin(π exponent))``, and
-    ``(-8) ** (1/3)`` is ``1 + √3 i``. The modulus is the power of ``|base|``,
-    exact where that is rational. For an exponent whose denominator is two
-    the angle is a right one, and the value is the modulus times ``i`` or
-    ``-i``, exactly; otherwise the cosine and the sine are enclosed, with
-    ``π`` (:func:`pi_value`). The exponent is not an integer, so the
-    imaginary part is not zero, and its enclosure is away from zero but for
-    an exponent that is an enclosure itself: a comparison with a real number
-    is then decided, ``(x ** 3) ** Fraction(1, 3) == x`` refuted at ``x =
-    -1`` (#89), where it used to decide nothing, and a claim false only at
-    negative bases was ``tested`` on the positive draws. Like any complex
-    number it has no order, and an order between it and another number is
-    refused, as Python refuses it.
-
-    Raises:
-        Undecided: For an angle beyond :data:`EXP_LIMIT`.
-    """
+    """A negative ``base`` to a real ``exponent`` that is not an integer, as Python answers it."""
     modulus = power(-base, exponent)
     if isinstance(exponent, Fraction) and exponent.denominator == 2:
         # i ** numerator, the numerator odd
@@ -1074,29 +1077,7 @@ def _principal_power(base: Fraction | Interval, exponent: Fraction | Interval) -
 
 
 def elementary(function: str, value: Any) -> Any:
-    """``exp``, ``log`` or ``sqrt`` of a number, or one of its parts, in the exact reading.
-
-    A real argument (an integer, a fraction, a float as the rational it holds,
-    or an enclosure) gives :func:`exp_value`, :func:`log_value` or
-    :func:`sqrt_value`, and a complex one gives the complex exponential, the
-    principal logarithm or the principal square root, as ``cmath`` does
-    (:func:`complex_log_value`, :func:`complex_sqrt_value`). On the branch cut
-    of the last two Python picks a side by the sign of a zero, which an exact
-    number does not have, and the draw decides nothing.
-
-    ``real``, ``imag`` and ``conj`` are a complex number's parts, read off its
-    two: of a real number, the number, ``0`` and the number, as Python's
-    ``.real``, ``.imag`` and ``.conjugate()`` are.
-
-    Raises:
-        UndefinedValue: If Python's function has no value there: the logarithm
-            of a number that is not positive, or of a complex zero, or the
-            square root of a negative one.
-        Undecided: Where the exact reading has no enclosure (see the module
-            docstring).
-        TypeError: If ``value`` is not a number, a ``bool`` included.
-        ValueError: If ``function`` is not one of the six.
-    """
+    """``exp``, ``log`` or ``sqrt`` of a number, or one of its parts, in the exact reading."""
     if function not in ("exp", "log", "sqrt", "real", "imag", "conj"):
         raise ValueError(f"unknown elementary function {function!r}")
     if isinstance(value, bool) or not isinstance(value, numbers.Complex | Interval | ComplexValue):
@@ -1140,215 +1121,251 @@ def _undefined(function: str, value: Any, why: str) -> UndefinedValue:
     )
 
 
-def exp_value(x: Fraction | Interval) -> Fraction | Interval:
-    """``exp(x)``: ``1`` at zero, and an enclosure anywhere else.
+_EXP_CACHE: dict[tuple[int, int], Interval] = {}
+_LOG_CACHE: dict[tuple[int, int], Interval] = {}
+_SQRT_CACHE: dict[tuple[int, int], Fraction | Interval] = {}
+_ELEM_CACHE_LIMIT = 4096
 
-    Raises:
-        Undecided: For an argument beyond :data:`EXP_LIMIT`.
-    """
-    if isinstance(x, Interval):
+
+def _put_elem(cache: dict[tuple[int, int], Any], key: tuple[int, int], value: Any) -> Any:
+    cache[key] = value
+    if len(cache) > _ELEM_CACHE_LIMIT:
+        for old in list(cache)[: _ELEM_CACHE_LIMIT >> 2]:
+            cache.pop(old, None)
+    return value
+
+
+def exp_value(x: Fraction | Interval) -> Fraction | Interval:
+    """``exp(x)``: ``1`` at zero, and an enclosure anywhere else."""
+    cls = type(x)
+    if cls is Fraction:
+        n = x.numerator
+        if n == 0:
+            return _F1
+        key = (n, x.denominator)
+        hit = _EXP_CACHE.get(key)
+        return hit if hit is not None else _put_elem(_EXP_CACHE, key, Interval(*_exp_bounds(x)))
+    if cls is Interval or isinstance(x, Interval):
         return _once("exp", (x,), lambda: _enclosure(_exp_bounds(x.lo)[0], _exp_bounds(x.hi)[1]))
-    if x == 0:
-        return Fraction(1)
-    return _exp_enclosure(Fraction(x))
+    q = _int_frac(x) if cls is int else Fraction(x)
+    if q.numerator == 0:
+        return _F1
+    key = (q.numerator, q.denominator)
+    hit = _EXP_CACHE.get(key)
+    return hit if hit is not None else _put_elem(_EXP_CACHE, key, Interval(*_exp_bounds(q)))
 
 
 def log_value(x: Fraction | Interval) -> Fraction | Interval:
-    """``log(x)``: ``0`` at one, and an enclosure at any other positive number.
-
-    Raises:
-        UndefinedValue: If ``x`` is not positive, where Python raises.
-        Undecided: If ``x`` is an enclosure that reaches zero.
-    """
-    if isinstance(x, Interval):
-        if x.hi <= 0:
+    """``log(x)``: ``0`` at one, and an enclosure at any other positive number."""
+    cls = type(x)
+    if cls is Fraction:
+        n, d = x.numerator, x.denominator
+        if n <= 0:
             raise _undefined("log", x, "its argument is not positive")
-        if x.lo <= 0:
+        if n == d:
+            return _F0
+        key = (n, d)
+        hit = _LOG_CACHE.get(key)
+        return hit if hit is not None else _put_elem(_LOG_CACHE, key, Interval(*_log_bounds(x)))
+    if cls is Interval or isinstance(x, Interval):
+        if x.hi.numerator <= 0:
+            raise _undefined("log", x, "its argument is not positive")
+        if x.lo.numerator <= 0:
             raise Undecided(
                 f"log({x!r}) is of an enclosure that reaches zero, so whether it has a "
                 "value in Python is not known at this draw"
             )
         return _once("log", (x,), lambda: _enclosure(_log_bounds(x.lo)[0], _log_bounds(x.hi)[1]))
-    if x <= 0:
+    q = _int_frac(x) if cls is int else Fraction(x)
+    n, d = q.numerator, q.denominator
+    if n <= 0:
         raise _undefined("log", x, "its argument is not positive")
-    if x == 1:
-        return Fraction(0)
-    return _log_enclosure(Fraction(x))
+    if n == d:
+        return _F0
+    key = (n, d)
+    hit = _LOG_CACHE.get(key)
+    return hit if hit is not None else _put_elem(_LOG_CACHE, key, Interval(*_log_bounds(q)))
 
 
 def sqrt_value(x: Fraction | Interval) -> Fraction | Interval:
-    """``sqrt(x)``: exact where it is rational, and an enclosure where it is not.
-
-    Raises:
-        UndefinedValue: If ``x`` is negative, where Python raises.
-        Undecided: If ``x`` is an enclosure that reaches below zero.
-    """
-    if isinstance(x, Interval):
-        if x.hi < 0:
+    """``sqrt(x)``: exact where it is rational, and an enclosure where it is not."""
+    cls = type(x)
+    if cls is Fraction:
+        n, d = x.numerator, x.denominator
+        if n < 0:
             raise _undefined("sqrt", x, "its argument is negative")
-        if x.lo < 0:
+        key = (n, d)
+        hit = _SQRT_CACHE.get(key)
+        if hit is not None:
+            return hit
+        lo, hi = _sqrt_bounds(x)
+        res: Fraction | Interval = lo if lo is hi else Interval(lo, hi)
+        return _put_elem(_SQRT_CACHE, key, res)
+    if cls is Interval or isinstance(x, Interval):
+        if x.hi.numerator < 0:
+            raise _undefined("sqrt", x, "its argument is negative")
+        if x.lo.numerator < 0:
             raise Undecided(
                 f"sqrt({x!r}) is of an enclosure that reaches below zero, so whether "
                 "it has a value in Python is not known at this draw"
             )
         return _once("sqrt", (x,), lambda: _enclosure(_sqrt_bounds(x.lo)[0], _sqrt_bounds(x.hi)[1]))
-    if x < 0:
+    q = _int_frac(x) if cls is int else Fraction(x)
+    if q.numerator < 0:
         raise _undefined("sqrt", x, "its argument is negative")
-    return _sqrt_exact(Fraction(x))
-
-
-@functools.lru_cache(maxsize=4096)
-def _exp_enclosure(q: Fraction) -> Interval:
-    """The enclosure of ``exp(q)``, one object per argument (see the module docstring)."""
-    return Interval(*_exp_bounds(q))
-
-
-@functools.lru_cache(maxsize=4096)
-def _log_enclosure(q: Fraction) -> Interval:
-    """The enclosure of ``log(q)``, one object per argument."""
-    return Interval(*_log_bounds(q))
-
-
-@functools.lru_cache(maxsize=4096)
-def _sqrt_exact(q: Fraction) -> Fraction | Interval:
-    """``sqrt(q)``, the rational when it is one, and one enclosure per argument otherwise."""
+    key = (q.numerator, q.denominator)
+    hit = _SQRT_CACHE.get(key)
+    if hit is not None:
+        return hit
     lo, hi = _sqrt_bounds(q)
-    return lo if lo == hi else Interval(lo, hi)
+    res = lo if lo is hi else Interval(lo, hi)
+    return _put_elem(_SQRT_CACHE, key, res)
 
 
 @functools.cache
-def _ln2(bits: int) -> tuple[Fraction, Fraction]:
-    """Bounds on ``log 2``, summing ``2 atanh(1/3)`` in fixed point with ``bits`` bits.
-
-    Each term ``1 / ((2k + 1) 3**(2k + 1))`` is floored to a unit of
-    ``2**-bits``, by less than one unit, and the series stops at the first term
-    that floors to zero, after which the rest is below two units.
-    """
+def _ln2_bucket(bits: int) -> tuple[int, int]:
+    """Fixed-point bounds ``(lo, hi)`` with ``lo / 2**bits <= ln 2 <= hi / 2**bits``."""
     one = 1 << bits
     total, count, power_of_three = 0, 0, 3
     while term := one // (power_of_three * (2 * count + 1)):
         total += term
         count += 1
         power_of_three *= 9
-    return Fraction(2 * total, one), Fraction(2 * (total + count + 2), one)
+    return 2 * total, 2 * (total + count + 2)
 
 
-def _exp_series(r: Fraction, bits: int) -> tuple[Fraction, Fraction]:
-    """Bounds on ``e**r`` for ``|r| <= 1/2``, from the Taylor series in fixed point.
+def _ln2_int(bits: int) -> tuple[int, int]:
+    """Fixed-point bounds ``(lo, hi)`` on ``ln(2) * 2**bits`` sliced from bucketed cache."""
+    bucket = 256 if bits <= 256 else ((bits + 63) & ~63)
+    lo, hi = _ln2_bucket(bucket)
+    drop = bucket - bits
+    return (lo, hi) if drop == 0 else (lo >> drop, -((-hi) >> drop))
 
-    The ``n``-th term is the one before times ``r / n``, floored to a unit of
-    ``2**-bits``; the error it carries is at most half the one before plus one
-    unit, so below two units. The sum stops after the first term of at most
-    one unit, and what it leaves out is then below three units.
-    """
-    if abs(r) > Fraction(1, 2):
-        raise ValueError(f"the series is summed for |r| <= 1/2, not at {r}")
-    one = 1 << bits
-    numerator, denominator = r.numerator, r.denominator
-    term = total = one
-    n = 0
-    while abs(term) > 1:
-        n += 1
-        term = term * numerator // (denominator * n)
-        total += term
-    margin = 2 * n + 8
-    return Fraction(total - margin, one), Fraction(total + margin, one)
+
+@functools.cache
+def _ln2(bits: int) -> tuple[Fraction, Fraction]:
+    lo, hi = _ln2_int(bits)
+    return _dyadic(lo, bits), _dyadic(hi, bits)
 
 
 def _exp_bounds(q: Fraction) -> tuple[Fraction, Fraction]:
-    """Bounds on ``exp(q)``: ``2**k * exp(r)`` with ``q = k log 2 + r``, and ``r`` small.
-
-    Raises:
-        Undecided: For an argument beyond :data:`EXP_LIMIT`.
-    """
-    if q == 0:
-        return Fraction(1), Fraction(1)
-    if abs(q) > EXP_LIMIT:
+    """Single-series fixed-point bounds on ``exp(q) = 2**k * exp(r/16)**16``."""
+    num, den = q._numerator, q._denominator
+    if num == 0:
+        return _F1, _F1
+    if abs(num) > EXP_LIMIT * den:
         raise Undecided(
             f"exp({describe(q)}) is beyond the arguments the tester encloses "
             f"(|x| <= {EXP_LIMIT}), so this draw decides nothing"
         )
     bits = PRECISION + _GUARD
-    k = round(q / _LN2_NEAR)
-    ln2_lo, ln2_hi = _ln2(bits + abs(k).bit_length() + 2)
+    k = round((num / den) / 0.6931471805599453)
+    ln2_bits = bits + abs(k).bit_length() + 4
+    ln2_lo, ln2_hi = _ln2_int(ln2_bits)
+    extra = ln2_bits - bits + 4
+    q_scaled = num << ln2_bits
+    q_lo = q_scaled // den
+    q_hi = q_lo if q_scaled % den == 0 else q_lo + 1
     if k >= 0:
-        r_lo, r_hi = q - k * ln2_hi, q - k * ln2_lo
+        r_lo_big, r_hi_big = q_lo - k * ln2_hi, q_hi - k * ln2_lo
     else:
-        r_lo, r_hi = q - k * ln2_lo, q - k * ln2_hi
-    scale = Fraction(2) ** k
-    lower = _exp_series(r_lo, bits)[0] * scale
-    upper = _exp_series(r_hi, bits)[1] * scale
-    return _round(lower, False), _round(upper, True)
-
-
-def _atanh_series(z: Fraction, bits: int) -> tuple[Fraction, Fraction]:
-    """Bounds on ``atanh(z)`` for ``0 <= z < 1/3``, from its series in fixed point.
-
-    Each power ``z**(2k + 1)`` is the one before times ``z**2``, floored, so it
-    is off by less than ``9/8`` of a unit, and a term divides it, floored again,
-    so that the ``k`` terms are off by less than three units each. The sum
-    stops at the first power that floors to zero, after which the rest is below
-    two units.
-    """
-    one = 1 << bits
-    numerator, denominator = z.numerator, z.denominator
-    square_numerator, square_denominator = numerator * numerator, denominator * denominator
-    power_of_z = one * numerator // denominator
-    total, count = 0, 0
-    while power_of_z:
-        total += power_of_z // (2 * count + 1)
-        count += 1
-        power_of_z = power_of_z * square_numerator // square_denominator
-    margin = 3 * count + 4
-    return Fraction(total - margin, one), Fraction(total + margin, one)
+        r_lo_big, r_hi_big = q_lo - k * ln2_lo, q_hi - k * ln2_hi
+    u_lo = r_lo_big >> extra
+    u_hi = -((-r_hi_big) >> extra)
+    delta = u_hi - u_lo
+    # |u| <= 0.025 -> exp'(t) < 1.03 < 2, converges in ~11 terms
+    term = total = 1 << bits
+    n = 0
+    while abs(term) > 1:
+        n += 1
+        term = (term * u_lo // n) >> bits
+        total += term
+    margin = 2 * n + 8
+    lo_m = total - margin
+    hi_m = total + margin + 2 * delta
+    for _ in range(4):
+        lo_m = (lo_m * lo_m) >> bits
+        hi_m = -((-(hi_m * hi_m)) >> bits)
+    lo_r = lo_m >> _GUARD
+    hi_r = -((-hi_m) >> _GUARD)
+    shift = PRECISION - k
+    return _dyadic(lo_r, shift), _dyadic(hi_r, shift)
 
 
 def _log_bounds(q: Fraction) -> tuple[Fraction, Fraction]:
-    """Bounds on ``log(q)`` for ``q > 0``.
-
-    With ``q = 2**e m`` and ``1 <= m < 2``, ``log(q)`` is ``e log 2 + 2
-    atanh((m - 1) / (m + 1))``, and the atanh's argument is below ``1/3``.
-    """
+    """Fixed-point bounds on ``log(q) = e * ln 2 + 2 * atanh((m - 1) / (m + 1))``."""
     bits = PRECISION + _GUARD
-    e = q.numerator.bit_length() - q.denominator.bit_length()
-    m = q / Fraction(2) ** e
-    if m < 1:
-        e, m = e - 1, m * 2
-    elif m >= 2:
-        e, m = e + 1, m / 2
-    lo, hi = _atanh_series((m - 1) / (m + 1), bits)
-    ln2_lo, ln2_hi = _ln2(bits + abs(e).bit_length() + 2)
+    num, den = q._numerator, q._denominator
+    e = num.bit_length() - den.bit_length()
     if e >= 0:
-        base_lo, base_hi = e * ln2_lo, e * ln2_hi
+        m_num, m_den = num, den << e
     else:
-        base_lo, base_hi = e * ln2_hi, e * ln2_lo
-    return _round(base_lo + 2 * lo, False), _round(base_hi + 2 * hi, True)
+        m_num, m_den = num << -e, den
+    if m_num < m_den:
+        e -= 1
+        m_num <<= 1
+    elif m_num >= (m_den << 1):
+        e += 1
+        m_den <<= 1
+    if 5 * m_num > 7 * m_den:
+        e += 1
+        m_den <<= 1
+    z_num, z_den = m_num - m_den, m_num + m_den
+    if z_num == 0:
+        at_lo = at_hi = 0
+    else:
+        neg = z_num < 0
+        if neg:
+            z_num = -z_num
+        z_fp = (z_num << bits) // z_den
+        z2 = (z_fp * z_fp) >> bits
+        power_of_z = z_fp
+        total, count = 0, 0
+        while power_of_z:
+            total += power_of_z // (2 * count + 1)
+            count += 1
+            power_of_z = (power_of_z * z2) >> bits
+        if neg:
+            at_lo, at_hi = -(total + 3 * count + 8), -total
+        else:
+            at_lo, at_hi = total, total + 3 * count + 8
+    if e == 0:
+        lo_m, hi_m = 2 * at_lo, 2 * at_hi
+    else:
+        ln2_bits = bits + abs(e).bit_length() + 4
+        ln2_lo, ln2_hi = _ln2_int(ln2_bits)
+        extra = ln2_bits - bits
+        if e > 0:
+            base_lo = (e * ln2_lo) >> extra
+            base_hi = -((-(e * ln2_hi)) >> extra)
+        else:
+            base_lo = (e * ln2_hi) >> extra
+            base_hi = -((-(e * ln2_lo)) >> extra)
+        lo_m = base_lo + 2 * at_lo
+        hi_m = base_hi + 2 * at_hi
+    lo_bits = max(lo_m.bit_length(), hi_m.bit_length())
+    drop = max(0, lo_bits - PRECISION)
+    if drop:
+        return _dyadic(lo_m >> drop, bits - drop), _dyadic(-((-hi_m) >> drop), bits - drop)
+    return _dyadic(lo_m, bits), _dyadic(hi_m, bits)
 
 
 def _sqrt_bounds(q: Fraction) -> tuple[Fraction, Fraction]:
-    """Bounds on ``sqrt(q)`` for ``q >= 0``, which meet where the root is rational.
-
-    ``sqrt(n / d)`` is ``sqrt(n d) / d``, and the integer square root of
-    ``n d`` scaled by a power of four brackets it between two neighbours.
-    """
-    product = q.numerator * q.denominator
+    """Bounds on ``sqrt(q)`` for ``q >= 0`` via scaled integer square root."""
+    num, den = q.numerator, q.denominator
+    product = num * den
     root = math.isqrt(product)
     if root * root == product:
-        exact_root = Fraction(root, q.denominator)
+        exact_root = Fraction(root, den)
         return exact_root, exact_root
-    shift = max(0, PRECISION + _GUARD - product.bit_length() // 2)
-    root = math.isqrt(product << (2 * shift))
-    scale = q.denominator << shift
-    return _round(Fraction(root, scale), False), _round(Fraction(root + 1, scale), True)
+    shift = PRECISION + 2 - ((num.bit_length() - den.bit_length()) // 2)
+    scaled = (num << (2 * shift)) // den if shift >= 0 else num // (den << (-2 * shift))
+    r = math.isqrt(scaled)
+    return _dyadic(r, shift), _dyadic(r + 1, shift)
 
 
 def _cos_sin(x: Fraction | Interval) -> tuple[Any, Any]:
-    """``cos(x)`` and ``sin(x)``, exact at zero and enclosed anywhere else.
-
-    An enclosed argument is read at its midpoint and widened by its radius,
-    which the cosine and the sine cannot move by more than, since neither has a
-    slope steeper than one.
-    """
+    """``cos(x)`` and ``sin(x)``, exact at zero and enclosed anywhere else."""
     if isinstance(x, Interval):
         middle, radius = (x.lo + x.hi) / 2, (x.hi - x.lo) / 2
         return _once(
@@ -1379,16 +1396,7 @@ def _square_bounds(a: tuple[Fraction, Fraction], bits: int) -> tuple[Fraction, F
 
 @functools.lru_cache(maxsize=4096)
 def _cos_sin_enclosure(q: Fraction) -> tuple[Interval, Interval]:
-    """Enclosures of ``cos(q)`` and ``sin(q)``, halving ``q`` below ``1/2`` and doubling back.
-
-    The series at ``y = q / 2**h`` is summed in fixed point as the exponential's
-    is, and the angle is doubled ``h`` times with ``cos 2y = 2 cos**2 y - 1``
-    and ``sin 2y = 2 sin y cos y`` in interval arithmetic. Each doubling can
-    widen the enclosures fourfold, so they are summed with ``2 h`` more bits.
-
-    Raises:
-        Undecided: For an argument beyond :data:`EXP_LIMIT`.
-    """
+    """Enclosures of ``cos(q)`` and ``sin(q)``, halving ``q`` below ``1/2`` and doubling back."""
     if abs(q) > EXP_LIMIT:
         raise Undecided(
             f"the cosine and sine of {describe(q)} are beyond the arguments the tester "
@@ -1413,8 +1421,8 @@ def _cos_sin_enclosure(q: Fraction) -> tuple[Interval, Interval]:
         else:
             cos_sum += term
     margin = 2 * n + 8
-    cos_b = (Fraction(cos_sum - margin, one), Fraction(cos_sum + margin, one))
-    sin_b = (Fraction(sin_sum - margin, one), Fraction(sin_sum + margin, one))
+    cos_b = (_dyadic(cos_sum - margin, bits), _dyadic(cos_sum + margin, bits))
+    sin_b = (_dyadic(sin_sum - margin, bits), _dyadic(sin_sum + margin, bits))
     for _ in range(halvings):
         square = _square_bounds(cos_b, bits)
         both = _product(sin_b, cos_b)
@@ -1427,11 +1435,7 @@ def _cos_sin_enclosure(q: Fraction) -> tuple[Interval, Interval]:
 
 
 def _complex_exp(real: Any, imag: Any) -> ComplexValue:
-    """``exp(real + imag i)``, which is ``exp(real) (cos imag + i sin imag)``.
-
-    At exact parts it is computed once per argument, as the real exponential
-    is, so that one exponential of one complex number is one value.
-    """
+    """``exp(real + imag i)``, which is ``exp(real) (cos imag + i sin imag)``."""
     real, imag = _real(real), _real(imag)
     if isinstance(real, Interval) or isinstance(imag, Interval):
         return _complex_exp_of(real, imag)
@@ -1460,21 +1464,7 @@ def _complex_exp_of(real: Fraction | Interval, imag: Fraction | Interval) -> Com
 
 
 def _atan_series(z: Fraction, bits: int) -> tuple[Fraction, Fraction]:
-    """Bounds on ``atan(z)`` for ``0 <= z <= 1/2``, from its alternating series in fixed point.
-
-    Each power ``z**(2k + 1)`` is the one before times ``z**2``, floored, so it
-    is off by less than ``4/3`` of a unit, and a term divides it, floored
-    again, so that each of the ``k`` terms is off by less than three units.
-    The sum stops at the first power that floors to zero, and what it leaves
-    out, an alternating tail of decreasing terms, is below its first term,
-    which is below two units.
-
-    A unit is ``2**-bits`` divided by the power of two ``z`` is below, so that
-    the bounds are as close relative to ``atan(z)``, which is about ``z``, for
-    a small ``z`` as for one near a half: the argument of a number just off
-    the positive real axis is that small, and a fixed unit would leave its
-    sign undecided below ``2**-bits``.
-    """
+    """Bounds on ``atan(z)`` for ``0 <= z <= 1/2``, from its alternating series in fixed point."""
     if not 0 <= z <= Fraction(1, 2):
         raise ValueError(f"the series is summed for 0 <= z <= 1/2, not at {z}")
     if z:
@@ -1490,7 +1480,7 @@ def _atan_series(z: Fraction, bits: int) -> tuple[Fraction, Fraction]:
         count += 1
         power_of_z = power_of_z * square_numerator // square_denominator
     margin = 3 * count + 4
-    return Fraction(total - margin, one), Fraction(total + margin, one)
+    return _dyadic(total - margin, bits), _dyadic(total + margin, bits)
 
 
 @functools.cache
@@ -1502,12 +1492,7 @@ def _pi(bits: int) -> tuple[Fraction, Fraction]:
 
 
 def _atan_bounds(q: Fraction, bits: int) -> tuple[Fraction, Fraction]:
-    """Bounds on ``atan(q)`` for any rational ``q``, reduced to the series' range.
-
-    ``atan`` is odd, ``atan(q)`` is ``π/2 - atan(1/q)`` above one, and
-    ``π/4 + atan((q - 1) / (q + 1))`` between a half and one, where the new
-    argument is at most a third in size.
-    """
+    """Bounds on ``atan(q)`` for any rational ``q``, reduced to the series' range."""
     if q < 0:
         lo, hi = _atan_bounds(-q, bits)
         return -hi, -lo
@@ -1524,10 +1509,7 @@ def _atan_bounds(q: Fraction, bits: int) -> tuple[Fraction, Fraction]:
 
 
 def _arg_bounds(y: Fraction, x: Fraction) -> tuple[Fraction, Fraction]:
-    """Bounds on ``atan2(y, x)``, the argument of ``x + y i`` in ``(-π, π]``.
-
-    Off the branch cut and away from zero: the caller has made sure of both.
-    """
+    """Bounds on ``atan2(y, x)``, the argument of ``x + y i`` in ``(-π, π]``."""
     bits = PRECISION + _GUARD
     if x > 0:
         return _atan_bounds(y / x, bits)
@@ -1559,12 +1541,7 @@ def _contains_zero(value: Fraction | Interval) -> bool:
 
 
 def _on_the_cut(real: Fraction | Interval, imag: Fraction | Interval, *, zero: bool) -> bool:
-    """Whether ``real + imag i`` is, or its enclosure meets, the non-positive real axis.
-
-    With ``zero`` the origin counts, as it does for the logarithm, which has no
-    value there; without it only the negative half does, as for the square
-    root, which is continuous at zero.
-    """
+    """Whether ``real + imag i`` is, or its enclosure meets, the non-positive real axis."""
     if not _contains_zero(imag):
         return False
     lo = _bounds(real)[0]
@@ -1583,17 +1560,7 @@ def _undecided_cut(function: str, real: Any, imag: Any) -> Undecided:
 
 
 def atan2_value(y: Fraction | Interval, x: Fraction | Interval) -> Fraction | Interval:
-    """``atan2(y, x)``, the argument of ``x + y i`` in ``(-π, π]``, off its branch cut.
-
-    ``0`` on the positive real axis, and an enclosure anywhere else. An
-    enclosed point is a box, whose argument lies between the arguments of its
-    corners, since the box is convex and meets neither the cut nor zero.
-
-    Raises:
-        Undecided: If ``x + y i`` is on the non-positive real axis, or its
-            enclosure meets it, where the argument is ``π`` or ``-π`` by the
-            sign of a zero (see :func:`complex_log_value`).
-    """
+    """``atan2(y, x)``, the argument of ``x + y i`` in ``(-π, π]``, off its branch cut."""
     y, x = _real(y), _real(x)
     if _on_the_cut(x, y, zero=True):
         raise Undecided(
@@ -1620,18 +1587,7 @@ def _arg_of_box(y: tuple[Fraction, Fraction], x: tuple[Fraction, Fraction]) -> F
 
 
 def complex_log_value(real: Any, imag: Any) -> ComplexValue:
-    """``log(real + imag i)``, Python's principal logarithm: ``log|z| + i atan2(imag, real)``.
-
-    The real part is ``log(real**2 + imag**2) / 2``, which needs no square
-    root, and the logarithm of the real part where ``imag`` is exactly zero
-    and ``real`` positive, so that ``log(x + 0j)`` is ``log(x)``, one number.
-    The imaginary part is :func:`atan2_value`.
-
-    Raises:
-        UndefinedValue: At zero, where ``cmath.log`` raises.
-        Undecided: On the branch cut, the non-positive real axis, or where the
-            enclosure meets it.
-    """
+    """``log(real + imag i)``, Python's principal logarithm: ``log|z| + i atan2(imag, real)``."""
     real, imag = _real(real), _real(imag)
     if _is_zero(real) and _is_zero(imag):
         raise _undefined("log", ComplexValue(real, imag), "its argument is zero")
@@ -1656,18 +1612,7 @@ def _complex_log_of(real: Fraction | Interval, imag: Fraction | Interval) -> Com
 
 
 def complex_sqrt_value(real: Any, imag: Any) -> ComplexValue:
-    """``sqrt(real + imag i)``, Python's principal square root, exact where it is rational.
-
-    With ``|z|`` the modulus, the root is ``a + b i`` with ``a = sqrt((|z| +
-    real) / 2)`` and ``b = imag / (2 a)`` where ``real`` is not negative, and
-    with ``|b| = sqrt((|z| - real) / 2)``, of the sign of ``imag``, and ``a =
-    |imag| / (2 |b|)`` where it is, which keeps either from cancelling. A real
-    part that is not negative with ``imag`` exactly zero is the real root.
-
-    Raises:
-        Undecided: On the branch cut, the negative real axis, or where the
-            enclosure meets it.
-    """
+    """``sqrt(real + imag i)``, Python's principal square root, exact where it is rational."""
     real, imag = _real(real), _real(imag)
     if _on_the_cut(real, imag, zero=False):
         raise _undecided_cut("sqrt", real, imag)

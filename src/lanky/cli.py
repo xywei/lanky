@@ -1,70 +1,4 @@
-"""The ``lanky`` command: a host for verbs.
-
-The design idea. The CLI owns argument parsing and plugin discovery and nothing
-else. ``check`` and ``explain`` are built in; every other verb arrives through
-the ``lanky.verbs`` entry-point group without lanky knowing about any plugin.
-
-``check`` exits 1 when any fact is ``REFUTED`` or vacuous, so it works in CI:
-a refuted fact is a broken claim, and a vacuous one is a claim whose hypotheses
-an oracle has shown inconsistent, or whose goal's guard it has shown empty
-wherever the hypotheses hold, which is true and says nothing, while an assumed
-one is a claim nobody got to. It exits 1 as well when two claims of a file have
-one fact id, which a definition that makes several claims gives them: a ledger
-holds one fact per id, so the later claims are named in a ``DUPLICATE`` block
-and not checked (see :func:`lanky.check.check_path`). Every oracle reads a
-statement the same way, as integer arithmetic (see :mod:`lanky.lean`), so
-whether a claim is refuted does not depend on whether Lean is installed. What
-Lean adds is proofs, and the proof that a claim is vacuous, which fails a check
-that without it only warns (see below). Each refuted fact is repeated under the
-table with what explains it: its ``counterexample``, its ``witness`` and its
-``reason``, three standard provenance keys read the same way whichever oracle
-or plugin refuted it, or a line saying that none was recorded (see
-:func:`refutation_lines`).
-
-A fact that rests on others is worth no more than they are, and the table says
-so after its status (see :meth:`lanky.ledger.Ledger.support`); ``--json``
-carries each fact's ``effective`` status and the ids it is ``under``. Neither
-changes the exit code: a fact resting on a refuted one fails the check through
-the refuted one, and a fact resting on an assumption is no more a failure than
-the assumption.
-
-Six more things are printed under the table and do not change the exit code.
-Each cited claim is named in a ``CITED`` line with the source it is taken on,
-which is the one thing that stands behind an ``assumed (cited)`` row. A fact
-left ``assumed`` that an oracle looked at and declined, saying why, gets a
-``DECLINED`` line with that reason, the standard provenance key ``declined``
-(see :func:`decline_lines`): an ``assumed`` row is otherwise read as "no oracle
-knows this kind of claim", where the one that knows it may have found it
-outside what it decides. A fact an oracle raised over gets a ``RAISED`` line
-with the oracle and the exception (see :func:`report_raised`): its row is
-what the other oracles found, and would otherwise read as a claim that oracle
-was never offered. A
-statement whose sampled reading could not be run where a stronger oracle's
-could, or disagrees with it, is reported under ``SEMANTICS`` (a division by
-zero is the gap that remains; see :mod:`lanky.semantics`): the fact keeps the
-status its oracle gave it. A statement whose hypotheses no draw satisfied, and
-that no oracle could show inconsistent, gets a ``WARNING`` line: the claim may
-be vacuous, or its hypotheses may hold only where the sampler does not look.
-So does a statement whose goal is a universal whose guard held at no valid
-draw, when no oracle could show the guard empty, and a ``tested`` fact whose
-pass rests on thin evidence, with the ``reason`` the tester gave it: most of
-its draws decided nothing, or its valid draws are all at a few assignments
-(see :func:`lanky.testing.thin_pass_reason`).
-And a fact that rests on an id no fact in the ledger has gets an
-``UNRESOLVED`` line naming it: the id counts as an assumption, and it is either
-written wrong or names a fact of another file, which is in that file's ledger.
-
-Checking a file imports it, and a process imports a module of a given name
-once. So ``check`` gives each distinct source root of the files it is handed
-(see :func:`lanky.check.source_roots`) a child process of its own, and files
-with the same roots share one: two directories that each hold a ``helpers.py``
-are checked against their own. Files that all share their roots are checked in
-this process, as :func:`lanky.check.check_path` checks a file, and print what
-they always printed (see :meth:`CheckVerb.run`). A child is started with this
-interpreter's command-line options and ends when this
-process ends, however it ends, and cannot hold the command up once it has
-exited, whatever it started (see :meth:`CheckVerb._check_in_children`).
-"""
+"""The ``lanky`` command: a host for verbs."""
 
 from __future__ import annotations
 
@@ -209,61 +143,7 @@ class CheckVerb:
         )
 
     def run(self, args: argparse.Namespace, /) -> int:
-        """Check each file, print its ledger, and report refutations.
-
-        Exit code 1 on any refutation or vacuous fact, and on two claims of
-        one id, which leaves one of them unchecked; and 1 with the traceback
-        when a file itself cannot be imported, because a file that does not
-        import is a broken claim too. Exit code 2 when there is no such file,
-        which is a mistake in the command rather than in the file, and then
-        nothing is checked; and 2 under ``python -O``, which removes every
-        ``assert``, and so every step of every written proof. An axiom's
-        citation, the reason an oracle declined a fact left assumed, an
-        oracle that raised, a semantics disagreement, a warning about
-        hypotheses no draw satisfied or a pass on thin evidence, and an id a
-        fact rests on that the ledger does not hold are printed but do not
-        fail the check.
-
-        Whether a file exists is asked before anything is imported rather than
-        read off a ``FileNotFoundError``, because the file can raise one of its
-        own: a checked file that opens a data file which is not there is a
-        file that does not import, and deserves its traceback and exit code 1,
-        not a claim that the file being checked is missing.
-
-        Each file is checked for the claims it defines (see
-        :func:`lanky.check.check_path`), so a claim imported from another
-        module is checked by listing that module's file too. With several
-        files each gets its own ledger under a ``==> FILE <==`` heading, and
-        what one file's facts rest on in another is named, not resolved: an
-        id names its definition by the module name the file's path gives it
-        (:func:`lanky.check.module_name`), so it is the id the other file's
-        ledger holds, and this file's ledger names it in an ``UNRESOLVED``
-        line. Ids are unique within one file's ledger. Two files at the same
-        place under different roots, ``a/helpers.py`` and ``b/helpers.py``,
-        have one module name, as a file of a namespace package has with a
-        file of its name beside the package, and ``where`` and the ``path``
-        in the provenance tell their facts apart. A file that does not import
-        does not stop the others, and ``--json`` writes the facts of every
-        file that imported into one list. A namespace carrying a single
-        ``file`` rather than ``files``, which is what ``loopty check`` builds,
-        is read as a list of one.
-
-        Files are checked one process per distinct source root (see
-        :func:`lanky.check.source_roots`). When every file has the same
-        roots, which a single file always does, they are checked in this
-        process one after another, and a module one of them imports is there
-        for the next, as it always was. When the roots differ, each distinct
-        set of roots gets a child process of its own (see
-        :meth:`_check_in_children`), started with this interpreter, this
-        ``sys.path`` and the environment, so that no file is handed a module
-        another directory's file imported under the same name. The ledgers are
-        then printed root by root, in the order each root first appears among
-        the files and within a root in the order the files are listed, and
-        ``--json`` lists the facts in that order too. What each root's files
-        print is what ``lanky check`` of those files alone prints, headings
-        included (the oracles ``--verbose`` lists are listed once, above
-        them all), and the check fails when any root's does.
-        """
+        """Check each file, print its ledger, and report refutations."""
         files = getattr(args, "files", None)
         files = [*(files if files is not None else [args.file]), *_files_given_as_text(args)]
         files = _in_the_order_given(files, getattr(args, "argv", None))
@@ -333,17 +213,7 @@ class CheckVerb:
         explain: bool = False,
         strict: bool = False,
     ) -> tuple[int, int, list[dict]]:
-        """Check files in this process, printing each ledger as it is done.
-
-        Returns the exit code, how many files imported, and the facts of
-        those that did. With ``headings`` each file's ledger is printed under
-        a ``==> FILE <==`` line, and a blank line separates one file from the
-        next. ``show_lean`` is ``--show-lean``: ``None`` when it was not
-        given, and the text the rows have to contain, maybe empty, when it
-        was (see :meth:`_report_lean`); ``proofs`` and ``steps`` are
-        ``--proofs`` and ``--steps``, read the same way (see
-        :func:`report_proofs` and :func:`report_steps`).
-        """
+        """Check files in this process, printing each ledger as it is done."""
         code = 0
         checked = 0
         facts: list[dict] = []
@@ -386,42 +256,7 @@ class CheckVerb:
         explain: bool = False,
         strict: bool = False,
     ) -> tuple[int, int, list[dict]]:
-        """Check each group of files in a child process of its own, one after another.
-
-        A child is this interpreter running :data:`_CHILD`, which takes this
-        process's ``sys.path`` and ``sys.argv`` before it imports lanky, so it
-        finds what this process would find, and then checks its files as
-        :meth:`_check_files` does, with headings. Its working directory and
-        environment are this process's. What it prints is copied to this
-        process's ``sys.stdout`` and ``sys.stderr`` line by line as it comes,
-        so the output reads as a check in one process would, and a blank line
-        separates one child's output from the next. What it reports (its
-        exit code, how many of its files imported, and their facts when
-        ``--json`` wants them) comes back through a file in a scratch
-        directory rather than through its output, which the checked files
-        write to as well.
-
-        A child that stops before it reports, because a checked file ended
-        the process (``sys.exit`` while it is imported, say) or it could not
-        be started, gets a line saying so, and the check fails; the other
-        groups are still checked.
-
-        A child finds its plugins the way the ``lanky`` command does, through
-        their entry points (see :meth:`lanky.plugins.Registry.load_entry_points`).
-        A theory or an oracle that a program registered by hand in this
-        process before calling the verb is not in a child, so such a program
-        checks files of several roots with :func:`lanky.check.check_path`, a
-        process per root.
-
-        Three things keep a child's life inside this one's. It is started
-        with this interpreter's command-line options (``-O``, ``-W``, ``-X``
-        and the rest, see :func:`_interpreter_flags`), which reached it only
-        through the environment variables that mirror them. If this command
-        ends, each active child stops and cleans up its Lean processes. On
-        POSIX it receives a signal. On Windows its stop pipe closes. After
-        the child exits, the command copies its remaining output even when
-        a background process keeps a pipe open (see :func:`_follow`).
-        """
+        """Check each group of files in a child process of its own, one after another."""
         code = 0
         checked = 0
         facts: list[dict] = []
@@ -486,19 +321,7 @@ class CheckVerb:
         explain: bool = False,
         strict: bool = False,
     ) -> bool:
-        """Print one ledger and what follows it; whether anything failed.
-
-        A fact fails when it is refuted or vacuous, or when another claim had
-        its id (see :meth:`_report_duplicates`), or under ``--strict`` when a
-        fact remains assumed or unproved. A fact Lean was asked about
-        and did not prove, and a refuted one whose counterexample Lean could
-        not confirm, is named (see :meth:`_report_unproved`). ``--proofs``
-        and ``--steps`` print the proofs lanky found (see
-        :func:`report_proofs` and :func:`report_steps`), ``--show-lean``
-        prints the Lean (see :meth:`_report_lean`), and ``--explain`` prints
-        reverse-mapped explanations from the already-computed ledger; none of
-        those views changes the exit code.
-        """
+        """Print one ledger and what follows it; whether anything failed."""
         print(ledger.render(columns=terminal_columns()))
         report_proved(ledger)
         report_missing(ledger)
@@ -650,13 +473,7 @@ class ExplainVerb:
         )
 
     def run(self, args: argparse.Namespace, /) -> int:
-        """Check ``args.files`` and print structured explanations for matching facts.
-
-        Exit codes mirror :class:`CheckVerb`: ``0`` when all explained facts are
-        non-refuted and non-vacuous, ``1`` when any explained fact is refuted,
-        vacuous, or broken (or when a file fails to import), and ``2`` on
-        CLI/file/selector errors or under ``python -O``.
-        """
+        """Check ``args.files`` and print structured explanations for matching facts."""
         from lanky.explain import explain_fact, select_facts
 
         if not __debug__ or sys.flags.optimize:
@@ -773,13 +590,7 @@ class ExplainVerb:
 
 
 def _explain_fact_filter(fact_query: Any) -> str | None:
-    """Return a pre-oracle ``fact_filter`` for :func:`check_path`, or ``None``.
-
-    Numeric selectors (0-based indices into the file's ledger) and
-    ``faithful:...`` reading selectors need the full ledger before
-    :func:`~lanky.explain.select_facts` runs; any other non-empty string
-    selector filters facts before oracle dispatch.
-    """
+    """Return a pre-oracle ``fact_filter`` for :func:`check_path`, or ``None``."""
     if not isinstance(fact_query, str):
         return None
     stripped = fact_query.strip()
@@ -794,15 +605,7 @@ _PARENT_COLUMNS: int | None = None
 
 
 def terminal_columns() -> int | None:
-    """How wide the terminal the ledger is printed in is; ``None`` when it goes elsewhere.
-
-    The table fits a terminal (see :meth:`lanky.ledger.Ledger.render`), and
-    not a file or a pipe, so that what a transcript shows does not depend on
-    the window it was made in. A child that checks the files of one source
-    root (see :meth:`CheckVerb._check_in_children`) prints to a pipe its
-    parent copies, and takes the width of the parent's terminal, so that its
-    ledgers fit it as the parent's own would.
-    """
+    """How wide the terminal the ledger is printed in is; ``None`` when it goes elsewhere."""
     if _PARENT_COLUMNS is not None:
         return _PARENT_COLUMNS
     try:
@@ -814,13 +617,7 @@ def terminal_columns() -> int | None:
 
 
 def _files_given_as_text(args: argparse.Namespace) -> list[str]:
-    """The files ``--show-lean``, ``--proofs`` or ``--steps`` took as their text.
-
-    Each of them takes an optional text, so ``lanky check --proofs
-    examples/l2p.py`` hands it the file. A text that is the path of a Python
-    file that exists is taken back as a file to check, and the option as
-    given with no text.
-    """
+    """The files ``--show-lean``, ``--proofs`` or ``--steps`` took as their text."""
     taken = []
     for option in ("show_lean", "proofs", "steps"):
         value = getattr(args, option, None)
@@ -831,14 +628,7 @@ def _files_given_as_text(args: argparse.Namespace) -> list[str]:
 
 
 def _in_the_order_given(files: list[str], argv: list[str] | None) -> list[str]:
-    """``files`` in the order the command line names them.
-
-    An option that takes an optional text takes the file after it
-    (:func:`_files_given_as_text`), so ``lanky check --proofs a.py b.py``
-    reads ``a.py`` last among the files; the command line puts it first,
-    and files of one root share their modules, so the order is kept
-    (Codex, #171). Without the command line, ``files`` as they are.
-    """
+    """``files`` in the order the command line names them."""
     if not argv:
         return files
     position: dict[str, int] = {}
@@ -851,11 +641,7 @@ def _in_the_order_given(files: list[str], argv: list[str] | None) -> list[str]:
 
 
 def _by_source_roots(files: list[str]) -> list[list[str]]:
-    """The files grouped by their source roots, in the order each group first appears.
-
-    Within a group the files keep the order they were listed in (see
-    :func:`lanky.check.source_roots`).
-    """
+    """The files grouped by their source roots, in the order each group first appears."""
     groups: dict[tuple[Path, ...], list[str]] = {}
     for file in files:
         groups.setdefault(source_roots(file), []).append(file)
@@ -863,11 +649,7 @@ def _by_source_roots(files: list[str]) -> list[list[str]]:
 
 
 def _is_path(entry: Any) -> bool:
-    """Whether a ``sys.path`` entry is a path a child can be handed.
-
-    ``sys.path`` should hold strings, but nothing stops a program from putting
-    a ``pathlib.Path`` or bytes there, or something the import system skips.
-    """
+    """Whether a ``sys.path`` entry is a path a child can be handed."""
     return isinstance(entry, str | bytes | os.PathLike)
 
 
@@ -894,23 +676,7 @@ def _stop(child: Any) -> None:
 
 
 def _check_in_child(spec: dict[str, Any]) -> int:
-    """Check the files of one source root, in a child process ``lanky check`` started.
-
-    The files are checked as :meth:`CheckVerb._check_files` checks them, each
-    under its heading, and what is printed goes to the parent, which copies it
-    line by line; so the output is UTF-8, whatever the locale says, and
-    flushed at every line. A character UTF-8 cannot carry, such as a lone
-    surrogate a checked file prints, is written as its escape rather than
-    failing the print. Then the exit code, how many files imported and,
-    when the parent asked for them, their facts are written to the file the
-    parent reads. The facts are serialized as ``--json`` serializes them, so
-    the parent writes what it would have written for a check of its own.
-
-    Before anything is checked, the child arranges to end with its parent
-    (see :func:`lanky._subproc.end_with_parent`), and takes the width of the
-    terminal the parent prints to, if it prints to one, since its own output
-    is a pipe (see :func:`terminal_columns`).
-    """
+    """Check the files of one source root, in a child process ``lanky check`` started."""
     global _PARENT_COLUMNS
     _end_with_parent(spec["parent"], spec.get("stop_handle"))
     _PARENT_COLUMNS = spec.get("columns")

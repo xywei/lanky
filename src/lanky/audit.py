@@ -1,49 +1,4 @@
-"""What a Lean command has to answer before lanky takes it as a proof, and what it may hold.
-
-The design idea. Lean's kernel checks every declaration it accepts, but it
-accepts more than proofs. A declaration closed by ``sorry`` is accepted with
-a warning, one closed by ``native_decide`` rests on an axiom that trusts the
-compiler, and a command can stop Lean before anything after it runs, or
-declare the theorem lanky asked for in another namespace. Lean reports no
-error in any of these, so "no error" is not enough to call a claim proved.
-
-So every command lanky sends ends with an *axiom audit*, one ``#print axioms``
-per theorem the command declares (:func:`audit_lines`), named from the root,
-``#print axioms _root_.Lanky.compressed_taylor``, so that no namespace the
-command opened can make the name mean another theorem. lanky takes the
-command as a proof only on a positive answer (:func:`audit_failure`): for each
-name, exactly one message, about exactly that theorem, that says either that
-it depends on axioms among :data:`TRUSTED_AXIOMS` or that it depends on none.
-
-- A missing answer is a failure. A command that stops Lean before the audit,
-  ``#exit`` or a block comment left open, has none; nor has a command whose
-  theorem was declared in another namespace, whose audit Lean answers about
-  ``'Decoy.Lanky.t'`` or not at all.
-- ``sorryAx``, and the axiom ``native_decide`` adds for each use (in Lean
-  v4.29.1 named like ``Lanky.t._native.native_decide.ax_1_1``), are not
-  trusted, so a theorem resting on either fails the audit.
-- The audit does not see a kernel check turned off, ``set_option
-  debug.skipKernelTC``, or a metaprogram that adds declarations the kernel
-  never checks. That is why the raw text a user hands Lean is screened
-  first (:func:`screen`).
-
-The audit is what lanky writes after the theorem, at the start of a line,
-and a proof's tactics never start a line there (each line of a script is
-indented under ``:= by``). So :func:`audited` reads which theorems a command
-audits from the command itself, and a session asks for the positive answer
-of every command it sends (:meth:`lanky.oracles.lean.LeanSession.answer`).
-
-*The screen.* ``use_tactic`` hands Lean a script as it was written, and so
-will the Lean proofs of lanky's library of known facts. A script is the proof
-that follows ``:= by``; lanky writes every command around it. The screen
-refuses what a proof never needs and a command around it could use to say
-something else: any ``#`` command, ``set_option`` (except ``set_option
-maxHeartbeats ... in`` in the library's proofs), the words that define syntax
-or run metaprograms, ``axiom``, ``unsafe``, ``native_decide`` and the other
-ways to ask the compiler, the words that open, close or declare in a
-namespace, and a block comment left open. The positive audit is the backstop
-for anything the list misses.
-"""
+"""What a Lean command has to answer before lanky takes it as a proof, and what it may hold."""
 
 from __future__ import annotations
 
@@ -75,22 +30,12 @@ _ANSWER = re.compile(
 
 
 def audit_lines(names: Sequence[str]) -> str:
-    """The audit lanky ends a command with: ``#print axioms _root_.<name>``, a line each.
-
-    ``names`` are the theorems the command declares, as the command declares
-    them (``Lanky.compressed_taylor``, ``Lanky.«fun»``), in the order they
-    are declared.
-    """
+    """The audit lanky ends a command with: ``#print axioms _root_.<name>``, a line each."""
     return "\n".join(f"{_AUDIT}{name}" for name in names)
 
 
 def audited(source: str) -> tuple[str, ...]:
-    """The theorems the audit at the end of ``source`` asks about, in order; ``()`` for none.
-
-    The audit is the lines at the end of the command that start with
-    ``#print axioms _root_.``, which only lanky writes there: every line of a
-    tactic script is indented under ``:= by`` (:meth:`lanky.lean.LeanStatement.source`).
-    """
+    """The theorems the audit at the end of ``source`` asks about, in order; ``()`` for none."""
     names: list[str] = []
     for line in reversed(source.rstrip().splitlines()):
         if not line.strip():
@@ -107,27 +52,14 @@ def declares(source: str) -> bool:
 
 
 def _plain(name: str) -> str:
-    """A Lean name without its quotation marks: ``Lanky.«fun»`` is ``Lanky.fun``.
-
-    Lean prints a name in a message with or without them as it pleases, and
-    no name lanky declares has a component with a dot in it, which is the one
-    thing the quotation marks could have told apart.
-    """
+    """A Lean name without its quotation marks: ``Lanky.«fun»`` is ``Lanky.fun``."""
     return name.replace("«", "").replace("»", "")
 
 
 def audit_failure(
     messages: Sequence[str], names: Sequence[str], allowed: Collection[str] = TRUSTED_AXIOMS
 ) -> str | None:
-    """Why Lean's answers do not pass the audit of ``names``; ``None`` when they do.
-
-    ``messages`` are the texts of every message Lean gave the command. Each
-    name needs exactly one answer about exactly that theorem (see the module
-    docstring), resting on nothing beyond :data:`TRUSTED_AXIOMS`, or beyond
-    ``allowed``: a written proof with steps left open, ``by(...)``, which
-    closes "with holes", may rest on ``sorryAx`` as well, and reads assumed
-    (:mod:`lanky.proofs`).
-    """
+    """Why Lean's answers do not pass the audit of ``names``; ``None`` when they do."""
     answers: dict[str, list[tuple[str, ...]]] = {}
     for message in messages:
         found = _ANSWER.match(str(message).strip())
@@ -244,13 +176,7 @@ _COMMAND = re.compile(r"#\s*[A-Za-z_]")
 
 
 def _without_comments(script: str) -> tuple[str, bool]:
-    """``script`` with its comments blanked, and whether a block comment is left open.
-
-    A line comment runs to the end of its line, and a block comment, ``/-
-    ... -/``, nests, as Lean reads them. What a comment says is not read by
-    Lean, so it is not screened; a block comment left open swallows
-    everything after it, the audit included, so it is refused.
-    """
+    """``script`` with its comments blanked, and whether a block comment is left open."""
     out: list[str] = []
     depth = 0
     index = 0
@@ -279,14 +205,7 @@ def _without_comments(script: str) -> tuple[str, bool]:
 
 
 def screen(script: str, library: bool = False) -> str | None:
-    """Why ``script`` cannot be handed to Lean as a proof; ``None`` when it can.
-
-    ``library`` is for the Lean proofs of lanky's library of known facts,
-    :mod:`lanky.known`, which may give a slow step its time with ``set_option
-    maxHeartbeats N in``, and may not leave a hole (``sorry``, ``admit``).
-    The reason names what was found, in the words of the script; what to
-    write instead is :func:`refusal`'s.
-    """
+    """Why ``script`` cannot be handed to Lean as a proof; ``None`` when it can."""
     refused = refusal(script, library)
     return None if refused is None else refused[0]
 
@@ -355,13 +274,7 @@ def _fix_for_word(word: str) -> str:
 
 
 def refusal(script: str, library: bool = False) -> tuple[str, str] | None:
-    """Why the screen refuses ``script``, and what to write instead; ``None`` when it passes.
-
-    The reason is :func:`screen`'s (``it has #exit, a Lean command``), and
-    the fix a clause that can follow ``Fix:`` (``take #exit out; lanky writes
-    every command around the script, and --show-lean prints them``), so that
-    ``lanky check`` names both where it says the script was not sent.
-    """
+    """Why the screen refuses ``script``, and what to write instead; ``None`` when it passes."""
     if not isinstance(script, str):
         return (
             f"a proof is Lean text, not {type(script).__name__}",
