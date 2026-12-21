@@ -54,6 +54,7 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import application_spine as _spine
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
     Abs,
@@ -511,23 +512,6 @@ def _number(sympy: Any, value: Any) -> Any:
     if isinstance(value, complex):
         return _number(sympy, value.real) + sympy.I * _number(sympy, value.imag)
     raise _Unsupported(f"{value!r} is not a number")
-
-
-def _spine(expr: Any) -> tuple[str, tuple[Any, ...]] | None:
-    """``(family, arguments)`` of a chain of applications, ``f(i)(j)`` as ``f`` at ``(i, j)``."""
-    arguments: tuple[Any, ...] = ()
-    while True:
-        if isinstance(expr, prim.Call):
-            arguments = (*expr.parameters, *arguments)
-            expr = expr.function
-        elif isinstance(expr, prim.Subscript):
-            index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
-            arguments = (*index, *arguments)
-            expr = expr.aggregate
-        elif isinstance(expr, prim.Variable):
-            return (expr.name, arguments) if arguments else None
-        else:
-            return None
 
 
 # }}}

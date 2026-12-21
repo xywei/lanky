@@ -1,0 +1,312 @@
+"""Shared low-level AST, term-inspection, and formatting helpers for core lanky modules.
+
+Consolidates term-manipulation utilities that were previously duplicated across
+``lean.py``, ``matching.py``, ``outline.py``, ``induction.py``, ``suggest.py``,
+``_hyp_suggest.py``, ``obligations.py``, ``oracles/lean.py``, ``terms.py``,
+``testing.py``, ``faithful.py``, ``semantics.py``, ``citations.py``,
+``surface.py``, ``sums.py``, ``opaque_parameters.py``, and ``proofs/``.
+"""
+
+from __future__ import annotations
+
+import dis
+import functools
+import inspect
+import numbers
+from collections.abc import Callable, Mapping
+from fractions import Fraction
+from typing import Any
+
+import pymbolic.primitives as prim
+
+__all__ = [
+    "CONSTANT_KEY",
+    "affine_form",
+    "affine_int",
+    "affine_rational",
+    "application_nodes",
+    "application_spine",
+    "application_spine_or_empty",
+    "application_triples",
+    "applications",
+    "code_instructions",
+    "fresh_name",
+    "is_positive_literal",
+    "negated_product",
+    "parens",
+    "shown_value",
+    "subscript_application",
+    "unrefined",
+]
+
+#: Dictionary key holding the constant term in affine-form mappings.
+CONSTANT_KEY = ""
+
+
+def unrefined(sort: Any) -> Any:
+    """Strip any :class:`~lanky.prelude.Refined` wrappers from ``sort``."""
+    from lanky.prelude import Refined
+
+    while isinstance(sort, Refined):
+        sort = sort.base
+    return sort
+
+
+def application_spine(expr: Any) -> tuple[str, tuple[Any, ...]] | None:
+    """Return ``(family_name, arguments)`` for ``f(i)(j)`` or ``f[i, j]``, else ``None``."""
+    arguments: tuple[Any, ...] = ()
+    node = expr
+    while isinstance(node, prim.Call | prim.Subscript):
+        if isinstance(node, prim.Call):
+            arguments = (*node.parameters, *arguments)
+            node = node.function
+        else:
+            index = node.index if isinstance(node.index, tuple) else (node.index,)
+            arguments = (*index, *arguments)
+            node = node.aggregate
+    if node is expr or not isinstance(node, prim.Variable) or not arguments:
+        return None
+    return node.name, arguments
+
+
+def application_spine_or_empty(expr: Any) -> tuple[str | None, tuple[Any, ...]]:
+    """Return ``(family_name, arguments)`` for an application, or ``(None, ())``."""
+    spine = application_spine(expr)
+    return spine if spine is not None else (None, ())
+
+
+def subscript_application(family: str, arguments: tuple[Any, ...]) -> Any:
+    """Build ``Var(family)[arguments]`` in lanky's subscript application form."""
+    from lanky.terms import Subscript, Var
+
+    index = arguments[0] if len(arguments) == 1 else arguments
+    return Subscript(Var(family), index)
+
+
+def applications(term: Any) -> list[tuple[str, tuple[Any, ...]]]:
+    """Return every family application ``(name, arguments)`` in ``term``, outermost first."""
+    from lanky.terms import Exists, Forall, Sum, init_args
+
+    found: list[tuple[str, tuple[Any, ...]]] = []
+    stack: list[Any] = [term]
+    while stack:
+        node = stack.pop()
+        spine = application_spine(node)
+        if spine is not None:
+            found.append(spine)
+            stack.extend(reversed(spine[1]))
+            continue
+        if isinstance(node, Forall | Exists | Sum):
+            stack.extend(part for part in (node.guard, node.body) if part is not None)
+        elif isinstance(node, tuple):
+            stack.extend(reversed(node))
+        elif isinstance(node, prim.ExpressionNode):
+            for child in reversed(init_args(node)):
+                stack.extend(reversed(child) if isinstance(child, tuple) else (child,))
+    return found
+
+
+def application_nodes(term: Any, families: Mapping[str, Any]) -> list[Any]:
+    """Return application nodes in ``term`` whose head is in ``families``, outermost first."""
+    from lanky.terms import Exists, Forall, Sum, init_args
+
+    found: list[Any] = []
+    stack: list[Any] = [term]
+    while stack:
+        node = stack.pop()
+        spine = application_spine(node)
+        if spine is not None and spine[0] in families:
+            found.append(node)
+            stack.extend(spine[1])
+            continue
+        if isinstance(node, Forall | Exists | Sum):
+            stack.extend((node.body, node.guard))
+        elif isinstance(node, prim.ExpressionNode):
+            stack.extend(init_args(node))
+        elif isinstance(node, tuple):
+            stack.extend(node)
+    return found
+
+
+def application_triples(expr: Any, out: list[tuple[str, tuple[Any, ...], Any]]) -> None:
+    """Append every ``(family, arguments, node)`` application under ``expr`` to ``out``."""
+    from lanky.terms import Exists, Forall, init_args
+
+    if isinstance(expr, tuple | list):
+        for item in expr:
+            application_triples(item, out)
+        return
+    if isinstance(expr, Forall | Exists):
+        application_triples(expr.body, out)
+        if expr.guard is not None:
+            application_triples(expr.guard, out)
+        return
+    spine = application_spine(expr)
+    if spine is not None:
+        name, arguments = spine
+        out.append((name, arguments, expr))
+        application_triples(arguments, out)
+        return
+    if isinstance(expr, prim.ExpressionNode):
+        application_triples(init_args(expr), out)
+
+
+def fresh_name(
+    stem: str,
+    used: set[str],
+    *,
+    start: int = 1,
+    prefix: str = "",
+    always_suffix: bool = False,
+    mutate: bool = True,
+) -> str:
+    """Return a name based on ``stem`` that does not appear in ``used``."""
+    if not always_suffix:
+        name = f"{prefix}{stem}"
+        index = start
+        while name in used:
+            name = f"{prefix}{stem}_{index}"
+            index += 1
+    else:
+        index = start
+        while f"{prefix}{stem}_{index}" in used:
+            index += 1
+        name = f"{prefix}{stem}_{index}"
+    if mutate:
+        used.add(name)
+    return name
+
+
+def negated_product(
+    expr: Any,
+    *,
+    product_cls: type[prim.Product] = prim.Product,
+    allow_trailing: bool = False,
+) -> Any:
+    """Return ``t`` when ``expr`` is ``(-1) * t``, else ``None``."""
+    if not isinstance(expr, prim.Product) or len(expr.children) < 2:
+        return None
+    first = expr.children[0]
+    if isinstance(first, numbers.Integral) and not isinstance(first, bool) and int(first) == -1:
+        rest = expr.children[1:]
+        return rest[0] if len(rest) == 1 else product_cls(rest)
+    if allow_trailing and len(expr.children) == 2:
+        second = expr.children[1]
+        if (
+            isinstance(second, numbers.Integral)
+            and not isinstance(second, bool)
+            and int(second) == -1
+        ):
+            return first
+    return None
+
+
+def _is_constant_form(form: Mapping[str, Any]) -> bool:
+    return all(value == 0 for name, value in form.items() if name != CONSTANT_KEY)
+
+
+def affine_form(
+    expr: Any,
+    *,
+    rational: bool = False,
+    integral_fn: Callable[[Any], Any] | None = None,
+) -> dict[str, Any] | None:
+    """Return ``expr`` as ``{var: coeff, "": constant}``, or ``None`` if non-affine."""
+    if isinstance(expr, bool):
+        return None
+    zero: Any = Fraction(0) if rational else 0
+    one: Any = Fraction(1) if rational else 1
+
+    if rational:
+        if isinstance(expr, int | Fraction):
+            return {CONSTANT_KEY: Fraction(expr)}
+    else:
+        coerced = integral_fn(expr) if integral_fn is not None else expr
+        if isinstance(coerced, numbers.Integral) and not isinstance(coerced, bool):
+            return {CONSTANT_KEY: int(coerced)}
+
+    if isinstance(expr, prim.Variable):
+        return {CONSTANT_KEY: zero, expr.name: one}
+    if isinstance(expr, prim.Sum):
+        total: dict[str, Any] = {CONSTANT_KEY: zero}
+        for child in expr.children:
+            part = affine_form(child, rational=rational, integral_fn=integral_fn)
+            if part is None:
+                return None
+            for name, value in part.items():
+                total[name] = total.get(name, zero) + value
+        return total
+    if isinstance(expr, prim.Product):
+        total = {CONSTANT_KEY: one}
+        for child in expr.children:
+            part = affine_form(child, rational=rational, integral_fn=integral_fn)
+            if part is None:
+                return None
+            if _is_constant_form(total):
+                scale = total[CONSTANT_KEY]
+                total = {name: value * scale for name, value in part.items()}
+            elif _is_constant_form(part):
+                scale = part[CONSTANT_KEY]
+                total = {name: value * scale for name, value in total.items()}
+            else:
+                return None
+        return total
+    return None
+
+
+def affine_int(
+    expr: Any, *, integral_fn: Callable[[Any], Any] | None = None
+) -> dict[str, int] | None:
+    """Integer affine form ``{var: int, "": int}``, or ``None``."""
+    return affine_form(expr, rational=False, integral_fn=integral_fn)
+
+
+def affine_rational(expr: Any) -> dict[str, Fraction] | None:
+    """Exact rational affine form ``{var: Fraction, "": Fraction}``, or ``None``."""
+    return affine_form(expr, rational=True)
+
+
+def is_positive_literal(expr: Any, *, integer_only: bool = False) -> bool:
+    """Whether ``expr`` is a positive numeric literal (excluding ``bool``)."""
+    if isinstance(expr, bool):
+        return False
+    if integer_only:
+        if isinstance(expr, Fraction):
+            return expr.denominator == 1 and expr.numerator > 0
+        return isinstance(expr, int) and expr > 0
+    return isinstance(expr, int | float | Fraction) and expr > 0
+
+
+@functools.lru_cache(maxsize=64)
+def code_instructions(code: Any) -> tuple[tuple[Any, ...], dict[int, int]]:
+    """Return ``(instructions, {offset: index})`` for a Python code object."""
+    listing = tuple(dis.get_instructions(code))
+    return listing, {instruction.offset: index for index, instruction in enumerate(listing)}
+
+
+def parens(text: str, inner: int, outer: int) -> str:
+    """Parenthesize ``text`` when ``inner`` binds more loosely than ``outer``."""
+    return f"({text})" if inner < outer else text
+
+
+def shown_value(
+    value: Any,
+    *,
+    max_len: int | None = None,
+    elide_generators: bool = False,
+) -> str:
+    """Format a value or term for messages, honoring ``.shown()`` and rendering terms."""
+    if elide_generators and inspect.isgenerator(value):
+        return "(... for ...)"
+    shown = getattr(value, "shown", None)
+    if callable(shown):
+        text = str(shown())
+    elif isinstance(value, prim.ExpressionNode) or hasattr(value, "mapper_method"):
+        from lanky.terms import render
+
+        text = render(value)
+    else:
+        text = repr(value)
+    if max_len is not None and len(text) > max_len:
+        return text[: max_len - 3] + "..."
+    return text

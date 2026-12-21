@@ -70,6 +70,18 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import (
+    affine_rational as _affine,
+)
+from lanky._term_ops import (
+    application_nodes as _applications,
+)
+from lanky._term_ops import (
+    application_spine as _spine,
+)
+from lanky._term_ops import (
+    fresh_name,
+)
 from lanky.induction import Lemma, substitute, substitute_domain
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
@@ -209,39 +221,6 @@ def higher_order_value(
 
 
 # {{{ affine forms over the integers
-
-
-def _affine(expr: Any) -> dict[str, Fraction] | None:
-    """``expr`` as ``{variable: coefficient}`` plus a constant; ``None`` where it is not affine."""
-    if isinstance(expr, bool):
-        return None
-    if isinstance(expr, int | Fraction):
-        return {_CONSTANT: Fraction(expr)}
-    if isinstance(expr, prim.Variable):
-        return {_CONSTANT: Fraction(0), expr.name: Fraction(1)}
-    if isinstance(expr, prim.Sum):
-        total: dict[str, Fraction] = {_CONSTANT: Fraction(0)}
-        for child in expr.children:
-            part = _affine(child)
-            if part is None:
-                return None
-            for name, value in part.items():
-                total[name] = total.get(name, Fraction(0)) + value
-        return total
-    if isinstance(expr, prim.Product):
-        total = {_CONSTANT: Fraction(1)}
-        for child in expr.children:
-            part = _affine(child)
-            if part is None:
-                return None
-            if _constant_only(total):
-                total = {name: value * total[_CONSTANT] for name, value in part.items()}
-            elif _constant_only(part):
-                total = {name: value * part[_CONSTANT] for name, value in total.items()}
-            else:
-                return None
-        return total
-    return None
 
 
 def _constant_only(form: Mapping[str, Fraction]) -> bool:
@@ -413,12 +392,7 @@ def _same_domain(left: Any, right: Any) -> bool:
 
 def _fresh(stem: str, taken: set[str]) -> str:
     """A name like ``stem`` that is not in ``taken``."""
-    index = 0
-    while True:
-        name = f"_{stem}_{index}"
-        if name not in taken:
-            return name
-        index += 1
+    return fresh_name(stem, taken, prefix="_", start=0, always_suffix=True, mutate=False)
 
 
 def same_function(left: FamilyValue, right: FamilyValue) -> bool:
@@ -455,23 +429,6 @@ def _same_parts(left: Any, right: Any) -> bool:
 
 
 # {{{ the rules
-
-
-def _spine(expr: Any) -> tuple[str, tuple[Any, ...]] | None:
-    """``(family, arguments)`` of an application, ``R(a)(b)`` and ``R[a, b]`` alike."""
-    arguments: tuple[Any, ...] = ()
-    while True:
-        if isinstance(expr, prim.Call):
-            arguments = (*expr.parameters, *arguments)
-            expr = expr.function
-        elif isinstance(expr, prim.Subscript):
-            index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
-            arguments = (*index, *arguments)
-            expr = expr.aggregate
-        elif isinstance(expr, prim.Variable):
-            return (expr.name, arguments) if arguments else None
-        else:
-            return None
 
 
 def _names(expr: Any) -> set[str]:
@@ -957,26 +914,6 @@ def _apply_families(term: Any, families: Mapping[str, FamilyValue]) -> Any:
     if isinstance(term, tuple):
         return tuple(_apply_families(item, families) for item in term)
     return term
-
-
-def _applications(term: Any, families: Mapping[str, Any]) -> list[Any]:
-    """The applications in ``term`` of the families ``families`` names, outermost first."""
-    found: list[Any] = []
-    stack = [term]
-    while stack:
-        node = stack.pop()
-        spine = _spine(node)
-        if spine is not None and spine[0] in families:
-            found.append(node)
-            stack.extend(spine[1])
-            continue
-        if isinstance(node, Forall | Exists | Sum):
-            stack.extend((node.body, node.guard))
-        elif isinstance(node, prim.ExpressionNode):
-            stack.extend(init_args(node))
-        elif isinstance(node, tuple):
-            stack.extend(node)
-    return found
 
 
 def _subterms(

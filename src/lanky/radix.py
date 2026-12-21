@@ -298,3 +298,39 @@ def _cube_sum(name: str, slab: str, scalar: str) -> str:
   refine _root_.Finset.sum_congr rfl fun b _ => _root_.Finset.sum_congr rfl fun c _ => ?_
   congr 1
   ring"""
+
+
+class RadixTacticStrategy:
+    """Built-in ``TacticStrategy`` for cubic mixed-radix index bounds and sum reindexing."""
+
+    name = "radix"
+
+    def scripts(self, statement: Any, /, *, refuting: bool = False) -> list[Any]:
+        if refuting or not getattr(statement, "mathlib", False):
+            return []
+        return radix_scripts(statement)
+
+    def check_domain(self, argument: Any, domain: Any, scope: Any) -> tuple[str, Any] | None:
+        base = power_base(domain.bound, 3)
+        if base is not None:
+            digits = packed(argument, base)
+            if digits is not None and all(scope.declared_fin(digit, base) for digit in digits):
+                return ("index_bounds_packed", bounds_term("packed"))
+            if scope.declared_fin(argument, domain.bound):
+                return ("", None)
+            return None
+        view = decoded(argument)
+        if view is None:
+            return None
+        index, base, _axis = view
+        if not structurally_equal(base, domain.bound) or not scope.nonnegative(base):
+            return None
+        digits = packed(index, base)
+        if digits is not None and all(scope.declared_fin(digit, base) for digit in digits):
+            return ("index_bounds_packed", bounds_term("packed"))
+        if scope.declared_fin(index, base**3):
+            return ("index_bounds_unpacked", bounds_term("unpacked"))
+        return None
+
+    def side_condition_proof(self, condition_name: str) -> str | None:
+        return bounds_proof(condition_name)

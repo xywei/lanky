@@ -272,7 +272,7 @@ def test_a_point_given_too_many_values_or_in_parentheses_is_refused(tmp_path) ->
     with pytest.raises(ProofError, match="takes 1 value, its variable k, and is given 2") as raised:
         trace_proof(module.surplus)
     assert raised.value.fix == "h[k]"
-    with pytest.raises(ProofError, match=r"h\(3\) is how lanky 0.5 cited a condition") as raised:
+    with pytest.raises(ProofError, match=r"brackets give a point") as raised:
         trace_proof(module.parenthesized)
     assert raised.value.fix == "h[3]"
 

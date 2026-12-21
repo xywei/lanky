@@ -37,7 +37,16 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
-from lanky.prelude import FinType, FnType, Refined, Sort
+from lanky._term_ops import (
+    application_spine_or_empty as _spine,
+)
+from lanky._term_ops import (
+    subscript_application as _applied,
+)
+from lanky._term_ops import (
+    unrefined as _unrefined,
+)
+from lanky.prelude import FinType, FnType, Sort
 from lanky.terms import (
     Abs,
     Elementary,
@@ -663,30 +672,6 @@ class _Match:
                 yield from self._all(pairs, binding, bound, scope)
 
 
-def _spine(term: Any) -> tuple[str | None, tuple[Any, ...]]:
-    """The family a term applies and its arguments: ``f[i, j]`` and ``f(i)(j)`` alike."""
-    arguments: list[Any] = []
-    while isinstance(term, prim.Call | prim.Subscript):
-        if isinstance(term, prim.Subscript):
-            index = term.index
-            arguments[:0] = list(index) if isinstance(index, tuple) else [index]
-            term = term.aggregate
-        else:
-            arguments[:0] = list(term.parameters)
-            term = term.function
-    if isinstance(term, prim.Variable) and arguments:
-        return term.name, tuple(arguments)
-    return None, ()
-
-
-def _applied(family: str, arguments: tuple[Any, ...]) -> Any:
-    """``family[arguments]``, as the claim writes an application."""
-    from lanky.terms import Subscript
-
-    index = arguments[0] if len(arguments) == 1 else arguments
-    return Subscript(Var(family), index)
-
-
 def _same(expected: Any, term: Any) -> bool:
     """Whether two terms are the same, an application read either way, ``f[i]`` or ``f(i)``."""
     family, arguments = _spine(expected)
@@ -701,13 +686,6 @@ def _rebuilt(term: Any, children: list[Any]) -> Any:
     from lanky.terms import lift
 
     return lift(type(term)(tuple(children)))
-
-
-def _unrefined(sort: Any) -> Any:
-    """A type with its refinements taken off."""
-    while isinstance(sort, Refined):
-        sort = sort.base
-    return sort
 
 
 def _codomain(sort: Any) -> Any:

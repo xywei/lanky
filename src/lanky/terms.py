@@ -70,6 +70,17 @@ from pymbolic import expr_dataclass
 from pymbolic.mapper import UnsupportedExpressionError
 from pymbolic.mapper.evaluator import EvaluationMapper as _PymbolicEvaluationMapper
 
+from lanky._term_ops import (
+    code_instructions as _instructions,
+)
+from lanky._term_ops import (
+    negated_product,
+    shown_value,
+)
+from lanky._term_ops import (
+    parens as _parens,
+)
+
 __all__ = [
     "Abs",
     "Add",
@@ -734,40 +745,6 @@ class SymbolicMixin:
         """Build a subscript ``self[...]``."""
         return Subscript(self, index)
 
-    # {{{ lanky 0.5's words of a chain, refused with the assert to write (lanky.chains)
-
-    def equals(self, term: Any, *, by: Any = None) -> Any:
-        """Refused: lanky 0.5's link, ``x.equals(y, by=f)``; write ``assert x == y, by(f)``."""
-        from lanky.chains import refuse_word
-
-        return refuse_word(self, "==", term, by, sys._getframe(1))
-
-    def at_most(self, term: Any, *, by: Any = None) -> Any:
-        """Refused: write ``assert x <= y, by(f)``."""
-        from lanky.chains import refuse_word
-
-        return refuse_word(self, "<=", term, by, sys._getframe(1))
-
-    def less_than(self, term: Any, *, by: Any = None) -> Any:
-        """Refused: write ``assert x < y, by(f)``."""
-        from lanky.chains import refuse_word
-
-        return refuse_word(self, "<", term, by, sys._getframe(1))
-
-    def at_least(self, term: Any, *, by: Any = None) -> Any:
-        """Refused: write ``assert x >= y, by(f)``."""
-        from lanky.chains import refuse_word
-
-        return refuse_word(self, ">=", term, by, sys._getframe(1))
-
-    def more_than(self, term: Any, *, by: Any = None) -> Any:
-        """Refused: write ``assert x > y, by(f)``."""
-        from lanky.chains import refuse_word
-
-        return refuse_word(self, ">", term, by, sys._getframe(1))
-
-    # }}}
-
 
 for _name in (
     "add", "radd", "sub", "rsub", "mul", "rmul",
@@ -838,13 +815,6 @@ _REFLECTED = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="
 #: Instructions the compiler puts between a conditional jump and what comes
 #: after it that do nothing (3.14 marks the branch not taken).
 _INERT = ("NOT_TAKEN", "NOP")
-
-
-@functools.lru_cache(maxsize=64)
-def _instructions(code: Any) -> tuple[tuple[Any, ...], dict[int, int]]:
-    """The instructions of a code object, and an offset-to-index table."""
-    listing = tuple(dis.get_instructions(code))
-    return listing, {instruction.offset: index for index, instruction in enumerate(listing)}
 
 
 def _asking_context(frame: Any, code: Any, prop: Any = None) -> str:
@@ -2613,9 +2583,7 @@ class BuiltinName(Var):
 
 def _shown(value: Any) -> str:
     """An argument of a builtin, as a message names it: a term rendered, a generator elided."""
-    if inspect.isgenerator(value):
-        return "(... for ...)"
-    return render(value) if isinstance(value, prim.ExpressionNode) else repr(value)
+    return shown_value(value, elide_generators=True)
 
 
 class Scope(dict):
@@ -3973,29 +3941,14 @@ def sort_free_names(sort: Any, own: str | None = None) -> frozenset[str]:
 _OR, _AND, _NOT, _CMP, _ADD, _MUL, _NEG, _POW, _ATOM = range(9)
 
 
-def _parens(text: str, inner: int, outer: int) -> str:
-    """Parenthesize when an inner operator binds more loosely than its context."""
-    return f"({text})" if inner < outer else text
-
-
 def _binders_text(expr: Forall | Exists | Sum) -> str:
     """Render ``i in Fin(n), j in Fin(m)`` for a quantifier or reduction."""
     return ", ".join(f"{var.name} in {domain}" for var, domain in expr.binders)
 
 
 def _negated(expr: Any) -> Any:
-    """What a product ``-1*t`` negates, ``t``, or ``None`` for anything else.
-
-    pymbolic builds ``-t`` as the product ``(-1)*t``, and ``-(x*y)`` as
-    ``(-1)*x*y``, whose negated part is the product ``x*y``.
-    """
-    if not isinstance(expr, prim.Product) or len(expr.children) < 2:
-        return None
-    first = expr.children[0]
-    if isinstance(first, bool) or not isinstance(first, int) or first != -1:
-        return None
-    rest = expr.children[1:]
-    return rest[0] if len(rest) == 1 else Product(rest)
+    """What a product ``-1*t`` negates, ``t``, or ``None`` for anything else."""
+    return negated_product(expr, product_cls=Product)
 
 
 def _signed(child: Any) -> tuple[bool, str]:

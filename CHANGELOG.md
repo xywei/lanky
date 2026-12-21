@@ -6,6 +6,25 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Negative-tech-debt core cleanup, lazy startup, and plugin boundary hardening** (#267–#270):
+  - Removed GPU hardware-layout and mixed-precision modules from core `lanky`
+    (#267, #268; consolidated into downstream compiler plugins), keeping `lanky`
+    focused on the proof language, Lean wrapper, and ledger.
+  - Eliminated eager `import lanky.oracles` startup cost via lazy
+    `Registry.ensure_builtins()`, replaced `sys.modules` oracle shutdown lookups
+    with `Registry.register_cleanup()` / `run_cleanups()`, deleted orphan
+    `lanky.derivation`, extracted `lanky.proofs.driver`, added typed oracle
+    capability protocols, and removed `_facade` reflection and private re-export
+    walls (#269).
+  - Consolidated duplicated term-inspection and AST helpers into
+    `lanky._term_ops`, dropped legacy `0.5` `RemovedForm` shims (`theorem`,
+    `axiom`, `Theorem`, `Axiom`, `chains.refuse_word`, `SymbolicMixin` chain
+    word methods), and routed `radix` / `identity_sums` through the
+    `TacticStrategy` plugin hook instead of hardcoded imports in `lanky.lean`
+    and `lanky.oracles.lean`.
+- **Modularized CLI reporting, hypothesis suggestion, and Lean session/cache layers** (#262–#264):
+  - Extracted `lanky._cli_report`, `lanky._hyp_suggest`, `lanky.oracles._lean_session`,
+    and `lanky.oracles._lean_cache` with strict core → oracle layering guards.
 - **`@claim(under=...)` ergonomic conditions, `Fin[n]` formatting, and `_subproc` extraction** (#260):
   - Added `@claim(under=...)` to attach one or more `@condition` objects (or
     other claims / `.conditions`) directly to a claim without repeating

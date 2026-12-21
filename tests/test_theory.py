@@ -17,7 +17,7 @@ from lanky.oracles.test import TestOracle
 from lanky.plugins import registry
 from lanky.prelude import Fin, Fn, Int, Nat, Real
 from lanky.terms import Undecided, Var, evaluate_annotations
-from lanky.theory import Axiom, CitedClaim, Claim, Theorem
+from lanky.theory import CitedClaim, Claim
 
 
 @claim
@@ -25,7 +25,7 @@ def gauss(n: Nat) -> 2 * sum(i for i in Fin[n + 1]) == n * (n + 1):
     """Twice the sum of 0 .. n is n * (n + 1)."""
 
 
-def false_theorem() -> Theorem:
+def false_theorem() -> Claim:
     """A deliberately false theorem, built inside a function.
 
     It lives here rather than at module level so that lanky's pytest plugin,
@@ -46,7 +46,7 @@ def bounded(n: Nat, k: Int, h: k >= n) -> k + 1 > n:
 
 
 def test_the_signature_is_the_statement() -> None:
-    assert isinstance(gauss, Theorem)
+    assert isinstance(gauss, Claim)
     assert gauss.variables == (("n", Nat),)
     assert gauss.hypotheses == ()
     assert gauss.statement == "n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)"
@@ -54,7 +54,7 @@ def test_the_signature_is_the_statement() -> None:
 
 
 def test_the_decorator_registers_in_import_order() -> None:
-    names = [obj.__name__ for obj in registry.objects if isinstance(obj, Theorem)]
+    names = [obj.__name__ for obj in registry.objects if isinstance(obj, Claim)]
     assert "gauss" in names
     assert names.index("gauss") < names.index("bounded")
 
@@ -367,7 +367,7 @@ def test_the_lean_printer_is_not_here_yet() -> None:
 # {{{ axioms, and what a theorem uses
 
 
-def cited() -> Axiom:
+def cited() -> CitedClaim:
     """An axiom, built inside a function so that pytest does not collect it."""
 
     @claim(cite="Nicomachus of Gerasa, Introduction to Arithmetic")
@@ -381,7 +381,6 @@ def test_a_cited_claim_is_a_statement_taken_on_a_source() -> None:
     nicomachus = cited()
     assert isinstance(nicomachus, CitedClaim)
     assert isinstance(nicomachus, Claim)
-    assert Axiom is CitedClaim and Theorem is Claim
     assert nicomachus.cite == "Nicomachus of Gerasa, Introduction to Arithmetic"
     assert nicomachus.variables == (("n", Nat),)
     fact = nicomachus.fact()
@@ -424,29 +423,6 @@ def test_a_claim_with_no_goal_is_refused_naming_condition() -> None:
     assert message.endswith("A named set of assumptions with no goal is a @condition")
 
 
-def test_the_0_5_decorators_are_refused_with_the_line_to_write() -> None:
-    from lanky import axiom, theorem
-    from lanky.surface import RemovedForm
-
-    def statement(n: Nat) -> n + 0 == n:
-        """Addition of zero."""
-
-    with pytest.raises(RemovedForm) as refused:
-        theorem(statement)
-    assert str(refused.value) == "@theorem is lanky 0.5's word for a claim; write @claim"
-    assert refused.value.fix == "@claim"
-    with pytest.raises(RemovedForm, match=r"write @claim\(uses=\[\.\.\.\]\)"):
-        theorem(uses=[gauss])
-    with pytest.raises(RemovedForm) as refused:
-        axiom(cite="Kress, ch. 6")
-    assert str(refused.value) == (
-        "@axiom is lanky 0.5's word for a claim taken on a source; "
-        'write @claim(cite="Kress, ch. 6")'
-    )
-    with pytest.raises(RemovedForm, match=r'write @claim\(cite="\.\.\."\)'):
-        axiom(statement)
-
-
 def test_a_theorem_names_what_it_uses() -> None:
     """``uses=`` takes theorems, axioms, facts and ids; they become ``rests_on``."""
     nicomachus = cited()
@@ -456,7 +432,7 @@ def test_a_theorem_names_what_it_uses() -> None:
     def cubes(n: Nat) -> 4 * sum(i**3 for i in Fin[n + 1]) == (n * (n + 1)) ** 2:
         """The sum of the cubes, in closed form."""
 
-    assert isinstance(cubes, Theorem)
+    assert isinstance(cubes, Claim)
     assert cubes.uses == (
         nicomachus.fact_id,
         gauss.fact_id,

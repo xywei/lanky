@@ -43,10 +43,11 @@ since only a proof has the inputs it is the domain at.
 from __future__ import annotations
 
 import sys
-from types import FrameType
 from typing import Any
 
 import pymbolic.primitives as prim
+
+from lanky._term_ops import shown_value as _shown
 
 __all__ = [
     "By",
@@ -54,7 +55,6 @@ __all__ = [
     "Domain",
     "FormError",
     "OutsideAProof",
-    "RemovedForm",
     "by",
     "levels",
     "reason_text",
@@ -80,18 +80,6 @@ class FormError(TypeError):
         super().__init__(message if fix is None else f"{message}; write {fix}")
         self.message = message
         self.fix = fix
-
-
-class RemovedForm(FormError):
-    """A form of lanky 0.5's proofs, refused with the line to write in 0.6."""
-
-    kind = "removed"
-
-    def __init__(
-        self, message: str, fix: str | None = None, *, frame: FrameType | None = None
-    ) -> None:
-        super().__init__(message, fix)
-        self.location = (frame.f_code.co_filename, frame.f_lineno) if frame else None
 
 
 # {{{ by
@@ -246,18 +234,6 @@ def _active() -> Any:
     from lanky.proofs.trace import active
 
     return active()
-
-
-def _shown(value: Any) -> str:
-    """A value at a point, as a proof writes it."""
-    shown = getattr(value, "shown", None)
-    if callable(shown):
-        return str(shown())
-    if hasattr(value, "mapper_method"):
-        from lanky.terms import render
-
-        return render(value)
-    return repr(value)
 
 
 class Conclusion:

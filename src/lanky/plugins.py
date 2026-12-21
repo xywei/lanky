@@ -6,14 +6,13 @@ decorated Python objects into facts; an oracle establishes facts and says how
 much it should be trusted; an executor runs decorated objects; a verb is a
 subcommand of the ``lanky`` command; a lemma library supplies pre-proved Lean
 proofs for a module's claims; a tactic strategy contributes candidate Lean
-scripts to the tactic ladder; and a provenance classifier labels dependency
-facts and plugin provenance for diagnostics. The sister project loopty is a
-plugin: it registers a kernel theory, an isl oracle, a loopy executor and a
-``run`` verb, and lanky never imports it.
+scripts to the tactic ladder; and a provenance classifier labels dependency facts and
+plugin provenance for diagnostics. Downstream packages extend lanky purely
+through these protocols and entry points; lanky never imports any plugin.
 
 Two mechanisms make that work. Discovery is by entry points, in the groups
-named below (:data:`ENTRY_POINT_GROUPS`), so installing loopty is all it takes.
-Registration is also possible in process, which is what the decorators do:
+named below (:data:`ENTRY_POINT_GROUPS`), so installing a plugin package is all
+it takes. Registration is also possible in process, which is what the decorators do:
 ``@claim`` records the decorated object in :data:`registry` in import order,
 and ``lanky check FILE`` imports the file and then reads the registry.
 
@@ -251,9 +250,9 @@ class ExplainingOracle(Protocol):
 class Executor(Protocol):
     """Something that runs a decorated object.
 
-    The default executor is plain ``python``: it calls the body. Others run the
-    object differently (loopty hands its kernels to loopy), but all of them
-    answer the same question: what happens when this object is actually run?
+    The default executor is plain ``python``: it calls the body. Plugins may
+    run decorated objects through domain-specific runtimes, while answering the
+    same question: what happens when this object is actually run?
     """
 
     name: str
@@ -370,9 +369,8 @@ class Registry:
 
     A plugin is identified by its ``name`` within its kind, and registering a
     second one under a name already present is ignored. That matters because a
-    plugin can arrive twice: loopty registers its kernel theory when
-    ``loopty.kernel`` is imported and again through the ``lanky.theories`` entry
-    point, and two copies of one theory would compute every fact twice. Pass
+    plugin can arrive twice — once on module import and again through an entry
+    point — and two copies of one theory would compute every fact twice. Pass
     ``replace=True`` to swap a registered plugin for another of the same name,
     which is the only way to displace one. An object with no ``name`` is not
     deduplicated, since there is nothing to compare.

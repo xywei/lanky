@@ -121,6 +121,7 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import application_triples as _applications
 from lanky.audit import audit_lines
 from lanky.induction import substitute
 from lanky.lean import (
@@ -527,38 +528,6 @@ def _instance_line(
     if premises:
         applied = f"fun {' '.join(premises)} => {applied}"
     return f"have hi{index} := {applied}"
-
-
-def _applications(expr: Any, out: list[tuple[str, tuple[Any, ...], Any]]) -> None:
-    """Every application of a family below ``expr``: ``(name, arguments, node)``."""
-    if isinstance(expr, tuple | list):
-        for item in expr:
-            _applications(item, out)
-        return
-    if isinstance(expr, Forall | Exists):
-        _applications(expr.body, out)
-        if expr.guard is not None:
-            _applications(expr.guard, out)
-        return
-    if isinstance(expr, prim.Call):
-        # a family of families applied one argument at a time, R(a)(b), is
-        # one application, as an array indexed R[a, b] is
-        arguments: tuple[Any, ...] = ()
-        head: Any = expr
-        while isinstance(head, prim.Call):
-            arguments = (*head.parameters, *arguments)
-            head = head.function
-        if isinstance(head, prim.Variable):
-            out.append((head.name, arguments, expr))
-            _applications(arguments, out)
-            return
-    if isinstance(expr, prim.Subscript) and isinstance(expr.aggregate, prim.Variable):
-        index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
-        out.append((expr.aggregate.name, index, expr))
-        _applications(index, out)
-        return
-    if isinstance(expr, prim.ExpressionNode):
-        _applications(init_args(expr), out)
 
 
 def _form(expr: Any) -> dict[str, int] | None:

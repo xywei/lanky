@@ -17,7 +17,7 @@ refuted; and the facts it rests on, which bound what it is worth) and four
 plugin interfaces (theories, oracles, executors, CLI verbs) discovered through
 entry points. Lean is an oracle, sympy is one where it is installed, a
 simplifier whose answers the ledger marks as a heuristic's, and the property
-tester is one; a polyhedral plugin such as loopty registers its own theory,
+tester is one; a domain plugin registers its own theory,
 its own decision procedure, and its own verbs, and lanky never imports it. A
 result lanky cannot establish enters on a source, through ``@claim(cite=...)``, and a
 transformation some other tool made enters as a rewrite, through
@@ -83,21 +83,12 @@ from lanky.terms import (
     sqrt,
 )
 from lanky.terms import sum_ as sum  # noqa: A004 - lanky.sum is a reduction term
-from lanky.theory import (  # noqa: F401 - axiom/theorem kept for RemovedForm error
-    Axiom,
-    CitedClaim,
-    Claim,
-    Theorem,
-    axiom,
-    claim,
-    theorem,
-)
+from lanky.theory import CitedClaim, Claim, claim
 
 __version__ = "0.10.0"
 
 __all__ = [
     "Abs",
-    "Axiom",
     "Bool",
     "CitedClaim",
     "Claim",
@@ -132,7 +123,6 @@ __all__ = [
     "Sum",
     "Support",
     "TacticStrategy",
-    "Theorem",
     "Theory",
     "Undecided",
     "Var",

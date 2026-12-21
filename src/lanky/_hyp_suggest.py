@@ -15,6 +15,15 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import (
+    application_spine_or_empty as _application_spine,
+)
+from lanky._term_ops import (
+    negated_product,
+)
+from lanky._term_ops import (
+    unrefined as _unrefined,
+)
 from lanky.ledger import Fact
 from lanky.prelude import FinType, FnType, Refined, Sort, SumType
 from lanky.terms import (
@@ -122,13 +131,6 @@ def _format_sort(sort: Any) -> str:
     if isinstance(sort, Sort):
         return str(sort)
     return _normalize_python_sort(str(sort))
-
-
-def _unrefined(sort: Any) -> Any:
-    """Strip refinement wrappers from ``sort``."""
-    while isinstance(sort, Refined):
-        sort = sort.base
-    return sort
 
 
 # }}}
@@ -1026,23 +1028,6 @@ def _replace_fn_entries(fsort: FnType, new_entry: str) -> str:
     return f"Fn[{', '.join(parts)}]"
 
 
-def _application_spine(term: Any) -> tuple[str | None, tuple[Any, ...]]:
-    """Return ``(family_name, args)`` for ``f[i, j]`` or ``f(i)(j)``; ``(None, ())`` else."""
-    arguments: list[Any] = []
-    node = term
-    while isinstance(node, prim.Call | prim.Subscript):
-        if isinstance(node, prim.Subscript):
-            index = node.index
-            arguments[:0] = list(index) if isinstance(index, tuple) else [index]
-            node = node.aggregate
-        else:
-            arguments[:0] = list(node.parameters)
-            node = node.function
-    if isinstance(node, prim.Variable) and arguments:
-        return node.name, tuple(arguments)
-    return None, ()
-
-
 def _int_literal(expr: Any) -> int | None:
     """Return integer value if ``expr`` is an integer literal (not ``bool``)."""
     if isinstance(expr, bool):
@@ -1099,11 +1084,7 @@ def _difference_pair(expr: Any) -> tuple[Any, Any] | None:
 def _negated(expr: Any) -> Any | None:
     """Return ``x`` if ``expr`` is ``-x`` (``Product((-1, x))``), else ``None``."""
     if isinstance(expr, prim.Product) and len(expr.children) == 2:
-        a, b = expr.children
-        if _int_literal(a) == -1:
-            return b
-        if _int_literal(b) == -1:
-            return a
+        return negated_product(expr, allow_trailing=True)
     return None
 
 

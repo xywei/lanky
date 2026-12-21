@@ -173,13 +173,12 @@ class _Fact:
         return _Fact(f"{self.text_}[{', '.join(_number(value) for value in values)}]")
 
     def __call__(self, *values: Any, **named: Any) -> _Fact:
-        """Refused: a point is given in brackets (lanky 0.5 gave it in parentheses)."""
-        from lanky.surface import RemovedForm
+        """Refused: a point is given in brackets, ``pde[i, a - 2, b]``."""
+        from lanky.surface import FormError
 
         shown = [_number(value) for value in values]
-        raise RemovedForm(
-            f"{self.text_}({', '.join(shown)}) is how lanky 0.5 cited a condition at a point; "
-            "brackets give a point of its domain",
+        raise FormError(
+            f"brackets give a point of a condition's domain, not {self.text_}({', '.join(shown)})",
             f"{self.text_}[{', '.join(shown)}]",
         )
 

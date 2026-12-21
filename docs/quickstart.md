@@ -2333,20 +2333,18 @@ Lean is asked, with the line to write:
 
 - **`return` in a proof that loops.** `return by(...)` would end the loop at
   its first point, so each case of a loop closes with `yield by(...)`.
-- **A form of lanky 0.5**, each with the line to write: `@theorem` (*"write
-  @claim"*), `@axiom`, a tuple returned as reasons, `x.equals(y, by=f)`, and a
-  condition at a point in parentheses:
+- **A condition cited in parentheses instead of brackets.** Brackets give a
+  point of a condition's domain (`recurrence[a - 2, b]`), and parentheses give
+  inputs to a claim:
 
   ```text
-  UNPROVED compressed_taylor at table.py:7: the proof is written in a form of lanky 0.5.
+  UNPROVED compressed_taylor at table.py:7: the claim's tree is not used as lanky reads it.
 
     table.py:20    yield by(recurrence(a - 2, b), compressed_taylor.conclusion[a - 2, b + 2], pde)
 
-    recurrence(a - 2, b) is how lanky 0.5 cited a condition at a point; brackets give a point of its domain, and parentheses inputs to a claim
+    brackets give a point of a condition's domain, not recurrence(a - 2, b)
     Fix: recurrence[a - 2, b].
   ```
-
-  The [CHANGELOG](../CHANGELOG.md) has the whole table, from 0.5 to 0.6.
 - **A claim with no goal**, which is a condition: *"a claim needs a goal;
   write the proposition it claims as the return annotation, as in `-> n + 0
   == n`. A named set of assumptions with no goal is a @condition"*.

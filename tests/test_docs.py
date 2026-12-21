@@ -264,10 +264,10 @@ REFUSALS = {
         "compressed_taylor.domain",
         "UNPROVED compressed_taylor at table.py:7: the claim's tree is not used as lanky reads it.",
     ),
-    "a form of 0.5": (
+    "condition in parentheses": (
         "yield by(recurrence, ",
         "yield by(recurrence(a - 2, b), ",
-        "UNPROVED compressed_taylor at table.py:7: the proof is written in a form of lanky 0.5.",
+        "brackets give a point of a condition's domain, not recurrence(a - 2, b)",
     ),
 }
 
