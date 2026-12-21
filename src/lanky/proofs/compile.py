@@ -1,62 +1,16 @@
-"""Compiling a traced proof to one Lean command, each line traced back to the Python.
-
-The design idea. The body writes only proof text. The claim is printed from
-the annotations by lanky's printer, as it always is, with each hypothesis
-under its Python name, so that a bug here can make a proof fail and never
-prove another claim. One command holds the whole proof:
-
-- The conclusion the proof loops over, ``for a, b in
-  name.conclusion.domain:``, and cites at earlier points,
-  ``name.conclusion[a - 2, b + 2]``, is a theorem of its own,
-  ``Lanky.<name>.claim``, with the theorem's variables and the conclusion's
-  as parameters (the variables of each nested ``for`` the proof loops over,
-  in order), the goal's guards among its hypotheses, and the goal's body as
-  its statement. A citation of the conclusion inside it is a recursive
-  call, which ``termination_by`` with the measure lanky finds
-  (:func:`measure`) has Lean check is closer to a base case. The theorem
-  itself is ``Lanky.<name>``, proved by applying the claim.
-- ``if c:`` is ``by_cases``. A branch whose condition fixes integers, ``n ==
-  1`` or ``a + b == 0`` among naturals, substitutes them.
-- A fact at a point is the hypothesis applied to the values, each condition
-  closed by ``omega``, or, over the reals, by the first of a few rules. A fact
-  cited by its name alone is applied at the point found by matching it
-  against the step it supports, a link or the case's claim, and the terms
-  of the step's other facts (:func:`lanky.matching.single_point`).
-- ``assert x == y == z, by(f, g)`` is a ``have`` of ``x = z``, proved by a
-  ``calc``, a link to a step, each link closed from the facts of the
-  ``assert`` that fit it; it is known for the rest of its case, and every
-  later step of the case may use it. ``by(...)`` is ``sorry``.
-- ``yield by(f, g)`` and ``return by(f, g)`` are one step: ``exact``, or
-  ``linear_combination`` with multipliers Python finds (:mod:`lanky.induction`),
-  or ``linarith`` and ``nlinarith`` with the facts, in Mathlib; ``exact``,
-  ``omega`` after the indices are normalized, or ``grind``, in core Lean.
-  Where a step the case asserted starts at the claim's left side, the step
-  is the rest of the way, from where that one ended. A case closed with
-  ``by()`` is lanky's whole-goal closers on it, after the steps it
-  asserted.
-- The compiler adds what a reader never writes: that an integer denominator
-  the case shows is not zero is not zero in the field (:func:`nonzero_lines`),
-  and the shift ``n.toNat = (n - 1).toNat + 1`` where a fact has the power one
-  order down (:func:`shift_lines`).
-- A cited theorem is restated as a hypothesis of the command, from the text
-  its own command proved where there is one (:func:`cited_text`), and the
-  proof rests on it in the ledger.
-- The command ends with ``#print axioms``, whose answer is read positively
-  (:func:`lanky.proofs.report.audit`).
-
-Every emitted line, and every condition's ``by`` inside one, records the
-Python line it came from (:class:`Origin`), so a message Lean gives at a
-position is reported at the line the user wrote, in lanky's notation.
-"""
+"""Compile a traced :class:`~lanky.proofs.trace.Proof` into a Lean command with source origins."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+import os
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import application_spine, fresh_name
 from lanky._term_ops import unrefined as _unrefined
 from lanky.audit import audit_lines
 from lanky.citations import Citation, Premise
@@ -74,16 +28,9 @@ from lanky.lean import (
     render_term,
     statement_of,
 )
-from lanky.matching import FamilyValue, _affine, _subterms, implied, instantiate, same
-from lanky.prelude import FinType, FnType, Refined
-from lanky.proofs.cases import (
-    Shape,
-    integer_sort,
-    negated,
-    offset_of,
-    pins,
-    shape_of,
-)
+from lanky.matching import FamilyValue, _affine, implied, instantiate, same
+from lanky.prelude import FinType, FnType, Sort
+from lanky.proofs.cases import Shape, _has_sympy, integer_sort, negated, offset_of, pins, shape_of
 from lanky.proofs.trace import (
     Asserted,
     ClaimDef,
@@ -95,13 +42,16 @@ from lanky.proofs.trace import (
     ProofError,
     Question,
     TracedChain,
+    shown,
 )
 from lanky.terms import (
     Add,
     Comparison,
     Elementary,
+    Exists,
     Forall,
     LogicalAnd,
+    Sum,
     Var,
     conjuncts,
     init_args,
@@ -121,37 +71,115 @@ __all__ = [
     "shift_lines",
 ]
 
-#: The heartbeats one step may take, so that a stray ``nlinarith`` cannot spend
-#: the command's whole time.
 STEP_HEARTBEATS = 400000
-
-#: What a link's relation is in Lean.
 _LEAN_RELATION = {"==": "=", "<=": "≤", "<": "<", ">=": "≥", ">": ">", "!=": "≠"}
+_RINGS = {"Int": 1, "_root_.Int": 1, "ℝ": 2, "ℂ": 3}
+
+#: Bounded cache of ``(theorem, goal, vars, hyps, statement, shape)`` without opaque symbols.
+_CITED_CACHE: dict[
+    tuple[int, str, bool, tuple[int, ...]], tuple[Any, Any, Any, Any, LeanStatement, Shape]
+] = {}
+_CITED_CACHE_MAX = 256
+
+
+def _children(node: Any) -> tuple[Any, ...]:
+    """Fast child tuple for AST walks without calling ``dataclasses.fields``."""
+    if isinstance(node, prim.Variable):
+        return ()
+    if isinstance(node, prim.Sum | prim.Product | prim.LogicalAnd | prim.LogicalOr):
+        return node.children
+    if isinstance(node, prim.Comparison):
+        return (node.left, node.right)
+    if isinstance(node, prim.Quotient):
+        return (node.numerator, node.denominator)
+    if isinstance(node, prim.Power):
+        return (node.base, node.exponent)
+    if isinstance(node, prim.Subscript):
+        idx = node.index
+        return (node.aggregate, *idx) if isinstance(idx, tuple) else (node.aggregate, idx)
+    if isinstance(node, prim.Call):
+        return (node.function, *node.parameters)
+    if isinstance(node, Elementary):
+        return (node.argument,)
+    if isinstance(node, prim.LogicalNot):
+        return (node.child,)
+    if isinstance(node, Forall | Exists | Sum):
+        return (node.body,) if node.guard is None else (node.body, node.guard)
+    if isinstance(node, prim.ExpressionNode):
+        return init_args(node)
+    return ()
+
+
+def _subst(term: Any, mapping: Mapping[str, Any]) -> Any:
+    return substitute(term, mapping) if mapping else term
 
 
 def _equations(claim: Any) -> bool:
-    """Whether ``claim`` is a conjunction of equations, as a claim about a state is."""
-    if not isinstance(claim, prim.LogicalAnd):
-        return False
-    return all(
+    return isinstance(claim, prim.LogicalAnd) and all(
         isinstance(part, Comparison) and part.operator == "==" for part in conjuncts(claim)
     )
 
 
 def _linear(condition: Any) -> bool:
-    """Whether a comparison's two sides are affine, as ``omega`` reads them."""
     from lanky.proofs.cases import affine
 
-    if not isinstance(condition, prim.Comparison):
+    return (
+        isinstance(condition, prim.Comparison)
+        and affine(condition.left) is not None
+        and affine(condition.right) is not None
+    )
+
+
+def _node_sig(node: Any) -> Any:
+    """Fast structural signature for pre-filtering non-affine ``same()`` checks."""
+    if isinstance(node, Elementary):
+        return ("elem", node.function)
+    if isinstance(node, prim.Sum | prim.Product):
+        return (node.mapper_method, len(node.children))
+    if isinstance(node, Forall | Exists | Sum):
+        return (type(node), len(node.binders), node.guard is not None)
+    return getattr(node, "mapper_method", None)
+
+
+def _is_cyclic_eq(fact: Any) -> bool:
+    """Whether ``fact`` is ``lhs == rhs`` where ``lhs`` appears inside ``rhs``."""
+    if not (isinstance(fact, prim.Comparison) and fact.operator == "=="):
         return False
-    return affine(condition.left) is not None and affine(condition.right) is not None
-
-
-def _shown(value: Any) -> str:
-    """A value as an outline writes it: a family's value as the ``lambda`` that would give it."""
-    from lanky.proofs.trace import shown
-
-    return shown(value)
+    target = fact.left
+    is_aff_type = isinstance(
+        target, int | Fraction | prim.Variable | prim.Sum | prim.Product
+    ) and not isinstance(target, bool)
+    target_affine = _affine(target) if is_aff_type else None
+    target_spine = None if target_affine is not None else application_spine(target)
+    target_sig = _node_sig(target) if target_affine is None and target_spine is None else None
+    stack = [fact.right]
+    while stack:
+        node = stack.pop()
+        if node is target:
+            return True
+        if target_affine is not None:
+            if isinstance(
+                node, int | Fraction | prim.Variable | prim.Sum | prim.Product
+            ) and not isinstance(node, bool):
+                if same(target, node):
+                    return True
+        elif target_spine is not None:
+            spine = application_spine(node)
+            if (
+                spine is not None
+                and spine[0] == target_spine[0]
+                and len(spine[1]) == len(target_spine[1])
+                and same(target, node)
+            ):
+                return True
+        elif target_sig is not None and _node_sig(node) == target_sig:
+            if same(target, node):
+                return True
+        if isinstance(node, tuple):
+            stack.extend(node)
+        elif isinstance(node, prim.ExpressionNode):
+            stack.extend(_children(node))
+    return False
 
 
 # {{{ what an emitted line came from
@@ -159,14 +187,7 @@ def _shown(value: Any) -> str:
 
 @dataclass(frozen=True, eq=False)
 class Origin:
-    """Where an emitted piece of Lean came from, for a message Lean gives there.
-
-    Attributes:
-        kind: What it is: ``split``, ``pin``, ``cite``, ``condition``,
-            ``step``, ``routine``, ``measure``, ``main``, ``statement``.
-        line: The Python line it came from, when there is one.
-        detail: What the report needs to say about it, in lanky's terms.
-    """
+    """Python source origin attached to an emitted Lean line or span."""
 
     kind: str
     line: int | None
@@ -175,32 +196,29 @@ class Origin:
 
 @dataclass(eq=False)
 class _Line:
-    """One emitted line, where it came from, and the columns of the conditions in it."""
-
     text: str
     origin: Origin | None = None
     spans: tuple[tuple[int, int, Origin], ...] = ()
 
 
 def _indented(lines: list[_Line], first: str, rest: str) -> list[_Line]:
-    """``lines`` with ``first`` before the first and ``rest`` before the others."""
     out = []
+    shift_first, shift_rest = len(first), len(rest)
     for index, line in enumerate(lines):
-        prefix = first if index == 0 else rest
-        shift = len(prefix)
-        out.append(
-            _Line(
-                prefix + line.text,
-                line.origin,
-                tuple((start + shift, end + shift, origin) for start, end, origin in line.spans),
-            )
+        if index == 0:
+            prefix, shift = first, shift_first
+        else:
+            prefix, shift = rest, shift_rest
+        spans = (
+            tuple((s + shift, e + shift, o) for s, e, o in line.spans) if line.spans else ()
         )
+        out.append(_Line(prefix + line.text, line.origin, spans))
     return out
 
 
 @dataclass(frozen=True, eq=False)
 class Instance:
-    """A fact as one step uses it: the citation, the part, the point, and what it says there."""
+    """One instantiated fact available to a compiled proof step."""
 
     citation: Citation
     part: int
@@ -211,24 +229,7 @@ class Instance:
 
 @dataclass(frozen=True, eq=False)
 class Step:
-    """A step as the report needs it: where it is, its claim, and the facts at their points.
-
-    Attributes:
-        leaf: The case it closes, for a ``yield`` or a ``return``; ``None``
-            for a step an ``assert`` states.
-        claim: What it shows.
-        instances: The facts at their points: those its ``by(...)`` gives,
-            then the steps the case asserted before it, in Lean's context
-            already (each with an :class:`~lanky.proofs.trace.Asserted` for
-            its citation's source).
-        conditions: The case's conditions, each with the line of its ``if``.
-        types: The sort of every name in scope.
-        multipliers: What Python found to combine the instances into the
-            claim, where it found anything.
-        line: The line of a link of an ``assert``.
-        owner: The :class:`~lanky.proofs.trace.Leaf` or the
-            :class:`~lanky.proofs.trace.Asserted` it belongs to.
-    """
+    """Compiled proof step metadata used by the diagnostic reporter."""
 
     leaf: Leaf | None
     claim: Any
@@ -241,30 +242,18 @@ class Step:
 
     @property
     def where(self) -> int | None:
-        """The Python line of the step: a link's own, the ``assert``'s, or the ``yield``'s."""
         if self.line is not None:
             return self.line
-        owner = self.owner if self.owner is not None else self.leaf
-        return getattr(owner, "line", None)
+        return getattr(self.owner if self.owner is not None else self.leaf, "line", None)
 
     @property
     def asserted(self) -> Asserted | None:
-        """The ``assert`` the step belongs to, if it is one's."""
         return self.owner if isinstance(self.owner, Asserted) else None
 
 
 @dataclass(frozen=True, eq=False)
 class Measure:
-    """What gets smaller at each call of the claim: the ``termination_by`` and how it reads.
-
-    Attributes:
-        kind: ``down`` for an argument that gets smaller, ``up`` for one that
-            climbs toward a bound, ``lex`` for a pair, the first smaller or
-            the same with the second smaller.
-        names: The parameters it is on.
-        bound: The bound an ``up`` measure climbs toward, as a term.
-        said: How the ledger says it: ``induction on a``.
-    """
+    """Termination measure for recursive claim citations."""
 
     kind: str
     names: tuple[str, ...]
@@ -274,30 +263,7 @@ class Measure:
 
 @dataclass(eq=False)
 class Command:
-    """The Lean command a written proof compiles to, and how to read Lean's answer to it.
-
-    Attributes:
-        source: The command.
-        lines: Each line of it, with where it came from.
-        declared: The theorem's Lean name, ``Lanky.<name>``.
-        mathlib: Whether it is written for Lean with Mathlib.
-        measure: What the claim's recursion is on, when it recurses.
-        summary: How the ledger says the proof: ``induction on a, 3 cases, 3 steps``.
-        steps: Each ``return`` with facts, and each link of a chain, as the
-            report reads it.
-        cited: The theorems the proof cites, restated as hypotheses, and the
-            theorems their own proofs cited (:func:`cited_text`).
-        restated: Each of those as ``(name, fact id, text, term)``: the text
-            the command restates it as, which has to be the text its own
-            command proved where one was kept for its term ``term``
-            (:meth:`lanky.citations.ProvedTexts.mismatch`).
-        as_cited: The text a proof that cites this theorem restates, which the
-            command proves as ``Lanky.<name>.as_cited``; ``None`` for none.
-        audited: The theorems the command's axiom audit asks about.
-        holes: The Python lines of the steps left open, ``by(...)``.
-        outline: The proof's steps as ``lanky check --steps`` prints them:
-            ``(line, case, left, relation, term, reason)``.
-    """
+    """Compiled Lean command for a written proof, with reverse-mapping metadata."""
 
     source: str
     lines: list[_Line]
@@ -315,13 +281,11 @@ class Command:
 
     @property
     def rests_on(self) -> list[str]:
-        """The ledger ids of the theorems the command restates, premises included, each once."""
-        found = (getattr(theorem, "fact_id", None) for theorem in self.cited)
-        return list(dict.fromkeys(identifier for identifier in found if identifier))
+        found = (getattr(t, "fact_id", None) for t in self.cited)
+        return list(dict.fromkeys(ident for ident in found if ident))
 
     @property
     def hole_lines(self) -> tuple[int, ...]:
-        """The lines of the command its holes' ``sorry`` are on, counted from 1."""
         return tuple(
             index + 1
             for index, line in enumerate(self.lines)
@@ -329,12 +293,7 @@ class Command:
         )
 
     def origin_at(self, line: int | None, column: int | None) -> Origin | None:
-        """Where the Lean at ``line`` (from 1) and ``column`` (from 0) came from.
-
-        A condition's span holds the column when one does; else the line's
-        own origin; else the nearest line above with one, since Lean gives
-        some messages at the start of the tactic block they are about.
-        """
+        """Map a 1-based Lean ``line`` and 0-based ``column`` back to its Python :class:`Origin`."""
         if line is None or not 1 <= line <= len(self.lines):
             return None
         emitted = self.lines[line - 1]
@@ -357,55 +316,30 @@ class Command:
 # }}}
 
 
-# {{{ names
+# {{{ names & statement classification
 
 
 class _Names:
-    """Names drawn fresh from those a command already uses."""
-
     def __init__(self, taken: set[str]) -> None:
         self.used = set(taken)
 
     def fresh(self, stem: str) -> str:
-        """``stem``, or ``stem_1`` and on, whichever no name in use is."""
-        name = stem
-        index = 1
-        while name in self.used:
-            name = f"{stem}_{index}"
-            index += 1
-        self.used.add(name)
-        return name
+        return fresh_name(stem, self.used)
 
     def numbered(self, stem: str) -> str:
-        """``stem_1``, or ``stem_2`` and on, whichever no name in use is."""
-        index = 1
-        while f"{stem}_{index}" in self.used:
-            index += 1
-        name = f"{stem}_{index}"
-        self.used.add(name)
-        return name
+        return fresh_name(stem, self.used, always_suffix=True)
 
     def copy(self) -> _Names:
-        """Another set of names, drawn from those in use here and apart from them afterwards."""
         return _Names(set(self.used))
 
 
 def _mentioned(term: Any) -> set[str]:
-    """Every name a term mentions, bound or free."""
     from lanky.lean import _mentioned as mentioned
 
     return set(mentioned(term))
 
 
 def _given_names(theorem: Any, names: _Names) -> dict[str, list[str]]:
-    """The Lean name of each hypothesis, a name per part of one written ``p & q``.
-
-    A hypothesis keeps its Python name, ``pde``; the parts of ``stored: p &
-    q`` are ``stored_1`` and ``stored_2``. A name that would mean something
-    else in Lean, a root name such as ``Real`` or the namespace ``Lanky``, or
-    one a variable has, is drawn afresh; a Lean keyword is quoted where it is
-    printed (:func:`lanky.lean.lean_identifier`).
-    """
     out: dict[str, list[str]] = {}
     for name, prop in theorem.hypotheses:
         parts = conjuncts(prop) or (prop,)
@@ -417,23 +351,8 @@ def _given_names(theorem: Any, names: _Names) -> dict[str, list[str]]:
     return out
 
 
-# }}}
-
-
-# {{{ statements with the Python names
-
-
 @dataclass(frozen=True, eq=False)
 class _Param:
-    """One parameter of a printed theorem, with what it is.
-
-    ``kind`` is ``binder``; ``given`` for a hypothesis of the theorem (``name``
-    is then the hypothesis's Python name in ``given``); ``guard`` for a
-    conjunct of the goal's guard; ``domain`` for a guard a binder's domain
-    gives; ``bound`` for a family's codomain bound; ``cited`` for a restated
-    theorem.
-    """
-
     binder: bool
     lean: str
     kind: str
@@ -446,88 +365,77 @@ class _Param:
 def _classified(
     statement: LeanStatement, roles: Sequence[tuple[str, str | None, str | None]], names: _Names
 ) -> tuple[LeanStatement, list[_Param]]:
-    """``statement`` with its hypotheses named by ``roles``, and its parameters classified.
+    from lanky.induction import domain_conditions
 
-    ``roles`` holds one ``(kind, python name, lean name)`` per conjunct of the
-    term's guard, in order: ``("given", "pde", "pde")`` or ``("guard", None,
-    None)``. A guard's and a domain guard's names are drawn fresh.
-    """
-    bounds = {hypothesis: family for family, hypothesis in statement.codomain_bounds}
+    bounds = {hyp: family for family, hyp in statement.codomain_bounds}
     terms = statement.hypothesis_terms or (None,) * len(statement.hypotheses)
     anchors = statement.anchors or (len(statement.binders),) * len(statement.hypotheses)
     renamed: list[tuple[str, str]] = []
     kinds: list[_Param] = []
     guard_index = 0
     counted: dict[int, int] = {}
-    from lanky.induction import domain_conditions
 
     for index, ((name, text), term) in enumerate(zip(statement.hypotheses, terms, strict=True)):
         if term is not None:
             kind, given, lean = roles[guard_index]
             guard_index += 1
-            if kind == "given":
-                assert lean is not None
-                new = lean
-            else:
-                new = names.fresh("hguard")
-            renamed.append((lean_identifier(new), text))
-            kinds.append(_Param(False, lean_identifier(new), kind, term=term, given=given))
-            continue
-        if name in bounds:
+            raw_name = lean if kind == "given" and lean is not None else names.fresh("hguard")
+            ident = lean_identifier(raw_name)
+            renamed.append((ident, text))
+            kinds.append(_Param(False, ident, kind, term=term, given=given))
+        elif name in bounds:
             family = bounds[name]
-            new = names.fresh(f"h{family}_bound")
-            renamed.append((lean_identifier(new), text))
+            ident = lean_identifier(names.fresh(f"h{family}_bound"))
+            renamed.append((ident, text))
             sort = statement.types.get(family)
             kinds.append(
                 _Param(
                     False,
-                    lean_identifier(new),
+                    ident,
                     "bound",
                     var=family,
                     term=codomain_bound(Var(family), sort) if sort is not None else None,
                 )
             )
-            continue
-        anchor = anchors[index]
-        var = statement.variables[anchor - 1]
-        position = counted.get(anchor, 0)
-        counted[anchor] = position + 1
-        guards = domain_conditions(Var(var), statement.types[var])
-        new = names.fresh(f"h{var}" if position == 0 else f"h{var}_{position}")
-        renamed.append((lean_identifier(new), text))
-        kinds.append(
-            _Param(
-                False,
-                lean_identifier(new),
-                "domain",
-                var=var,
-                term=guards[position] if position < len(guards) else None,
+        else:
+            anchor = anchors[index]
+            var = statement.variables[anchor - 1]
+            position = counted.get(anchor, 0)
+            counted[anchor] = position + 1
+            guards = domain_conditions(Var(var), statement.types[var])
+            stem = f"h{var}" if position == 0 else f"h{var}_{position}"
+            ident = lean_identifier(names.fresh(stem))
+            renamed.append((ident, text))
+            kinds.append(
+                _Param(
+                    False,
+                    ident,
+                    "domain",
+                    var=var,
+                    term=guards[position] if position < len(guards) else None,
+                )
             )
-        )
     named = replace(
         statement,
         hypotheses=tuple(renamed),
         codomain_bounds=tuple(
             (family, renamed[index][0])
-            for index, (hypothesis, _) in enumerate(statement.hypotheses)
-            for family in [bounds.get(hypothesis)]
-            if family is not None
+            for index, (hyp, _) in enumerate(statement.hypotheses)
+            if (family := bounds.get(hyp)) is not None
         ),
     )
-    params: list[_Param] = []
-    for hypothesis, index in named._parameters():
-        if hypothesis:
-            params.append(kinds[index])
-        else:
-            var = named.variables[index]
-            params.append(_Param(True, named.binders[index][0], "binder", var=var))
+    params = [
+        kinds[index]
+        if is_hyp
+        else _Param(True, named.binders[index][0], "binder", var=named.variables[index])
+        for is_hyp, index in named._parameters()
+    ]
     return named, params
 
 
 def _with_cited(
     statement: LeanStatement, params: list[_Param], cited: list[tuple[str, str, Any]]
 ) -> tuple[LeanStatement, list[_Param]]:
-    """``statement`` with each cited theorem restated as a hypothesis after the others."""
     if not cited:
         return statement, params
     anchors = statement.anchors or (len(statement.binders),) * len(statement.hypotheses)
@@ -539,52 +447,15 @@ def _with_cited(
         hypothesis_terms=(*terms, *(None,) * len(added)),
         anchors=(*anchors, *(len(statement.binders),) * len(added)),
     )
-    more = [
-        _Param(False, lean_identifier(lean), "cited", cited=theorem) for lean, _, theorem in cited
-    ]
+    more = [_Param(False, lean_identifier(lean), "cited", cited=t) for lean, _, t in cited]
     return named, [*params, *more]
 
 
-def cited_text(theorem: Any, mathlib: bool) -> str:
-    """The statement a cited theorem is restated as, a hypothesis of the citing command.
-
-    The text the theorem's own command proved, ``Lanky.<name>.as_cited``,
-    byte for byte, where the check recorded one (:func:`lanky.citations.proved_texts`,
-    which :func:`lanky.proofs.check_written_proofs` sets from the Lean
-    oracle's texts): a citation restates only what Lean proved of the
-    theorem it names, and only while the theorem's term is the one that
-    text was proved for. Where none was recorded (a theorem only tested, an
-    axiom, one whose Lean attempt failed, one changed since), the statement
-    printed from its term, trusting the printer, as every citation did
-    before; the ledger bounds the citing proof by what it cites. The two are the same
-    proposition, printed by one function (:attr:`lanky.lean.LeanStatement.as_cited`).
-
-    Raises:
-        UnsupportedTerm: If the printer cannot state the cited theorem.
-    """
-    from lanky.citations import proved_text
-
-    found = proved_text(getattr(theorem, "fact_id", None), getattr(theorem, "term", None))
-    if found is not None:
-        return found.text
-    from lanky.opaque_parameters import symbols_of
-
-    if symbols_of(theorem.term):
-        raise UnsupportedTerm(
-            f"{theorem.__name__} has no proved text for every interpretation of its opaque "
-            "functions; include the cited recurrence in uses= to instantiate its own symbols"
-        )
-    return statement_of(theorem.term, theorem.__name__, mathlib=mathlib).proposition
-
-
-def _cited_premises(theorem: Any, mathlib: bool, names: _Names) -> Shape:
-    """A cited theorem's shape as its restated text is applied: its parameters, then its goal's."""
-    statement = statement_of(theorem.term, theorem.__name__, mathlib=mathlib)
-    goal_term = statement.goal_term
+def _shape_from_statement(statement: LeanStatement) -> Shape:
     roles = [("guard", None, None)] * sum(
         1 for term in (statement.hypothesis_terms or ()) if term is not None
     )
-    _named, params = _classified(statement, roles, _Names(set(names.used)))
+    _named, params = _classified(statement, roles, _Names(set()))
     binders: list[tuple[Var, Any]] = []
     premises: list[tuple[str, Any]] = []
     for param in params:
@@ -593,8 +464,66 @@ def _cited_premises(theorem: Any, mathlib: bool, names: _Names) -> Shape:
             premises.append(("value", param.var))
         else:
             premises.append(("proof", param.term))
-    inner = shape_of(goal_term)
+    inner = shape_of(statement.goal_term)
     return Shape(tuple(binders) + inner.binders, tuple(premises) + inner.premises, inner.body)
+
+
+def _cached_cited_entry(theorem: Any, mathlib: bool) -> tuple[LeanStatement, Shape, bool]:
+    """Return ``(statement, shape, has_opaque)`` for a theorem, cached across proofs."""
+    from lanky.opaque_parameters import _PROOF_NAMES, symbols_of
+    from lanky.plugins import registry
+
+    name = theorem.__name__
+    goal = getattr(theorem, "goal", None)
+    variables = getattr(theorem, "variables", None)
+    hypotheses = getattr(theorem, "hypotheses", None)
+    use_cache = not _PROOF_NAMES.get() and goal is not None
+    if use_cache:
+        strat_key = tuple(id(s) for s in registry.tactic_strategies)
+        key = (id(theorem), name, mathlib, strat_key)
+        hit = _CITED_CACHE.get(key)
+        if (
+            hit is not None
+            and hit[0] is theorem
+            and hit[1] is goal
+            and hit[2] is variables
+            and hit[3] is hypotheses
+        ):
+            return hit[4], hit[5], False
+    term = theorem.term
+    has_opaque = bool(symbols_of(term))
+    if has_opaque:
+        use_cache = False
+    stmt = statement_of(term, name, mathlib=mathlib)
+    shape = _shape_from_statement(stmt)
+    if use_cache:
+        if len(_CITED_CACHE) >= _CITED_CACHE_MAX:
+            _CITED_CACHE.pop(next(iter(_CITED_CACHE)))
+        _CITED_CACHE[key] = (theorem, goal, variables, hypotheses, stmt, shape)
+    return stmt, shape, has_opaque
+
+
+def cited_text(theorem: Any, mathlib: bool) -> str:
+    """Restated Lean proposition for a cited theorem (proved text if recorded, else printed)."""
+    from lanky.citations import proved_text
+
+    fid = getattr(theorem, "fact_id", None)
+    if fid is not None:
+        found = proved_text(fid, getattr(theorem, "term", None))
+        if found is not None:
+            return found.text
+    stmt, _shape, has_opaque = _cached_cited_entry(theorem, mathlib)
+    if has_opaque:
+        raise UnsupportedTerm(
+            f"{theorem.__name__} has no proved text for every interpretation of its opaque "
+            "functions; include the cited recurrence in uses= to instantiate its own symbols"
+        )
+    return stmt.proposition
+
+
+def _cited_premises(theorem: Any, mathlib: bool, names: _Names | None = None) -> Shape:
+    del names
+    return _cached_cited_entry(theorem, mathlib)[1]
 
 
 # }}}
@@ -603,104 +532,75 @@ def _cited_premises(theorem: Any, mathlib: bool, names: _Names) -> Shape:
 # {{{ the measure
 
 
-#: How far a value is above a variable: ``-2`` for ``a - 2`` (:func:`.cases.offset_of`).
-_change = offset_of
-
-
 def _upper_bound(name: str, domain: Any, conditions: Sequence[Any]) -> Any:
-    """What a parameter is below or at, as a term, read off its domain and the claim's conditions.
-
-    For a measure that climbs: ``k < p`` or ``k <= p`` among the conditions,
-    or ``Fin[p]``, gives ``p``, and ``(p - k).toNat`` gets smaller as ``k``
-    climbs.
-    """
     from lanky.terms import free_variables
 
     for condition in conditions:
         if not isinstance(condition, prim.Comparison):
             continue
-        left, operator, right = condition.left, condition.operator, condition.right
+        left, op, right = condition.left, condition.operator, condition.right
         if isinstance(right, prim.Variable) and right.name == name:
             left, right = right, left
-            operator = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}.get(operator, operator)
+            op = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}.get(op, op)
         if not (isinstance(left, prim.Variable) and left.name == name):
             continue
         if name in free_variables(right):
             continue
-        if operator == "<=":
+        if op == "<=":
             return right
-        if operator == "<":
+        if op == "<":
             return right - 1
-    base = domain
-    while isinstance(base, Refined):
-        base = base.base
-    if isinstance(base, FinType):
-        return base.bound - 1
-    return None
+    base = _unrefined(domain)
+    return base.bound - 1 if isinstance(base, FinType) else None
 
 
 def measure(claim: ClaimDef, calls: Sequence[Citation], conditions: Sequence[Any]) -> Measure:
-    """What gets smaller at every call of the claim (see :class:`Measure`).
-
-    Tried in order: one argument that gets smaller at every call, ``a.toNat``;
-    one that climbs at every call toward a bound the claim's conditions give
-    it, ``(p - k).toNat``; and a pair, the first smaller or the same with the
-    second smaller, ``(a.toNat, b.toNat)``. Only integer parameters count.
-
-    Raises:
-        ProofError: If no measure fits, at the first call no argument of
-            which is smaller.
-    """
+    """Find a termination measure (down, up, or lexicographic) decreasing across ``calls``."""
     params = list(claim.params)
-    integer = [
-        name for name, domain in zip(params, claim.domains, strict=True) if integer_sort(domain)
-    ]
+    integer = [name for name, dom in zip(params, claim.domains, strict=True) if integer_sort(dom)]
     changes = [
-        {name: _change(call.values[params.index(name)], name) for name in integer} for call in calls
+        {name: offset_of(call.values[params.index(name)], name) for name in integer}
+        for call in calls
     ]
     for name in integer:
-        if all(change[name] is not None and change[name] <= -1 for change in changes):
+        if all(ch[name] is not None and ch[name] <= -1 for ch in changes):
             return Measure("down", (name,), said=f"induction on {name}")
     for name in integer:
-        if all(change[name] is not None and change[name] >= 1 for change in changes):
-            domain = claim.domains[params.index(name)]
-            bound = _upper_bound(name, domain, conditions)
+        if all(ch[name] is not None and ch[name] >= 1 for ch in changes):
+            bound = _upper_bound(name, claim.domains[params.index(name)], conditions)
             if bound is not None:
                 return Measure(
                     "up", (name,), bound=bound, said=f"induction on {name}, up to {render(bound)}"
                 )
     for first in integer:
         for second in integer:
-            if first == second:
-                continue
-            if all(
-                (change[first] is not None and change[first] <= -1)
-                or (change[first] == 0 and change[second] is not None and change[second] <= -1)
-                for change in changes
+            if first != second and all(
+                (ch[first] is not None and ch[first] <= -1)
+                or (ch[first] == 0 and ch[second] is not None and ch[second] <= -1)
+                for ch in changes
             ):
                 return Measure("lex", (first, second), said=f"induction on ({first}, {second})")
     offending = next(
         (
-            (call, change)
-            for call, change in zip(calls, changes, strict=True)
-            if not any(value is not None and value <= -1 for value in change.values())
+            call
+            for call, ch in zip(calls, changes, strict=True)
+            if not any(v is not None and v <= -1 for v in ch.values())
         ),
-        (calls[0], changes[0]),
+        calls[0],
     )
-    call = offending[0]
+    at = ", ".join(params)
     if len(integer) == 1:
-        which = f"{integer[0]} is not smaller than at ({', '.join(params)})"
+        which = f"{integer[0]} is not smaller than at ({at})"
     elif len(integer) == 2:
-        which = f"neither {integer[0]} nor {integer[1]} is smaller than at ({', '.join(params)})"
+        which = f"neither {integer[0]} nor {integer[1]} is smaller than at ({at})"
     elif integer:
-        which = f"none of {', '.join(integer)} is smaller than at ({', '.join(params)})"
+        which = f"none of {', '.join(integer)} is smaller than at ({at})"
     else:
         which = "the claim has no integer variable to be smaller"
-    return_line = call.line
     raise ProofError(
         "measure",
-        f"{call.text()} is not at smaller values: {which}",
-        return_line,
+        f"{offending.text()} is not at smaller values: {which}",
+        offending.line,
         fix=(
             "cite the conclusion where one value is smaller, as a - 2, and stays a natural "
             "number, or loop over a bounded domain with reversed(...) for one that climbs"
@@ -711,25 +611,11 @@ def measure(claim: ClaimDef, calls: Sequence[Citation], conditions: Sequence[Any
 # }}}
 
 
-# {{{ what the compiler adds, which the proof never writes
+# {{{ compiler-synthesized helper tactics (nonzero denominators, power shifts)
 
 
 @dataclass
 class _Scope:
-    """What is in scope where a step is compiled, as what the compiler adds reads it.
-
-    Attributes:
-        types: The lanky type of every name in scope: the theorem's
-            variables and the claim's, as the statement printer reads them.
-        facts: What the case knows, as propositions over those names: the
-            claim's conditions and each branch's (``a >= 2``, ``not (n == 1)``).
-        mathlib: Whether the command is for a Lean with Mathlib.
-        shadowed: The root names a variable is named like
-            (:attr:`lanky.lean.LeanStatement.shadowed`).
-        taken: Every name the declaration uses so far, which a fresh name
-            avoids; the compiler adds the names it introduces.
-    """
-
     types: Mapping[str, Any]
     facts: tuple[Any, ...] = ()
     mathlib: bool = True
@@ -737,7 +623,6 @@ class _Scope:
     taken: set[str] = field(default_factory=set)
 
     def fresh(self, stem: str) -> str:
-        """A name like ``stem`` that nothing in the declaration uses yet, then taken."""
         name, index = stem, 1
         while name in self.taken or name in self.types:
             name = f"{stem}_{index}"
@@ -752,13 +637,6 @@ class _Scope:
         types: Mapping[str, Any] | None = None,
         sort: Any = None,
     ) -> str:
-        """A term as Lean source, in the scope's dialect, its natural exponents as ``.toNat``.
-
-        A family's value the higher-order rule bound (:class:`FamilyValue`) is
-        a ``fun``, its parameters typed by ``sort``, the family's own type, so
-        that ``k ↦ r ** k`` for an ``f: Fn[Nat, Real]`` is ``(fun k => r ^
-        k.toNat)``.
-        """
         scope = dict(self.types if types is None else types)
         if isinstance(term, FamilyValue):
             inner = dict(scope)
@@ -768,24 +646,21 @@ class _Scope:
                     break
                 inner[var.name] = current.domain
                 current = _unrefined(current.codomain)
-            with proof_exponents(lambda exponent: self.natural(exponent)):
+            with proof_exponents(self.natural):
                 text = render_term(term.body, inner, self.mathlib, self.shadowed)
-            names = " ".join(var.name for var in term.parameters)
-            return f"(fun {names} => {text})"
-        with proof_exponents(lambda exponent: self.natural(exponent)):
+            return f"(fun {' '.join(var.name for var in term.parameters)} => {text})"
+        with proof_exponents(self.natural):
             return render_term(term, scope, self.mathlib, self.shadowed, atomic=atomic)
 
     def natural(self, term: Any) -> bool:
-        """Whether the case shows ``term`` is an integer at least ``0``."""
         return implied(Comparison(term, ">=", 0), self.facts, self.types) is True
 
     def ring(self, *terms: Any) -> str:
-        """The Lean type the terms are numbers of: ``Int``, ``ℝ`` or ``ℂ``, the widest."""
         kinds = []
         for term in terms:
             try:
                 kinds.append(number_type(term, self.types, mathlib=self.mathlib))
-            except Exception:  # noqa: BLE001 - a term the printer cannot read is an integer to it
+            except Exception:  # noqa: BLE001 - untypable term defaults to Int
                 kinds.append("Int")
         for wide in ("ℂ", "ℝ"):
             if wide in kinds:
@@ -793,8 +668,7 @@ class _Scope:
         return kinds[0] if kinds else "Int"
 
 
-def _denominators(term: Any) -> list[Any]:
-    """The denominators of the true divisions in ``term``, outermost first."""
+def _denominators(term: Any) -> tuple[Any, ...]:
     found: list[Any] = []
     stack = [term]
     while stack:
@@ -805,37 +679,29 @@ def _denominators(term: Any) -> list[Any]:
         if isinstance(node, prim.Quotient):
             found.append(node.denominator)
         if isinstance(node, prim.ExpressionNode):
-            stack.extend(init_args(node))
+            stack.extend(_children(node))
         elif isinstance(node, tuple):
             stack.extend(node)
-    return found
+    return tuple(found)
 
 
-def nonzero_lines(terms: Iterable[Any], scope: _Scope) -> list[str]:
-    """The facts that the denominators of ``terms`` are not zero, which ``field_simp`` needs.
-
-    An integer denominator the case shows is not zero, ``n`` where ``n >= 1``
-    or ``n - 1`` where ``n >= 2``, is stated in the field the step is in, by
-    ``exact_mod_cast`` and ``omega``, and pushed through the cast, so that the
-    context has ``(n : ℂ) - 1 ≠ 0`` in the form ``ring_nf`` writes it. A
-    modulus squared, ``real(alpha * conj(alpha))``, is not zero by the normSq
-    rule, where a hypothesis says ``alpha`` is not. A real or complex
-    denominator is left to the hypotheses, which ``field_simp`` reads. Every
-    line is tried, so one that does not hold costs nothing.
-    """
+def nonzero_lines(
+    terms: Iterable[Any],
+    scope: _Scope,
+    *,
+    _denoms: Callable[[Any], Sequence[Any]] = _denominators,
+) -> list[str]:
+    """Emit ``try have nz ... ≠ 0`` lines for integer and modulus-squared denominators."""
     if not scope.mathlib:
         return []
-    terms = list(terms)
-    sides = [side for term in terms for side in _sides(term)]
-    ring = scope.ring(*sides) if sides else "ℝ"
-    if ring not in ("ℝ", "ℂ"):
-        ring = "ℝ"
+    term_list = list(terms)
+    ring: str | None = None
     lines: list[str] = []
     seen: list[Any] = []
-    for term in terms:
-        for denominator in _denominators(term):
+    for term in term_list:
+        for denominator in _denoms(term):
             if isinstance(denominator, int | float) or any(
-                same(denominator, other) for other in seen
+                denominator is other or same(denominator, other) for other in seen
             ):
                 continue
             seen.append(denominator)
@@ -850,13 +716,18 @@ def nonzero_lines(terms: Iterable[Any], scope: _Scope) -> list[str]:
                 continue
             try:
                 kind = number_type(denominator, scope.types, mathlib=True)
-            except Exception:  # noqa: BLE001 - a denominator the printer cannot read gets nothing
+            except Exception:  # noqa: BLE001 - untypable denominator gets nothing
                 continue
             if (
                 kind != "Int"
                 or implied(Comparison(denominator, "!=", 0), scope.facts, scope.types) is not True
             ):
                 continue
+            if ring is None:
+                sides = [side for t in term_list for side in _sides(t)]
+                ring = scope.ring(*sides) if sides else "ℝ"
+                if ring not in ("ℝ", "ℂ"):
+                    ring = "ℝ"
             text = scope.render(denominator)
             name = scope.fresh("nz")
             lines.append(
@@ -868,14 +739,10 @@ def nonzero_lines(terms: Iterable[Any], scope: _Scope) -> list[str]:
 
 
 def _sides(term: Any) -> tuple[Any, ...]:
-    """The two sides of a comparison, or the term itself: what has a number type."""
-    if isinstance(term, prim.Comparison):
-        return (term.left, term.right)
-    return (term,)
+    return (term.left, term.right) if isinstance(term, prim.Comparison) else (term,)
 
 
 def _is_modulus_squared(term: Any) -> bool:
-    """Whether a term is ``real(z * conj(z))``."""
     if not (isinstance(term, Elementary) and term.function == "real"):
         return False
     inner = term.argument
@@ -885,12 +752,11 @@ def _is_modulus_squared(term: Any) -> bool:
     return (
         isinstance(second, Elementary)
         and second.function == "conj"
-        and same(first, second.argument)
+        and (first is second.argument or same(first, second.argument))
     )
 
 
-def _powers(term: Any) -> list[prim.Power]:
-    """Every power in a term."""
+def _powers(term: Any) -> tuple[prim.Power, ...]:
     found: list[prim.Power] = []
     stack = [term]
     while stack:
@@ -898,36 +764,42 @@ def _powers(term: Any) -> list[prim.Power]:
         if isinstance(node, prim.Power):
             found.append(node)
         if isinstance(node, prim.ExpressionNode):
-            stack.extend(init_args(node))
+            stack.extend(_children(node))
         elif isinstance(node, tuple):
             stack.extend(node)
-    return found
+    return tuple(found)
 
 
-def shift_lines(goal: Any, facts: Sequence[Any], scope: _Scope) -> list[str]:
-    """The rewrites that put the goal's powers in the exponents its facts have.
-
-    Where the goal has ``x ** n`` for a natural ``n`` (``x ^ n.toNat`` in Lean)
-    and a fact has the same base at ``n - s``, ``s`` a positive number the
-    case shows ``n - s >= 0`` for, the goal is rewritten with ``n.toNat = (n -
-    s).toNat + s`` and ``pow_succ`` (``pow_add`` for ``s > 1``), so that ``x ^
-    (n - s).toNat`` is an atom of both. One rewrite per exponent, the
-    smallest shift first.
-    """
+def shift_lines(
+    goal: Any,
+    facts: Sequence[Any],
+    scope: _Scope,
+    *,
+    _pows: Callable[[Any], Sequence[prim.Power]] = _powers,
+) -> list[str]:
+    """Emit ``pow_succ``/``pow_add`` rewrites aligning goal powers with shifted fact exponents."""
     if not scope.mathlib:
         return []
+    goal_powers = [
+        p
+        for p in _pows(goal)
+        if isinstance(p.exponent, prim.Variable) and p.exponent.name in scope.types
+    ]
+    if not goal_powers:
+        return []
+    fact_powers = [p for fact in facts for p in _pows(fact)]
+    if not fact_powers:
+        return []
     shifts: dict[str, int] = {}
-    fact_powers = [power for fact in facts for power in _powers(fact)]
-    for power in _powers(goal):
+    for power in goal_powers:
         exponent = power.exponent
-        if not isinstance(exponent, prim.Variable) or exponent.name not in scope.types:
-            continue
         for other in fact_powers:
-            if not same(other.base, power.base):
+            if not (other.base is power.base or same(other.base, power.base)):
                 continue
-            offset = _offset(other.exponent, exponent.name)
-            if offset is None or offset <= 0:
+            delta = offset_of(other.exponent, exponent.name)
+            if delta is None or delta >= 0:
                 continue
+            offset = -delta
             if not scope.natural(exponent - offset):
                 continue
             current = shifts.get(exponent.name)
@@ -944,20 +816,6 @@ def shift_lines(goal: Any, facts: Sequence[Any], scope: _Scope) -> list[str]:
     return lines
 
 
-def _offset(exponent: Any, name: str) -> int | None:
-    """``s`` where ``exponent`` is ``name - s``; ``None`` for anything else."""
-    form = _affine(exponent)
-    if form is None:
-        return None
-    variables = {key: value for key, value in form.items() if key and value != 0}
-    if variables != {name: 1}:
-        return None
-    constant = form.get("", 0)
-    if constant.denominator != 1:
-        return None
-    return int(-constant)
-
-
 # }}}
 
 
@@ -966,16 +824,6 @@ def _offset(exponent: Any, name: str) -> int | None:
 
 @dataclass(eq=False)
 class _Context:
-    """What the emitter knows at a point of the tree.
-
-    ``guards`` are the claim's own conditions, the goal's guard at its
-    variables; ``conditions`` the case splits on the path, each with the line
-    of its ``if``; ``facts`` everything that holds, for deciding;
-    ``questions`` the splits on the path, for the outline's case labels;
-    ``asserted`` the steps the case asserted so far, each a fact in Lean's
-    context under its name, which every later step of the case may use.
-    """
-
     pins: dict[str, Any]
     conditions: list[tuple[Any, int]]
     facts: list[Any]
@@ -984,7 +832,6 @@ class _Context:
     asserted: list[Instance] = field(default_factory=list)
 
     def branch(self, question: Question, holds: Any) -> _Context:
-        """The context of one branch of a split, its condition known."""
         return _Context(
             dict(self.pins),
             [*self.conditions, (holds, question.line)],
@@ -996,28 +843,28 @@ class _Context:
 
 
 class _Compiler:
-    """The compile of one traced proof (see :func:`compile_proof`)."""
-
     def __init__(self, proof: Proof, mathlib: bool, as_cited: str | None = None) -> None:
+        from lanky.opaque_parameters import shared_sources
+        from lanky.proofs import hints
+
         self.proof = proof
         self.as_cited = as_cited
         self.theorem = proof.theorem
         self.mathlib = mathlib
-        theorem = proof.theorem
-        # the conclusion as the proof closes it: nested for levels it loops over taken as one
         self.goal = proof.conclusion
+        self.renaming: dict[str, Any] = {}
+        theorem = proof.theorem
         taken = _mentioned(theorem.term) | {name for name, _ in theorem.variables}
         if proof.claim is not None:
             taken |= set(proof.claim.params)
         self.names = _Names(taken | {"Lanky"})
         self.given = _given_names(theorem, self.names)
-        from lanky.opaque_parameters import shared_sources
-
         self.local_sources = {
             key: (name, self.names.fresh(name), term)
             for key, name, term in shared_sources(theorem.term, theorem.opaque_premises)
         }
         self.cited: list[tuple[str, str, Any]] = []
+        self._cited_lean: dict[int, str] = {}
         for cited in proof.cited:
             if self._local_recurrence(cited) is not None:
                 continue
@@ -1031,34 +878,79 @@ class _Compiler:
                     None,
                 ) from None
             self.cited.append((lean, text, cited))
+            self._cited_lean[id(cited)] = lean
         self._premises(list(proof.cited))
         self.steps: list[Step] = []
         self.lines: list[_Line] = []
         self.outline: list[tuple[int | None, str, str, str, str, str]] = []
-        # the case the next row of the outline is in; whether a step makes a row of its own
         self._case = ""
         self._outlining = True
-        # the cases lanky was left to close
         self.routine = 0
+        # Per-compile memo tables
+        self._hint_cache = hints.HintCache(hints.default_hint_dir())
+        self._shape_cache: dict[int, list[Shape]] = {}
+        self._denom_cache: dict[int, tuple[Any, tuple[Any, ...]]] = {}
+        self._power_cache: dict[int, tuple[Any, tuple[prim.Power, ...]]] = {}
+        self._cyclic_cache: dict[int, tuple[Any, bool]] = {}
+        self._norm_str: str | None = None
+        self._cleared_str: str | None = None
+        self._exp_strs: dict[bool, str] = {}
+        self._discharge_fallback: str | None = None
+        self._nonneg_discharge: str | None = None
+
+    def _denoms_cached(self, term: Any) -> tuple[Any, ...]:
+        key = id(term)
+        hit = self._denom_cache.get(key)
+        if hit is not None and hit[0] is term:
+            return hit[1]
+        res = _denominators(term)
+        self._denom_cache[key] = (term, res)
+        return res
+
+    def _powers_cached(self, term: Any) -> tuple[prim.Power, ...]:
+        key = id(term)
+        hit = self._power_cache.get(key)
+        if hit is not None and hit[0] is term:
+            return hit[1]
+        res = _powers(term)
+        self._power_cache[key] = (term, res)
+        return res
+
+    def _cyclic_cached(self, fact: Any) -> bool:
+        key = id(fact)
+        hit = self._cyclic_cache.get(key)
+        if hit is not None and hit[0] is fact:
+            return hit[1]
+        res = _is_cyclic_eq(fact)
+        self._cyclic_cache[key] = (fact, res)
+        return res
+
+    def _shapes_of(self, source: Any) -> list[Shape]:
+        key = id(source)
+        cached = self._shape_cache.get(key)
+        if cached is not None:
+            return cached
+        if isinstance(source, Given):
+            shapes = [shape_of(part) for part in source.parts]
+        elif self._local_recurrence(source) is not None:
+            shapes = [shape_of(source.term)]
+        else:
+            shapes = [_cited_premises(source, self.mathlib)]
+        self._shape_cache[key] = shapes
+        return shapes
 
     def _local_recurrence(self, source: Any) -> str | None:
+        if not self.local_sources:
+            return None
         from lanky.terms import structurally_equal
 
         local = self.local_sources.get(getattr(source, "fact_id", None))
-        if local is not None and structurally_equal(local[2], source.term):
-            return local[1]
-        return None
+        return local[1] if local is not None and structurally_equal(local[2], source.term) else None
 
     def _premises(self, theorems: list[Any]) -> None:
-        """Restate the theorems the cited theorems' own proofs cited, after them (:class:`Premise`).
-
-        Raises:
-            ProofError: If a premise has no proved text, or the premises come
-                round in a circle, naming them.
-        """
         from lanky.citations import premises_of
 
-        seen = {getattr(theorem, "fact_id", None) for theorem in theorems}
+        seen = {getattr(t, "fact_id", None) for t in theorems}
         stack: list[Premise] = []
         for theorem in theorems:
             identifier = getattr(theorem, "fact_id", None)
@@ -1077,58 +969,93 @@ class _Compiler:
             seen.add(premise.fact_id)
             lean = self.names.fresh(premise.__name__)
             self.cited.append((lean, premise.text, premise))
+            self._cited_lean[id(premise)] = lean
             stack.extend(premise.premises)
 
     # {{{ statements
 
     def _roles(self, goal_guards: Sequence[Any]) -> list[tuple[str, str | None, str | None]]:
-        """One role per conjunct of a term's guard: the hypotheses', then the goal's guard's."""
         roles: list[tuple[str, str | None, str | None]] = []
         for name, prop in self.theorem.hypotheses:
-            parts = conjuncts(prop) or (prop,)
-            for index, _part in enumerate(parts):
+            for index, _ in enumerate(conjuncts(prop) or (prop,)):
                 roles.append(("given", name, self.given[name][index]))
-        roles += [("guard", None, None)] * len(goal_guards)
-        roles.extend(("given", name, lean) for name, lean, _term in self.local_sources.values())
+        roles.extend(("guard", None, None) for _ in goal_guards)
+        roles.extend(("given", name, lean) for name, lean, _ in self.local_sources.values())
         return roles
 
     def main_statement(self) -> tuple[LeanStatement, list[_Param]]:
-        """The theorem as the ladder prints it, its hypotheses under their Python names."""
         theorem = self.theorem
-        statement = statement_of(
-            theorem.term, theorem.__name__, mathlib=self.mathlib,
-            opaque_premises=theorem.opaque_premises,
-        )
-        # its own parameters' names are its own: the claim's tactic block never sees them
+        if not theorem.opaque_premises:
+            statement = _cached_cited_entry(theorem, self.mathlib)[0]
+        else:
+            statement = statement_of(
+                theorem.term,
+                theorem.__name__,
+                mathlib=self.mathlib,
+                opaque_premises=theorem.opaque_premises,
+            )
         names = self.names.copy() if self.proof.claim is not None else self.names
         named, params = _classified(statement, self._roles(()), names)
         return _with_cited(named, params, self.cited)
 
     def claim_statement(self) -> tuple[LeanStatement, list[_Param], Any]:
-        """``Lanky.<name>.claim``: the goal's variables and guard made parameters."""
-        theorem = self.theorem
-        goal = self.goal
-        binders = [(Var(name), sort) for name, sort in theorem.variables]
+        from lanky.opaque_parameters import _PROOF_NAMES, symbols_of
+        from lanky.plugins import registry
+
+        theorem, goal = self.theorem, self.goal
         goal_guards: list[Any] = []
         body = goal
         if isinstance(goal, Forall):
-            binders += list(goal.binders)
             goal_guards = list(conjuncts(goal.guard))
             body = goal.body
-        props = [
-            part for _name, prop in theorem.hypotheses for part in (conjuncts(prop) or (prop,))
-        ]
-        guard_terms = props + goal_guards
-        guard: Any = None
-        if len(guard_terms) == 1:
-            guard = guard_terms[0]
-        elif guard_terms:
-            guard = LogicalAnd(tuple(guard_terms))
-        term = Forall(tuple(binders), body, guard)
-        statement = statement_of(
-            term, theorem.__name__, mathlib=self.mathlib, opaque_premises=theorem.opaque_premises
-        )
-        statement = replace(statement, name=f"{statement.name}.claim")
+        use_cache = not theorem.opaque_premises and not _PROOF_NAMES.get()
+        statement: LeanStatement | None = None
+        if use_cache:
+            strat_key = tuple(id(s) for s in registry.tactic_strategies)
+            key = (id(theorem), f"{theorem.__name__}.claim", self.mathlib, strat_key)
+            hit = _CITED_CACHE.get(key)
+            if (
+                hit is not None
+                and hit[0] is theorem
+                and hit[1] is goal
+                and hit[2] is theorem.variables
+                and hit[3] is theorem.hypotheses
+            ):
+                statement = hit[4]
+        if statement is None:
+            binders = [(Var(name), sort) for name, sort in theorem.variables]
+            if isinstance(goal, Forall):
+                binders += list(goal.binders)
+            props = [
+                part for _, prop in theorem.hypotheses for part in (conjuncts(prop) or (prop,))
+            ]
+            guard_terms = props + goal_guards
+            guard: Any = (
+                guard_terms[0]
+                if len(guard_terms) == 1
+                else (LogicalAnd(tuple(guard_terms)) if guard_terms else None)
+            )
+            term = Forall(tuple(binders), body, guard)
+            if use_cache and symbols_of(term):
+                use_cache = False
+            statement = statement_of(
+                term,
+                theorem.__name__,
+                mathlib=self.mathlib,
+                opaque_premises=theorem.opaque_premises,
+            )
+            statement = replace(statement, name=f"{statement.name}.claim")
+            if use_cache:
+                if len(_CITED_CACHE) >= _CITED_CACHE_MAX:
+                    _CITED_CACHE.pop(next(iter(_CITED_CACHE)))
+                _CITED_CACHE[key] = (
+                    theorem,
+                    goal,
+                    theorem.variables,
+                    theorem.hypotheses,
+                    statement,
+                    Shape((), (), None),
+                )
         named, params = _classified(statement, self._roles(goal_guards), self.names)
         named, params = _with_cited(named, params, self.cited)
         return named, params, body
@@ -1136,40 +1063,34 @@ class _Compiler:
     # }}}
 
     def compile(self) -> Command:
-        """The command: the claim's theorem and the theorem's, or the theorem's alone."""
-        proof = self.proof
-        theorem = self.theorem
+        proof, theorem = self.proof, self.theorem
         main, main_params = self.main_statement()
         self.declared = main.declared_name
         lines: list[_Line] = []
         measured: Measure | None = None
+        base = [part for _, prop in theorem.hypotheses for part in conjuncts(prop)]
+        goal_guards = list(conjuncts(self.goal.guard)) if isinstance(self.goal, Forall) else []
+        context = _Context({}, [], [*base, *goal_guards], tuple(goal_guards))
         if proof.claim is not None:
-            claim_statement, claim_params, body = self.claim_statement()
-            self.claim_declared = claim_statement.declared_name
+            claim_stmt, claim_params, body = self.claim_statement()
+            self.claim_declared = claim_stmt.declared_name
             self.claim_params = claim_params
-            self.types = dict(claim_statement.types)
-            self.shadowed = claim_statement.shadowed
+            self.types = dict(claim_stmt.types)
+            self.shadowed = claim_stmt.shadowed
             conditions = [
-                param.term
-                for param in claim_params
-                if param.kind in ("guard", "given") and param.term is not None
+                p.term for p in claim_params if p.kind in ("guard", "given") and p.term is not None
             ]
-            calls = proof.calls
-            if calls:
+            if (calls := proof.calls):
                 measured = measure(proof.claim, calls, conditions)
-            base = [part for _name, prop in theorem.hypotheses for part in conjuncts(prop)]
-            goal_guards = list(conjuncts(self.goal.guard)) if isinstance(self.goal, Forall) else []
-            context = _Context({}, [], [*base, *goal_guards], tuple(goal_guards))
             tactic = self._node(proof.root, context, body)
             lines.append(_Line(ELABORATION_OPTIONS))
-            lines += self._head(claim_statement, Origin("statement", proof.claim.line))
-            lines += _indented(tactic, "  ", "  ")
+            lines.extend(self._head(claim_stmt, Origin("statement", proof.claim.line)))
+            lines.extend(_indented(tactic, "  ", "  "))
             if measured is not None:
-                lines += self._termination(measured, Origin("measure", proof.claim.line))
-            lines.append(_Line(""))
-            lines.append(_Line(ELABORATION_OPTIONS))
-            lines += self._head(main, Origin("main", proof.claim.line))
-            lines += _indented(self._apply_claim(main, claim_params), "  ", "  ")
+                lines.extend(self._termination(measured, Origin("measure", proof.claim.line)))
+            lines.extend((_Line(""), _Line(ELABORATION_OPTIONS)))
+            lines.extend(self._head(main, Origin("main", proof.claim.line)))
+            lines.extend(_indented(self._apply_claim(main, claim_params), "  ", "  "))
         else:
             self.types = dict(main.types)
             self.shadowed = main.shadowed
@@ -1177,39 +1098,32 @@ class _Compiler:
             if isinstance(self.goal, Forall):
                 for var, domain in self.goal.binders:
                     self.types[var.name] = domain
-            base = [part for _name, prop in theorem.hypotheses for part in conjuncts(prop)]
-            goal_guards = list(conjuncts(self.goal.guard)) if isinstance(self.goal, Forall) else []
-            context = _Context({}, [], [*base, *goal_guards], tuple(goal_guards))
             tactic = intro + self._node(proof.root, context, body)
             lines.append(_Line(ELABORATION_OPTIONS))
-            lines += self._head(main, Origin("statement", proof.lines[0]))
-            lines += _indented(tactic, "  ", "  ")
+            lines.extend(self._head(main, Origin("statement", proof.lines[0])))
+            lines.extend(_indented(tactic, "  ", "  "))
         audited: tuple[str, ...] = (self.declared,)
         if self.as_cited is not None:
             lines.append(_Line(""))
-            lines += self._as_cited(main_params)
+            lines.extend(self._as_cited(main_params))
             audited = (self.declared, f"{self.declared}.as_cited")
         lines.append(_Line(""))
-        for line in audit_lines(audited).splitlines():
-            lines.append(_Line(line, Origin("audit", proof.lines[0])))
-        source = "\n".join(line.text for line in lines) + "\n"
+        lines.extend(
+            _Line(line, Origin("audit", proof.lines[0]))
+            for line in audit_lines(audited).splitlines()
+        )
         return Command(
-            source=source,
+            source="\n".join(line.text for line in lines) + "\n",
             lines=lines,
             declared=self.declared,
             mathlib=self.mathlib,
             measure=measured,
             summary=self._summary(measured),
             steps=self.steps,
-            cited=[theorem for _lean, _text, theorem in self.cited],
+            cited=[t for _, _, t in self.cited],
             restated=tuple(
-                (
-                    theorem.__name__,
-                    getattr(theorem, "fact_id", None) or "",
-                    text,
-                    getattr(theorem, "term", None),
-                )
-                for _lean, text, theorem in self.cited
+                (t.__name__, getattr(t, "fact_id", None) or "", text, getattr(t, "term", None))
+                for _, text, t in self.cited
             ),
             as_cited=self.as_cited,
             audited=audited,
@@ -1218,26 +1132,20 @@ class _Compiler:
         )
 
     def _as_cited(self, main_params: list[_Param]) -> list[_Line]:
-        """``theorem Lanky.<name>.as_cited``: the text a citing proof restates, from the theorem.
-
-        The text is the claim's, as the ladder's command states it
-        (:attr:`lanky.lean.LeanStatement.as_cited`), so a theorem proved by
-        its written proof is cited exactly as one lanky proved alone. The
-        theorems the proof cites are its hypotheses, by their own texts, so
-        that a citation of this one restates those too (:class:`Premise`).
-        """
         origin = Origin("as_cited", self.proof.lines[0])
         head = f"theorem {self.declared}.as_cited"
         cited = [(lean_identifier(lean), text) for lean, text, _ in self.cited]
         if cited:
             head += " " + " ".join(f"({lean} : {text})" for lean, text in cited)
-        own = [param for param in main_params if param.kind != "cited"]
+        own = [p for p in main_params if p.kind != "cited"]
         lines = [_Line(ELABORATION_OPTIONS), _Line(f"{head} :", origin)]
         if not own and not cited:
-            lines.append(_Line(f"    {self.as_cited} :=", origin))
-            lines.append(_Line(f"  {self.declared}", origin))
-            return lines
-        names = [self.names.fresh(f"x_{index}") for index in range(1, len(own) + 1)]
+            return [
+                *lines,
+                _Line(f"    {self.as_cited} :=", origin),
+                _Line(f"  {self.declared}", origin),
+            ]
+        names = [self.names.fresh(f"x_{i}") for i in range(1, len(own) + 1)]
         lines.append(_Line(f"    {self.as_cited} := by", origin))
         if names:
             lines.append(_Line(f"  intro {' '.join(names)}", origin))
@@ -1246,12 +1154,12 @@ class _Compiler:
         return lines
 
     def _summary(self, measured: Measure | None) -> str:
-        """``induction on a, 3 cases, 3 steps``: the proof, as the ledger says it."""
-        leaves = self.proof.leaves
-        cases = len(leaves)
-        steps = len(self.steps)
-        routine = self.routine
-        holes = len(self.proof.holes)
+        cases, steps, routine, holes = (
+            len(self.proof.leaves),
+            len(self.steps),
+            self.routine,
+            len(self.proof.holes),
+        )
         parts = []
         if measured is not None:
             parts.append(measured.said)
@@ -1264,30 +1172,23 @@ class _Compiler:
         if holes:
             parts.append("1 step left open" if holes == 1 else f"{holes} steps left open")
         text = ", ".join(parts)
-        used = [theorem for _lean, _text, theorem in self.cited if not isinstance(theorem, Premise)]
+        used = [t for _, _, t in self.cited if not isinstance(t, Premise)]
         if used:
             here = getattr(self.theorem, "module", None)
-            listing = _listing([theorem.__name__ for theorem in used])
-            modules = {getattr(theorem, "module", None) for theorem in used}
+            listing = _listing([t.__name__ for t in used])
+            modules = {getattr(t, "module", None) for t in used}
             if len(modules) == 1 and next(iter(modules)) not in (None, here):
                 listing += f" from {next(iter(modules))}"
             text += f", using {listing}"
         return text
 
     def _head(self, statement: LeanStatement, origin: Origin) -> list[_Line]:
-        """``theorem Lanky.<name> <parameters> : <goal> := by``, as one line."""
         head = f"theorem {statement.declared_name}"
         if statement.parameters:
             head = f"{head} {statement.parameters}"
         return [_Line(f"{head} : {statement.goal} := by", origin)]
 
     def _termination(self, measured: Measure, origin: Origin) -> list[_Line]:
-        """``termination_by`` with the measure, and ``decreasing_by`` where it needs one.
-
-        ``decreasing_by`` gets one goal per citation of the conclusion, all at
-        once: a calculation cites it in each link (#191), and a proof may cite
-        two earlier points. So ``omega`` runs on every goal, not the first.
-        """
         names = [lean_identifier(name) for name in measured.names]
         if measured.kind == "down":
             return [
@@ -1303,7 +1204,6 @@ class _Compiler:
         return [_Line(f"termination_by ({names[0]}.toNat, {names[1]}.toNat)", origin)]
 
     def _intro(self, statement: LeanStatement) -> tuple[list[_Line], Any]:
-        """``intro`` of the goal's variables and guard, and the goal's body under the names."""
         from lanky.lean import _goal_intro, dialect
 
         goal = self.goal
@@ -1311,17 +1211,15 @@ class _Compiler:
             return [], goal
         with dialect(self.mathlib):
             names, variables, _guards, _naturals, introduced = _goal_intro(statement)
-        renaming = {
+        self.renaming = {
             var.name: Var(introduced[var.name])
             for var in variables
             if introduced[var.name] != lean_identifier(var.name)
         }
-        self.renaming = renaming
         origin = Origin("statement", self.proof.lines[0])
-        return [_Line(f"intro {' '.join(names)}", origin)], substitute(goal.body, renaming)
+        return [_Line(f"intro {' '.join(names)}", origin)], _subst(goal.body, self.renaming)
 
     def _apply_claim(self, main: LeanStatement, claim_params: list[_Param]) -> list[_Line]:
-        """The theorem's proof: introduce the goal's variables, and apply the claim to them."""
         from lanky.lean import _goal_intro, dialect
 
         origin = Origin("main", self.proof.claim.line if self.proof.claim else None)
@@ -1336,29 +1234,18 @@ class _Compiler:
                 *(name for name, _ in main.binders),
                 *(name for name, _ in main.hypotheses),
             }
-            more = self._inner_intro(introduced, taken)
-            if more:
+            if (more := self._inner_intro(introduced, taken)):
                 lines.append(_Line(f"intro {' '.join(more)}", origin))
-        arguments = []
-        for param in claim_params:
-            if param.binder:
-                arguments.append(introduced.get(param.var, lean_identifier(param.var)))
-            elif param.kind in ("given", "cited"):
-                arguments.append(param.lean)
-            else:
-                arguments.append("(by assumption)")
+        arguments = [
+            introduced.get(p.var, lean_identifier(p.var))
+            if p.binder
+            else (p.lean if p.kind in ("given", "cited") else "(by assumption)")
+            for p in claim_params
+        ]
         lines.append(_Line(f"exact {self.claim_declared} {' '.join(arguments)}".rstrip(), origin))
         return lines
 
     def _inner_intro(self, introduced: dict[str, str], taken: set[str]) -> list[str]:
-        """The names ``intro`` gives the nested ``for`` levels the proof loops over, past the first.
-
-        The theorem's goal states them nested, ``∀ i, ... → ∀ a b, ... →``,
-        and the claim takes them flat, so each level's variables are
-        introduced with their domain's guards and the level's own guard
-        after them, as the printer writes them; the claim is applied to the
-        variables, and its guards are found by ``assumption``.
-        """
         from lanky.lean import domain_guards
         from lanky.surface import levels
 
@@ -1366,43 +1253,39 @@ class _Compiler:
         depth = len(claim.levels) if claim is not None and claim.levels else 1
         found = levels(self.theorem.goal)[:depth]
         names: list[str] = []
-        scope = dict(self.types)
-        used = set(taken)
-
-        def fresh(stem: str) -> str:
-            name, index = stem, 1
-            while name in used:
-                name = f"{stem}_{index}"
-                index += 1
-            used.add(name)
-            return name
-
+        scope, used = dict(self.types), set(taken)
         for binders, guard in found[1:]:
             for var, domain in binders:
-                lean = fresh(lean_identifier(var.name))
+                lean = fresh_name(lean_identifier(var.name), used)
                 introduced[var.name] = lean
                 names.append(lean)
                 for _ in domain_guards(var, domain, scope, mathlib=self.mathlib):
-                    names.append(fresh("hd"))
+                    names.append(fresh_name("hd", used))
                 scope[var.name] = domain
             for _ in conjuncts(guard):
-                names.append(fresh("hg"))
+                names.append(fresh_name("hg", used))
         return names
 
     # {{{ the tree
 
+    def _subst_ctx(self, term: Any, context: _Context) -> Any:
+        if not self.renaming and not context.pins:
+            return term
+        if not self.renaming:
+            return substitute(term, context.pins)
+        if not context.pins:
+            return substitute(term, self.renaming)
+        return substitute(term, {**self.renaming, **context.pins})
+
     def _render(self, term: Any, context: _Context, atomic: bool = False) -> str:
-        """A term, with the case's pins put in, as Lean source."""
-        here = substitute(term, {**getattr(self, "renaming", {}), **context.pins})
-        return render_term(here, self.types, self.mathlib, self.shadowed, atomic=atomic)
+        return render_term(
+            self._subst_ctx(term, context), self.types, self.mathlib, self.shadowed, atomic=atomic
+        )
 
     def _prop(self, prop: Any, context: _Context) -> str:
-        """A proposition, with the case's pins put in, as Lean source."""
-        here = substitute(prop, {**getattr(self, "renaming", {}), **context.pins})
-        return render_prop(here, self.types, self.mathlib, self.shadowed)
+        return render_prop(self._subst_ctx(prop, context), self.types, self.mathlib, self.shadowed)
 
     def _node(self, node: Node, context: _Context, claim: Any) -> list[_Line]:
-        """The tactic block of a node of the case tree: its steps, then its split or its end."""
         lines = self._items(node.items, context)
         if node.leaf is not None and node.question is None:
             return lines + self._leaf(node.leaf, context, claim)
@@ -1420,60 +1303,45 @@ class _Compiler:
             ) from None
         lines.append(_Line(f"by_cases {lean_identifier(name)} : {condition}", origin))
         for answer, branch in ((True, node.then), (False, node.otherwise)):
-            prop = question.prop
-            holds = prop if answer else negated(prop)
+            holds = question.prop if answer else negated(question.prop)
             inner = context.branch(question, holds)
-            body: list[_Line] = self._pins(holds, inner, question.line)
+            body = self._pins(holds, inner, question.line)
             if branch is None:
-                # a path no run took: its condition contradicts the path to it
-                body.append(_Line("exfalso", origin))
-                body.append(_Line("omega", origin))
+                body.extend((_Line("exfalso", origin), _Line("omega", origin)))
             else:
                 self._case = _label_of(inner.questions)
-                body += self._node(branch, inner, claim)
-            lines += _indented(body, "· ", "  ")
+                body.extend(self._node(branch, inner, claim))
+            lines.extend(_indented(body, "· ", "  "))
         return lines
 
     def _pins(self, prop: Any, context: _Context, line: int) -> list[_Line]:
-        """``have`` and ``subst`` for each integer the branch's equation fixes (:func:`pins`)."""
-        here = substitute(prop, context.pins)
+        here = _subst(prop, context.pins)
         local = list(self.proof.claim.params) if self.proof.claim is not None else []
-        found = pins(here, self.types, [name for name in local if name not in context.pins])
+        found = pins(here, self.types, [n for n in local if n not in context.pins])
         out: list[_Line] = []
         origin = Origin("pin", line, {"condition": prop})
         for name, value in found:
-            pin = self.names.numbered("pin")
+            pin = lean_identifier(self.names.numbered("pin"))
+            ident = lean_identifier(name)
             text = render_term(value, self.types, self.mathlib, self.shadowed)
-            out.append(
-                _Line(
-                    f"have {lean_identifier(pin)} : {lean_identifier(name)} = {text} := by omega",
-                    origin,
-                )
-            )
-            out.append(_Line(f"subst {lean_identifier(name)}", origin))
+            out.append(_Line(f"have {pin} : {ident} = {text} := by omega", origin))
+            out.append(_Line(f"subst {ident}", origin))
             context.pins[name] = value
-            context.pins = {
-                key: substitute(term, {name: value}) for key, term in context.pins.items()
-            }
+            sub = {name: value}
+            context.pins = {k: substitute(t, sub) for k, t in context.pins.items()}
             context.asserted = [
-                replace(instance, body=substitute(instance.body, {name: value}))
-                for instance in context.asserted
+                replace(inst, body=substitute(inst.body, sub)) for inst in context.asserted
             ]
         return out
 
     def _items(self, items: Sequence[Any], context: _Context) -> list[_Line]:
-        """What a node holds before its split or its end: the steps asserted, the questions decided.
-
-        A condition the path's facts decided made no split, and an equation
-        among them that fixes integers fixes them here.
-        """
         lines: list[_Line] = []
         for item in items:
             if isinstance(item, Question):
-                lines += self._pins(item.condition, context, item.line)
+                lines.extend(self._pins(item.condition, context, item.line))
                 context.facts.append(item.condition)
             elif isinstance(item, Asserted):
-                lines += self._asserted(item, context)
+                lines.extend(self._asserted(item, context))
         return lines
 
     # }}}
@@ -1481,15 +1349,6 @@ class _Compiler:
     # {{{ a step asserted
 
     def _asserted(self, step: Asserted, context: _Context) -> list[_Line]:
-        """``assert x == y == z, by(f, g)``: a ``have`` of each thing it states, known from then on.
-
-        A chain of one link is that link's step; a longer one is a ``calc``,
-        each link closed from the facts of the ``assert`` that fit it, a fact
-        cited by name alone at the point that fits the link (and left out of
-        a link it fits nowhere). Each is in Lean's context under its name for
-        the rest of the case, as an :class:`Instance` every later step adds
-        to its own facts.
-        """
         lines: list[_Line] = []
         first_row = True
         for part in step.parts:
@@ -1517,7 +1376,7 @@ class _Compiler:
                 finally:
                     self._outlining = True
                 self._check_every_fact_fits(step, self.steps[before:])
-                lines += _indented(body, "  ", "  ")
+                lines.extend(_indented(body, "  ", "  "))
                 self._outline_assert(step, part, self.steps[before:], first_row)
                 prop = part.claim
             else:
@@ -1528,7 +1387,7 @@ class _Compiler:
                         "unsupported", f"Lean cannot state the step: {exc}", step.line
                     ) from None
                 lines.append(_Line(f"have {lean_identifier(name)} : {statement} := by", origin))
-                goal = substitute(part, context.pins)
+                goal = _subst(part, context.pins)
                 if step.hole:
                     body = [_Line("sorry", Origin("hole", step.line, {"claim": goal}))]
                     self._outline_row(step.line, render(goal), "", "", "left open (by(...))")
@@ -1541,24 +1400,20 @@ class _Compiler:
                     self._outline_row(
                         step.line, render(goal), "", "", self._reason_text(made.instances)
                     )
-                lines += _indented(body, "  ", "  ")
+                lines.extend(_indented(body, "  ", "  "))
                 prop = part
             first_row = False
-            citation = Citation(step, None, step.line)
-            context.asserted.append(Instance(citation, 0, (), substitute(prop, context.pins), name))
-            context.facts.append(substitute(prop, context.pins))
+            pinned = _subst(prop, context.pins)
+            context.asserted.append(Instance(Citation(step, None, step.line), 0, (), pinned, name))
+            context.facts.append(pinned)
         return lines
 
     def _check_every_fact_fits(self, step: Asserted, made: Sequence[Step]) -> None:
-        """Refuse a fact of an ``assert`` cited by name alone that fits none of its links."""
-        used = {id(instance.citation) for each in made for instance in each.instances}
+        used = {id(inst.citation) for each in made for inst in each.instances}
         for citation in step.facts:
             if citation.values is not None or citation.is_claim or id(citation) in used:
                 continue
-            if isinstance(citation.source, Given):
-                shapes = [shape_of(part) for part in citation.source.parts]
-            else:
-                shapes = [_cited_premises(citation.source, self.mathlib, self.names)]
+            shapes = self._shapes_of(citation.source)
             if not any(shape.binders for shape in shapes):
                 continue
             unknowns = ", ".join(var.name for var, _ in shapes[0].binders)
@@ -1573,11 +1428,10 @@ class _Compiler:
     def _outline_assert(
         self, step: Asserted, chain: TracedChain, made: Sequence[Step], first: bool
     ) -> None:
-        """The outline's rows of an asserted chain: the first with reasons, then the rest."""
         reason = (
             "left open (by(...))"
             if step.hole
-            else self._reason_text([instance for each in made for instance in each.instances])
+            else self._reason_text([inst for each in made for inst in each.instances])
         )
         for index, (left, link) in enumerate(chain.steps()):
             if index == 0:
@@ -1594,7 +1448,6 @@ class _Compiler:
     def _outline_row(
         self, line: int | None, left: str, relation: str, right: str, reason: str
     ) -> None:
-        """A row of the outline, in the case the next row is in."""
         self.outline.append((line, self._case, left, relation, right, reason))
         self._case = ""
 
@@ -1603,19 +1456,12 @@ class _Compiler:
     # {{{ a leaf
 
     def _leaf(self, leaf: Leaf, context: _Context, claim: Any) -> list[_Line]:
-        """The block that closes one case: its ``yield`` or ``return``, or lanky's closers.
-
-        Where a step the case asserted states the claim, that is the case's
-        proof. Where one starts or ends at a side of the claim, the case's
-        ``by(...)`` is asked only for the rest of the way (:meth:`_gap`).
-        """
-        here = substitute(claim, context.pins)
+        here = _subst(claim, context.pins)
         word = "yield" if leaf.point else "return"
         if leaf.hole:
             self._outline_row(leaf.line, *_sides_of(here), f"left open ({word} by(...))")
             return [_Line("sorry", Origin("hole", leaf.line, {"claim": here}))]
-        whole = self._asserted_claim(here, context)
-        if whole is not None:
+        if (whole := self._asserted_claim(here, context)) is not None:
             return whole
         if leaf.facts is None:
             return self._finished(leaf, context, here)
@@ -1625,7 +1471,7 @@ class _Compiler:
             self._outline_leaf(leaf, here, step)
             return produced
         goal, finish = gap
-        name = self.names.numbered("rest")
+        name = lean_identifier(self.names.numbered("rest"))
         origin = Origin("step", leaf.line, {"claim": here})
         try:
             statement = self._prop(goal, context)
@@ -1635,80 +1481,66 @@ class _Compiler:
             ) from None
         produced, step = self._step(goal, leaf.facts, leaf, context, None)
         self._outline_leaf(leaf, here, step)
-        lines = [_Line(f"have {lean_identifier(name)} : {statement} := by", origin)]
-        lines += _indented(produced, "  ", "  ")
-        lines.append(_Line(finish.format(rest=lean_identifier(name)), origin))
-        return lines
+        return [
+            _Line(f"have {name} : {statement} := by", origin),
+            *_indented(produced, "  ", "  "),
+            _Line(finish.format(rest=name), origin),
+        ]
 
     def _outline_leaf(self, leaf: Leaf, claim: Any, step: Step) -> None:
-        """The outline's row of a ``yield`` or ``return``: the case's claim, and its reasons."""
-        left, relation, right = _sides_of(claim)
-        reasons = [
-            instance
-            for instance in step.instances
-            if not isinstance(instance.citation.source, Asserted)
-        ]
-        self._outline_row(leaf.line, left, relation, right, self._reason_text(reasons))
+        reasons = [i for i in step.instances if not isinstance(i.citation.source, Asserted)]
+        self._outline_row(leaf.line, *_sides_of(claim), self._reason_text(reasons))
+
+    def _try_step_term(self, term: Any, context: _Context) -> str | None:
+        try:
+            return self._step_term(term, context)
+        except UnsupportedTerm:
+            return None
 
     def _asserted_claim(self, claim: Any, context: _Context) -> list[_Line] | None:
-        """``exact h``, where a step the case asserted states the claim, its sides either way."""
+        if not isinstance(claim, Comparison) or not context.asserted:
+            return None
+        cl = self._try_step_term(claim.left, context)
+        cr = self._try_step_term(claim.right, context)
+        if cl is None or cr is None:
+            return None
         for instance in reversed(context.asserted):
             body = instance.body
-            if not (isinstance(body, Comparison) and isinstance(claim, Comparison)):
+            if not (isinstance(body, Comparison) and body.operator == claim.operator):
                 continue
+            bl = self._try_step_term(body.left, context)
+            br = self._try_step_term(body.right, context)
             name = lean_identifier(instance.lean_name)
             origin = Origin("asserted-end", instance.citation.line, {"claim": claim})
-            if (
-                body.operator == claim.operator
-                and self._prints_as(body.left, claim.left, context)
-                and self._prints_as(body.right, claim.right, context)
-            ):
+            if bl == cl and br == cr:
                 return [_Line(f"exact {name}", origin)]
-            if (
-                body.operator == claim.operator == "=="
-                and self._prints_as(body.left, claim.right, context)
-                and self._prints_as(body.right, claim.left, context)
-            ):
+            if claim.operator == "==" and bl == cr and br == cl:
                 return [_Line(f"exact {name}.symm", origin)]
         return None
 
     def _gap(self, claim: Any, context: _Context) -> tuple[Any, str] | None:
-        """The rest of the way to an equation, from an asserted step that starts or ends at a side.
-
-        ``(goal, finish)``: what the case's facts are asked for, and the Lean
-        that finishes the claim from that and the asserted step, with
-        ``{rest}`` for the name of the first. ``None`` where no asserted
-        equation has a side of the claim's.
-        """
-        if not (isinstance(claim, Comparison) and claim.operator == "=="):
+        if not (isinstance(claim, Comparison) and claim.operator == "==") or not context.asserted:
+            return None
+        cl = self._try_step_term(claim.left, context)
+        cr = self._try_step_term(claim.right, context)
+        if cl is None or cr is None:
             return None
         for instance in reversed(context.asserted):
             body = instance.body
             if not (isinstance(body, Comparison) and body.operator == "=="):
                 continue
+            bl = self._try_step_term(body.left, context)
+            br = self._try_step_term(body.right, context)
             name = lean_identifier(instance.lean_name)
-            if self._prints_as(body.left, claim.left, context):
+            if bl == cl:
                 return Comparison(body.right, "==", claim.right), f"exact {name}.trans {{rest}}"
-            if self._prints_as(body.right, claim.left, context):
-                return (
-                    Comparison(body.left, "==", claim.right),
-                    f"exact {name}.symm.trans {{rest}}",
-                )
-            if self._prints_as(body.right, claim.right, context):
+            if br == cl:
+                return Comparison(body.left, "==", claim.right), f"exact {name}.symm.trans {{rest}}"
+            if br == cr:
                 return Comparison(claim.left, "==", body.left), f"exact {{rest}}.trans {name}"
-            if self._prints_as(body.left, claim.right, context):
-                return (
-                    Comparison(claim.left, "==", body.right),
-                    f"exact {{rest}}.trans {name}.symm",
-                )
+            if bl == cr:
+                return Comparison(claim.left, "==", body.right), f"exact {{rest}}.trans {name}.symm"
         return None
-
-    def _prints_as(self, first: Any, second: Any, context: _Context) -> bool:
-        """Whether two terms print as the same Lean, in this case."""
-        try:
-            return self._step_term(first, context) == self._step_term(second, context)
-        except UnsupportedTerm:
-            return False
 
     def _step(
         self,
@@ -1719,29 +1551,14 @@ class _Compiler:
         line: int | None,
         lenient: bool = False,
     ) -> tuple[list[_Line], Step]:
-        """One step: the facts at their points, then what closes ``goal`` from them and the case's.
-
-        The facts written at a point come first, so that the terms they
-        bring are there for the facts cited by name alone to be matched
-        against too. The steps the case asserted before it are facts of the
-        step as well, in Lean's context already. ``lenient`` leaves out a
-        fact cited by name alone that fits no single point of this step, for
-        a link of a chain, whose ``assert`` lists the facts of every link.
-        """
         lines: list[_Line] = []
         made: list[tuple[int, list[Instance]]] = []
         extra: list[Any] = []
-        written = [
-            (index, citation)
-            for index, citation in enumerate(facts)
-            if citation.values is not None or not _needs_a_point(citation)
-        ]
-        alone = [
-            (index, citation)
-            for index, citation in enumerate(facts)
-            if citation.values is None and _needs_a_point(citation)
-        ]
-        for index, citation in [*written, *alone]:
+        written: list[tuple[int, Citation]] = []
+        alone: list[tuple[int, Citation]] = []
+        for index, citation in enumerate(facts):
+            (alone if _needs_a_point(citation) else written).append((index, citation))
+        for index, citation in (*written, *alone):
             try:
                 produced, instances = self._citation(
                     citation, context, goal, link=line is not None, extra=extra
@@ -1750,14 +1567,12 @@ class _Compiler:
                 if lenient and exc.kind == "no-point" and citation.values is None:
                     continue
                 raise
-            lines += produced
+            lines.extend(produced)
             made.append((index, instances))
-            for instance in instances:
-                extra.extend(_sides(instance.body))
+            for inst in instances:
+                extra.extend(_sides(inst.body))
         instances_in_order = [
-            instance
-            for _index, group in sorted(made, key=lambda pair: pair[0])
-            for instance in group
+            inst for _, group in sorted(made, key=lambda pair: pair[0]) for inst in group
         ]
         step = Step(
             leaf=owner if isinstance(owner, Leaf) else None,
@@ -1771,22 +1586,21 @@ class _Compiler:
         step = replace(step, multipliers=self._multipliers(goal, step.instances))
         self.steps.append(step)
         origin = Origin("step", step.where, {"step": step})
-        lines += self._closer(step, origin, context)
+        lines.extend(self._closer(step, origin, context))
         if self._outlining and line is not None:
             self._outline_row(line, *_sides_of(goal), self._reason_text(instances_in_order))
         return lines, step
 
     def _reason_text(self, instances: Sequence[Instance]) -> str:
-        """``by recurrence, at (a - 2, b) and the claim at (a - 2, b + 2)``: a row's reasons."""
         reasons = []
-        for instance in instances:
-            citation = instance.citation
+        for inst in instances:
+            citation = inst.citation
             if isinstance(citation.source, Asserted):
                 continue
-            at = f"({', '.join(_shown(value) for value in instance.values)})"
+            at = f"({', '.join(shown(v) for v in inst.values)})"
             if citation.is_claim:
                 reasons.append(("the claim", f" at {at}"))
-            elif instance.values:
+            elif inst.values:
                 reasons.append((citation.name, f" at {at}"))
             else:
                 reasons.append((citation.name, ""))
@@ -1807,27 +1621,22 @@ class _Compiler:
         context: _Context,
         lenient: bool = False,
     ) -> list[_Line]:
-        """The block that proves one link of a chain: a step, or ``sorry`` for one left open."""
         goal = Comparison(
-            substitute(left, context.pins), link.relation, substitute(link.term, context.pins)
+            _subst(left, context.pins), link.relation, _subst(link.term, context.pins)
         )
         if link.hole:
             return [_Line("sorry", Origin("hole", step.line, {"claim": goal}))]
-        lines, _made = self._step(goal, link.facts, step, context, link.line, lenient)
-        return lines
+        return self._step(goal, link.facts, step, context, link.line, lenient)[0]
 
     def _calc(self, chain: TracedChain, step: Asserted, context: _Context) -> list[_Line]:
-        """The chain as a ``calc``, a link to a step, each block under its link."""
         origin = Origin("chain", chain.line, {"chain": chain})
         try:
             lines = [_Line(f"calc {self._step_term(chain.start, context)}", origin)]
-            heads = []
-            for index, (_left, link) in enumerate(chain.steps()):
-                relation = _LEAN_RELATION[link.relation]
-                term = self._step_term(link.term, context)
-                heads.append(
-                    f"    {relation} {term} := by" if index == 0 else f"  _ {relation} {term} := by"
-                )
+            heads = [
+                f"{'    ' if idx == 0 else '  _ '}{_LEAN_RELATION[link.relation]} "
+                f"{self._step_term(link.term, context)} := by"
+                for idx, (_left, link) in enumerate(chain.steps())
+            ]
         except UnsupportedTerm as exc:
             raise ProofError(
                 "unsupported", f"Lean cannot state a term of the chain: {exc}", chain.line
@@ -1835,18 +1644,16 @@ class _Compiler:
         for head, (left, link) in zip(heads, chain.steps(), strict=True):
             lines.append(_Line(head, Origin("link", link.line, {"chain": chain})))
             body = self._link(left, link, step, context, lenient=True)
-            lines += _indented(body, "      ", "      ")
+            lines.extend(_indented(body, "      ", "      "))
         return lines
 
     def _ring(self, claim: Any) -> str:
-        """The Lean type the claim's sides are numbers of."""
         try:
             return number_type(Add((claim.left, claim.right)), self.types, mathlib=True)
-        except Exception:  # noqa: BLE001 - what cannot be typed is a real number to the closers
+        except Exception:  # noqa: BLE001 - untypable claim defaults to ℝ
             return "ℝ"
 
     def _scope(self, context: _Context) -> _Scope:
-        """The scope a step is compiled in, as what the compiler adds reads it."""
         return _Scope(
             types=self.types,
             facts=tuple(context.facts),
@@ -1856,19 +1663,12 @@ class _Compiler:
         )
 
     def _step_term(self, term: Any, context: _Context) -> str:
-        """A term of a step as Lean source, its natural exponents as ``.toNat``."""
         scope = self._scope(context)
-        here = substitute(term, {**getattr(self, "renaming", {}), **context.pins})
+        here = self._subst_ctx(term, context)
         with proof_exponents(scope.natural):
             return render_term(here, self.types, self.mathlib, self.shadowed)
 
     def _finished(self, leaf: Leaf, context: _Context, claim: Any) -> list[_Line]:
-        """A point or a case with no reason given: lanky's whole-goal closers, after its steps.
-
-        The steps the case asserted are in Lean's context, which the closers
-        read; each is tried as the claim, and in a linear combination with
-        the multipliers Python finds, before the closers.
-        """
         origin = Origin(
             "routine",
             leaf.line,
@@ -1889,11 +1689,9 @@ class _Compiler:
                     types=dict(self.types),
                     multipliers=multipliers,
                 )
-                scope = self._scope(context)
-                with proof_exponents(scope.natural):
-                    combination = self._combination(probe)
-                if combination is not None:
-                    arms.append(combination)
+                with proof_exponents(self._scope(context).natural):
+                    if (comb := self._combination(probe)) is not None:
+                        arms.append(comb)
         arms += ["omega", "(simp_all; done)", "(simp_all <;> omega)", "decide"]
         if self.mathlib:
             arms += [
@@ -1919,42 +1717,33 @@ class _Compiler:
         link: bool = False,
         extra: Sequence[Any] = (),
     ) -> tuple[list[_Line], list[Instance]]:
-        """The ``have`` lines that state a cited fact at its point, one per part.
-
-        ``claim`` is what the step shows, a link's or the case's; ``extra``
-        the terms the step's facts written at a point bring, which a fact
-        cited by name alone is matched against too.
-        """
         source = citation.source
         if isinstance(source, ClaimDef):
             return self._claim_call(citation, context, claim, link, extra)
+        shapes = self._shapes_of(source)
         if isinstance(source, Given):
-            shapes = [shape_of(part) for part in source.parts]
             leans = self.given[source.name]
         elif (local := self._local_recurrence(source)) is not None:
-            shapes = [shape_of(source.term)]
             leans = [local]
         else:
-            shapes = [_cited_premises(source, self.mathlib, self.names)]
-            leans = [next(lean for lean, _text, theorem in self.cited if theorem is source)]
+            leans = [self._cited_lean[id(source)]]
         lines: list[_Line] = []
         instances: list[Instance] = []
         for index, (shape, lean) in enumerate(zip(shapes, leans, strict=True)):
             citation = self._in_the_block(citation, source, shape)
-            if shape.binders:
-                if citation.values is None:
-                    values = self._point(citation, shape, context, claim, link, extra)
-                elif any(value is None for value in citation.values):
-                    values = self._rest_of_point(citation, shape, context, claim, link, extra)
-                else:
-                    values = citation.values
+            if not shape.binders:
+                values: tuple[Any, ...] = ()
+            elif citation.values is None:
+                values = self._point(citation, shape, context, claim, link, extra)
+            elif any(v is None for v in citation.values):
+                values = self._rest_of_point(citation, shape, context, claim, link, extra)
             else:
-                values = ()
-            made, instance_lines = self._apply(
+                values = citation.values
+            made, inst_lines = self._apply(
                 citation, index, shape, lean_identifier(lean), values, context
             )
-            lines += instance_lines
-            instances += made
+            lines.extend(inst_lines)
+            instances.extend(made)
         return lines, instances
 
     def _apply(
@@ -1966,20 +1755,12 @@ class _Compiler:
         values: tuple[Any, ...],
         context: _Context,
     ) -> tuple[list[Instance], list[_Line]]:
-        """``have f := h v₁ (by omega) ...``: one fact at its point, each condition discharged.
-
-        A family of the fact bound to a function (:class:`~lanky.matching.FamilyValue`)
-        is a ``fun``. Where that function's values are integers and the
-        family's are reals, as ``one_more_term`` cited at ``sum(i**3 for i
-        in Fin[n + 1])`` is, the fact at the point is about the reals, and
-        the step about the integers: it is restated in the integers, the
-        ring of its own terms, and shown from the fact through the cast,
-        which is injective (:meth:`_through_the_cast`).
-        """
-        at = {var.name: value for (var, _), value in zip(shape.binders, values, strict=True)}
+        at = {var.name: val for (var, _), val in zip(shape.binders, values, strict=True)}
+        at_eff = {k: v for k, v in at.items() if not _same_variable(v, k)}
         sorts = {var.name: sort for var, sort in shape.binders}
         pieces: list[tuple[str, Origin | None]] = [(lean, None)]
         casts: list[tuple[str, str]] = []
+        guards_pinned: tuple[Any, ...] | None = None
         for kind, item in shape.premises:
             if kind == "value":
                 try:
@@ -1994,7 +1775,11 @@ class _Compiler:
                 if cast is not None:
                     casts.append(cast)
                 continue
-            condition = instantiate(item, at) if item is not None else None
+            condition = (
+                (instantiate(item, at_eff) if at_eff else item) if item is not None else None
+            )
+            if guards_pinned is None:
+                guards_pinned = tuple(_subst(g, context.pins) for g in context.guards)
             origin = Origin(
                 "condition",
                 citation.line,
@@ -2003,62 +1788,43 @@ class _Compiler:
                     "values": values,
                     "condition": condition,
                     "conditions": tuple(context.conditions),
-                    "guards": tuple(substitute(guard, context.pins) for guard in context.guards),
+                    "guards": guards_pinned,
                     "facts": tuple(context.facts),
                 },
             )
             pieces.append((self._discharge(condition, context), origin))
-        body = instantiate(shape.body, at)
+        body = instantiate(shape.body, at_eff) if at_eff else shape.body
         parts = conjuncts(body) if isinstance(body, prim.LogicalAnd) else (body,)
         names = [self.names.numbered("f") for _ in parts]
         instances = [
-            Instance(citation, part, values, substitute(piece, context.pins), name)
+            Instance(citation, part, values, _subst(piece, context.pins), name)
             for piece, name in zip(parts, names, strict=True)
         ]
         origin = Origin("cite", citation.line, {"citation": citation, "values": values})
         if casts and len(instances) == 1 and self.mathlib:
-            restated = self._through_the_cast(instances[0], pieces, casts, origin, context)
-            if restated is not None:
+            if (restated := self._through_the_cast(instances[0], pieces, casts, origin, context)):
                 return instances, restated
-        if len(names) == 1:
-            prefix = f"have {lean_identifier(names[0])} := "
-        else:
-            prefix = f"obtain {_conjunct_pattern(body, iter(names))} := "
+        prefix = (
+            f"have {lean_identifier(names[0])} := "
+            if len(names) == 1
+            else f"obtain {_conjunct_pattern(body, iter(names))} := "
+        )
         return instances, [_applied(prefix, pieces, origin)]
 
     def _value(
         self, value: Any, sort: Any, context: _Context
     ) -> tuple[str, tuple[str, str] | None]:
-        """A value of a fact's point as Lean source, and the cast it needs, if any.
-
-        A term is printed as a step prints one. A family's value is a
-        ``fun``, its parameters read as the family's arguments: ``k ↦ r **
-        k`` for an ``f: Fn[Nat, Real]`` is ``(fun k => r ^ k.toNat)``. Where
-        its values are in a narrower ring than the family's, integers for a
-        family of reals, the body is ascribed the family's ring, ``(fun i =>
-        (i ^ 3 : ℝ))``, which Lean reads with the cast on each integer in it,
-        and the second answer is the two rings, ``("Int", "ℝ")``.
-        """
-        from lanky.matching import FamilyValue, family_scope
+        from lanky.matching import family_scope
 
         if not isinstance(value, FamilyValue):
             return self._render(value, context, atomic=True), None
         inner, codomain = family_scope(sort, value, self.types)
         hidden = {var.name for var in value.parameters}
-        values = {
-            key: item
-            for key, item in {**getattr(self, "renaming", {}), **context.pins}.items()
-            if key not in hidden
-        }
-        body = substitute(value.body, values)
+        merged = {**self.renaming, **context.pins} if self.renaming else context.pins
+        sub = {k: v for k, v in merged.items() if k not in hidden}
+        body = _subst(value.body, sub)
         facts = tuple(context.facts)
-
-        def natural(exponent: Any) -> bool:
-            from lanky.matching import implied
-
-            return implied(Comparison(exponent, ">=", 0), facts, inner) is True
-
-        with proof_exponents(natural):
+        with proof_exponents(lambda exp: implied(Comparison(exp, ">=", 0), facts, inner) is True):
             text = render_term(body, inner, self.mathlib, self.shadowed)
         names = " ".join(lean_identifier(var.name) for var in value.parameters)
         ring = _ring_of_sort(codomain)
@@ -2066,7 +1832,7 @@ class _Compiler:
         if ring is not None and self.mathlib:
             try:
                 own = number_type(body, inner, mathlib=True)
-            except Exception:  # noqa: BLE001 - a body that cannot be typed is Lean's to judge
+            except Exception:  # noqa: BLE001 - untypable body left to Lean
                 own = ring
             if _RINGS.get(own, 0) < _RINGS.get(ring, 0):
                 text = f"({text} : {ring})"
@@ -2081,25 +1847,11 @@ class _Compiler:
         origin: Origin,
         context: _Context,
     ) -> list[_Line] | None:
-        """The fact at its point restated in the ring of its own terms, shown through the cast.
-
-        ``one_more_term`` at ``i ↦ i**3`` says, in the reals, that the sum
-        of the casts of the cubes to ``n + 1`` is the sum to ``n`` plus the
-        cast of ``n**3``. The step is about the integers, so the fact is
-        stated as the step reads it, ``∑ k ∈ Finset.Ico 0 (n + 1), k ^ 3 =
-        ...`` over ``ℤ``, and proved from the fact in the reals: the cast is
-        injective, so the equation in the integers follows from its cast,
-        whose casts ``push_cast`` takes down to the integers in it, the
-        sums' terms included, as it does in the fact, which is then what
-        the cast says. ``None`` where
-        the instance is no equation in a ring narrower than the fact's, and
-        the fact is stated as it is.
-        """
         body = instance.body
         if not isinstance(body, Comparison) or body.operator not in _LEAN_RELATION:
             return None
         own = self._ring(body)
-        wide = max((ring for _, ring in casts), key=lambda ring: _RINGS.get(ring, 0))
+        wide = max((ring for _, ring in casts), key=lambda r: _RINGS.get(r, 0))
         if _RINGS.get(own, 0) >= _RINGS.get(wide, 0):
             return None
         try:
@@ -2119,71 +1871,82 @@ class _Compiler:
                 else f"({self._qualified('Int.cast_injective')} (α := {wide}))"
             )
             arms.append(f"(apply {injective}; push_cast at {cast} ⊢; exact {cast})")
-        lines = [_Line(f"have {name} : {statement} := by", origin)]
-        inner = [_applied(f"have {cast} := ", pieces, origin), _Line("first", origin)]
-        inner += [_Line(f"  | {arm}", origin) for arm in arms]
-        return lines + _indented(inner, "  ", "  ")
+        inner = [
+            _applied(f"have {cast} := ", pieces, origin),
+            _Line("first", origin),
+            *(_Line(f"  | {arm}", origin) for arm in arms),
+        ]
+        return [_Line(f"have {name} : {statement} := by", origin), *_indented(inner, "  ", "  ")]
+
+    def _is_simple_int_atom(self, term: Any) -> bool:
+        if isinstance(term, int) and not isinstance(term, bool):
+            return True
+        if isinstance(term, prim.Variable):
+            sort = self.types.get(term.name)
+            return sort is not None and integer_sort(sort)
+        return False
 
     def _discharge(self, condition: Any, context: _Context) -> str:
-        """How a condition is shown: ``(by omega)`` over the integers, else a rule."""
-        if condition is not None and self._integer(condition):
-            if _linear(condition):
+        del context
+        if condition is not None:
+            if (
+                isinstance(condition, prim.Comparison)
+                and self._is_simple_int_atom(condition.left)
+                and self._is_simple_int_atom(condition.right)
+            ):
                 return "(by omega)"
-            # omega reads a product of two unknowns, B * (t - 1), as an atom:
-            # each factor at least zero is what makes it at least zero
-            nonnegative = self._qualified("Int.mul_nonneg")
-            return f"(by first | omega | ((repeat' apply {nonnegative}) <;> omega))"
+            if self._integer(condition):
+                if _linear(condition):
+                    return "(by omega)"
+                if self._nonneg_discharge is None:
+                    nonneg = self._qualified("Int.mul_nonneg")
+                    self._nonneg_discharge = (
+                        f"(by first | omega | ((repeat' apply {nonneg}) <;> omega))"
+                    )
+                return self._nonneg_discharge
         if not self.mathlib:
             return "(by first | assumption | omega)"
-        mul_conj = self._qualified("Complex.mul_conj")
-        normsq = self._qualified("Complex.normSq_pos")
-        # a fact at an earlier point reads m[t - 1 + 1] where the condition reads
-        # m[t]: the same up to ring's normal form, which ring_nf puts everywhere
-        return (
-            "(by first | assumption | omega | linarith | positivity "
-            f"| (simp only [{mul_conj}, {self._qualified('Complex.ofReal_re')}]; "
-            f"exact ({normsq}.mpr ‹_›).ne') "
-            "| ((try ring_nf at *) <;> assumption))"
-        )
+        if self._discharge_fallback is None:
+            mul_conj = self._qualified("Complex.mul_conj")
+            normsq = self._qualified("Complex.normSq_pos")
+            self._discharge_fallback = (
+                "(by first | assumption | omega | linarith | positivity "
+                f"| (simp only [{mul_conj}, {self._qualified('Complex.ofReal_re')}]; "
+                f"exact ({normsq}.mpr ‹_›).ne') "
+                "| ((try ring_nf at *) <;> assumption))"
+            )
+        return self._discharge_fallback
 
     def _qualified(self, name: str) -> str:
-        """A root declaration as this command names it."""
         from lanky.lean import global_name
 
         return global_name(name, self.shadowed)
 
     def _cleared(self) -> str:
-        """Split the exponentials, clear the denominators, and compare by ``ring``."""
-        from lanky.lean import _EXPONENTIAL_LEMMAS
+        if self._cleared_str is None:
+            from lanky.lean import _EXPONENTIAL_LEMMAS
 
-        lemmas = ", ".join(map(self._qualified, _EXPONENTIAL_LEMMAS))
-        return f"(try simp only [{lemmas}]) <;> (try field_simp) <;> ring1"
+            lemmas = ", ".join(map(self._qualified, _EXPONENTIAL_LEMMAS))
+            self._cleared_str = f"(try simp only [{lemmas}]) <;> (try field_simp) <;> ring1"
+        return self._cleared_str
 
     def _conjunct_closer(self, claim: Any, names: list[str], origin: Origin) -> list[_Line]:
-        """A conjunction of equations, a conjunct at a time, each from one fact or by algebra.
-
-        A state is several numbers, and a claim about it a conjunction:
-        ``(l == ...) & (O == ...)``. Each conjunct is one of the facts, as it
-        stands or up to ``ring``'s normal form, which also normalizes the
-        bounds of the sums (``B * (t - 1) + B`` is ``B * t``), or follows by
-        algebra and the laws of the exponential.
-        """
         norm = self._norm()
+        unique = list(dict.fromkeys(names))[:8]
         arms: list[str] = []
-        for name in list(dict.fromkeys(names))[:8]:
-            arms += [f"exact {name}", f"linear_combination (norm := {norm}) {name}"]
+        for name in unique:
+            arms.extend((f"exact {name}", f"linear_combination (norm := {norm}) {name}"))
         if self._integer(claim):
-            # a state of integers, whose conjuncts may need a parity, as in core Lean
             arms.append("omega")
-        arms += [
-            f"linear_combination (norm := {norm})",
-            "ring1",
-            "(field_simp; ring1)",
-            self._exponential(),
-        ]
-        # a sum over no keys, Fin(B * 0), is zero: simp knows, and rewrites by the facts
-        facts = ", ".join(list(dict.fromkeys(names))[:8])
-        arms.append(f"(simp [{facts}]; done)" if facts else "(simp; done)")
+        arms.extend(
+            (
+                f"linear_combination (norm := {norm})",
+                "ring1",
+                "(field_simp; ring1)",
+                self._exponential(),
+                f"(simp [{', '.join(unique)}]; done)" if unique else "(simp; done)",
+            )
+        )
         holes = ", ".join("?_" for _ in conjuncts(claim))
         return [
             _Line(f"set_option maxHeartbeats {STEP_HEARTBEATS} in", origin),
@@ -2192,14 +1955,14 @@ class _Compiler:
         ]
 
     def _exponential(self, *, split: bool = False) -> str:
-        """The laws of the exponential as an arm (:func:`lanky.lean.exponential_laws`)."""
-        from lanky.lean import _EXPONENTIAL_LEMMAS, exponential_laws
+        if split not in self._exp_strs:
+            from lanky.lean import _EXPONENTIAL_LEMMAS, exponential_laws
 
-        lemmas = tuple(map(self._qualified, _EXPONENTIAL_LEMMAS))
-        return exponential_laws(lemmas, split=split)
+            lemmas = tuple(map(self._qualified, _EXPONENTIAL_LEMMAS))
+            self._exp_strs[split] = exponential_laws(lemmas, split=split)
+        return self._exp_strs[split]
 
     def _integer(self, condition: Any) -> bool:
-        """Whether a condition is integer arithmetic, which ``omega`` decides."""
         if isinstance(condition, prim.LogicalAnd | prim.LogicalOr):
             return all(self._integer(child) for child in condition.children)
         if isinstance(condition, prim.LogicalNot):
@@ -2208,20 +1971,11 @@ class _Compiler:
             return False
         try:
             kind = number_type(Add((condition.left, condition.right)), self.types, self.mathlib)
-        except Exception:  # noqa: BLE001 - what cannot be typed is no integer
+            return kind.endswith("Int")
+        except Exception:  # noqa: BLE001 - untypable comparison is not integer
             return False
-        return kind.endswith("Int")
 
     def _in_the_block(self, citation: Citation, source: Any, shape: Shape) -> Citation:
-        """A sibling claim of the same ``with`` block, cited at the block's own values.
-
-        Under ``with online_loop as (T, B, ...)``, ``every_key_seen.conclusion[T]``
-        in the proof of another claim of the block is that claim for this
-        block: its variables that are the block's are the block's names, as a
-        call, ``every_key_seen().conclusion[T]``, fills them, and only its own
-        inputs and its point are left to find. A claim under other conditions
-        is cited as it was.
-        """
         under = getattr(source, "under", ())
         mine = getattr(self.theorem, "under", ())
         if not under or not all(
@@ -2233,12 +1987,12 @@ class _Compiler:
         names = [var.name for var, _ in shape.binders]
         given = list(citation.values) if citation.values is not None else [None] * len(names)
         if len(given) != len(names) or not any(
-            value is None and name in block for name, value in zip(names, given, strict=True)
+            val is None and name in block for name, val in zip(names, given, strict=True)
         ):
             return citation
         filled = tuple(
-            Var(name) if value is None and name in block else value
-            for name, value in zip(names, given, strict=True)
+            Var(name) if val is None and name in block else val
+            for name, val in zip(names, given, strict=True)
         )
         return replace(citation, values=filled)
 
@@ -2251,22 +2005,15 @@ class _Compiler:
         link: bool,
         extra: Sequence[Any] = (),
     ) -> tuple:
-        """The point of a fact cited with some of its values: ``gauss(m)``, ``other.conclusion[p]``.
-
-        The values given are put in, and the rest found by matching the fact
-        there against the step, as a fact cited by its name alone is matched.
-        """
         assert citation.values is not None
         given = list(citation.values)
         known = {
-            var.name: value
-            for (var, _), value in zip(shape.binders, given, strict=True)
-            if value is not None
+            var.name: val
+            for (var, _), val in zip(shape.binders, given, strict=True)
+            if val is not None
         }
         missing = [
-            (var, domain)
-            for (var, domain), value in zip(shape.binders, given, strict=True)
-            if value is None
+            (var, dom) for (var, dom), val in zip(shape.binders, given, strict=True) if val is None
         ]
         reduced = Shape(
             tuple(missing),
@@ -2274,7 +2021,7 @@ class _Compiler:
             instantiate(shape.body, known),
         )
         found = iter(self._point(citation, reduced, context, claim, link, extra))
-        return tuple(next(found) if value is None else value for value in given)
+        return tuple(next(found) if val is None else val for val in given)
 
     def _point(
         self,
@@ -2285,20 +2032,6 @@ class _Compiler:
         link: bool,
         extra: Sequence[Any] = (),
     ) -> tuple:
-        """The point of a fact cited by name alone, by matching it against the step it supports.
-
-        The step is a link of a chain, or a case's claim for a ``yield`` or a
-        ``return``; its terms are that step's sides, and ``extra``, the sides
-        of the facts the step cites at a point. The point is the one at which
-        the fact is about the step's terms and nothing else, or where there is
-        none, the one at which it gives one of them
-        (:func:`lanky.matching.single_point`), solving offsets such as ``x +
-        2 = a``, binding values by type, and a family of the fact to a
-        function by the higher-order rule.
-
-        Raises:
-            ProofError: When no single point fits, with the fix: write it.
-        """
         from lanky.induction import Lemma
         from lanky.matching import NoSinglePoint, single_point
 
@@ -2306,34 +2039,38 @@ class _Compiler:
         unknowns = [var.name for var, _ in shape.binders]
         what = "this step" if link else "this case's claim"
         if not isinstance(shape.body, Comparison):
+            spelled = _spelled_point(citation, unknowns)
             raise ProofError(
                 "no-point",
                 f"{name} says {render(shape.body)}, which lines up with no step; write its "
-                f"point, as {_spelled_point(citation, unknowns)} with the values meant",
+                f"point, as {spelled} with the values meant",
                 citation.line,
-                fix=_spelled_point(citation, unknowns),
+                fix=spelled,
             )
         lemma = Lemma(name, shape.binders, shape.premises, shape.body)
         terms = [claim.left, claim.right] if isinstance(claim, Comparison) else [claim]
-        terms += [term for term in extra if all(term is not seen for seen in terms)]
+        seen_ids = {id(t) for t in terms}
+        for term in extra:
+            if id(term) not in seen_ids:
+                seen_ids.add(id(term))
+                terms.append(term)
         try:
             return tuple(single_point(lemma, terms, self.types, context.facts, name))
         except NoSinglePoint as exc:
             failed: NoSinglePoint = exc
-        except Exception:  # noqa: BLE001 - a fact the matcher cannot read fits no point it finds
+        except Exception:  # noqa: BLE001 - unmatchable fact fits no point
             failed = NoSinglePoint("", ())
         if not failed.several and _binds_a_family(failed.candidates):
-            # the matcher's points bind a family to a function: the fix is one
-            # of them, written with a lambda
             fix = _spelled_point(citation, None, failed.candidates[0])
             raise ProofError("no-point", f"{name}: {failed}", citation.line, fix=fix)
         if not failed.several:
+            spelled = _spelled_point(citation, unknowns)
             raise ProofError(
                 "no-point",
                 f"{name}: no point of {name} fits a term of {what}, {render(claim)}; write "
-                f"its point, as {_spelled_point(citation, unknowns)} with the values meant",
+                f"its point, as {spelled} with the values meant",
                 citation.line,
-                fix=_spelled_point(citation, unknowns),
+                fix=spelled,
             )
         fix = _spelled_point(citation, None, failed.candidates[0])
         raise ProofError(
@@ -2352,131 +2089,114 @@ class _Compiler:
         link: bool = False,
         extra: Sequence[Any] = (),
     ) -> tuple[list[_Line], list[Instance]]:
-        """``have f := Lanky.<name>.claim ...``: the claim at an earlier point, the recursive call.
-
-        A ``claim(...)`` gives the theorem's parameters and leaves the
-        conclusion's variables to lanky, which finds them by matching the
-        claim against the step, as a fact cited by name alone is matched.
-        """
         claim = self.proof.claim
         assert claim is not None and citation.values is not None
         values = dict(zip(claim.params, citation.values, strict=True))
-        missing = [name for name, value in values.items() if value is None]
+        missing = [name for name, val in values.items() if val is None]
         if missing:
-            known = {name: value for name, value in values.items() if value is not None}
+            known = {n: v for n, v in values.items() if v is not None}
             sorts = dict(zip(claim.params, claim.domains, strict=True))
             shape = Shape(
-                tuple((Var(name), sorts[name]) for name in missing),
-                tuple(("value", name) for name in missing),
+                tuple((Var(n), sorts[n]) for n in missing),
+                tuple(("value", n) for n in missing),
                 self._claim_body(known),
             )
             found = self._point(citation, shape, context, goal, link, extra)
             values.update(zip(missing, found, strict=True))
-            citation = replace(citation, values=tuple(values[name] for name in claim.params))
-        changed = {name for name, value in values.items() if not _same_variable(value, name)}
+            citation = replace(citation, values=tuple(values[n] for n in claim.params))
+        changed = {n for n, v in values.items() if not _same_variable(v, n)}
         pieces: list[tuple[str, Origin | None]] = [(self.claim_declared, None)]
+        guards_pinned: tuple[Any, ...] | None = None
         for param in self.claim_params:
             if param.binder:
-                value = values.get(param.var, Var(param.var))
-                pieces.append((self._render(value, context, atomic=True), None))
-                continue
-            if param.kind == "cited":
+                val = values.get(param.var, Var(param.var))
+                pieces.append((self._render(val, context, atomic=True), None))
+            elif param.kind == "cited":
                 pieces.append((param.lean, None))
-                continue
-            if param.term is None:
+            elif param.term is None:
                 pieces.append(("(by assumption)", None))
-                continue
-            if not _mentions(param.term, changed):
-                # what the call does not change is in scope under its own name
+            elif not _mentions(param.term, changed):
                 pieces.append((param.lean, None))
-                continue
-            condition = substitute(param.term, values)
-            negative = None
-            term = param.term
-            if (
-                param.kind == "domain"
-                and isinstance(term, prim.Comparison)
-                and term.operator == "<="
-                and _is_zero(term.left)
-                and isinstance(term.right, prim.Variable)
-            ):
-                negative = term.right.name
-            origin = Origin(
-                "condition",
-                citation.line,
-                {
-                    "citation": citation,
-                    "values": citation.values,
-                    "condition": condition,
-                    "conditions": tuple(context.conditions),
-                    "guards": tuple(substitute(guard, context.pins) for guard in context.guards),
-                    "facts": tuple(context.facts),
-                    "negative": negative,
-                    "claim": True,
-                },
-            )
-            pieces.append((self._discharge(condition, context), origin))
+            else:
+                condition = substitute(param.term, values)
+                term = param.term
+                negative = (
+                    term.right.name
+                    if param.kind == "domain"
+                    and isinstance(term, prim.Comparison)
+                    and term.operator == "<="
+                    and _is_zero(term.left)
+                    and isinstance(term.right, prim.Variable)
+                    else None
+                )
+                if guards_pinned is None:
+                    guards_pinned = tuple(_subst(g, context.pins) for g in context.guards)
+                origin = Origin(
+                    "condition",
+                    citation.line,
+                    {
+                        "citation": citation,
+                        "values": citation.values,
+                        "condition": condition,
+                        "conditions": tuple(context.conditions),
+                        "guards": guards_pinned,
+                        "facts": tuple(context.facts),
+                        "negative": negative,
+                        "claim": True,
+                    },
+                )
+                pieces.append((self._discharge(condition, context), origin))
         name = self.names.numbered("f")
-        body = self._claim_body(values)
-        instance = Instance(citation, 0, citation.values, substitute(body, context.pins), name)
-        text, spans = f"have {lean_identifier(name)} := ", []
-        for index, (piece, piece_origin) in enumerate(pieces):
-            if index:
-                text += " "
-            start = len(text)
-            text += piece
-            if piece_origin is not None:
-                spans.append((start, len(text), piece_origin))
+        instance = Instance(
+            citation, 0, citation.values, _subst(self._claim_body(values), context.pins), name
+        )
         origin = Origin("call", citation.line, {"citation": citation})
-        return [_Line(text, origin, tuple(spans))], [instance]
+        return [_applied(f"have {lean_identifier(name)} := ", pieces, origin)], [instance]
 
     def _claim_body(self, values: Mapping[str, Any]) -> Any:
-        """What the claim says at a point: the goal's body there."""
-        goal = self.goal
-        body = goal.body if isinstance(goal, Forall) else goal
-        return substitute(body, dict(values))
+        body = self.goal.body if isinstance(self.goal, Forall) else self.goal
+        return _subst(body, values)
 
     # }}}
 
     # {{{ the step
 
     def _multipliers(self, claim: Any, instances: Sequence[Instance]) -> tuple[Any, ...] | None:
-        """Multipliers that make the instances' combination the claim, as Python finds them.
-
-        Kept by the step in the hint cache (:mod:`lanky.proofs.hints`), so
-        that a check of an unchanged proof runs no sympy and writes the same
-        Lean source. Lean checks whatever they are. Only the equations among
-        the instances are combined, the others taking ``0``; and where the
-        search finds nothing with all of them, which a fact the step does
-        not need can cause (a link of an ``assert`` has the facts of all its
-        links), it is asked again with one of them, then two.
-        """
         if not (isinstance(claim, prim.Comparison) and claim.operator == "=="):
             return None
         equations = [
-            index
-            for index, instance in enumerate(instances)
-            if isinstance(instance.body, prim.Comparison) and instance.body.operator == "=="
+            idx
+            for idx, inst in enumerate(instances)
+            if isinstance(inst.body, prim.Comparison) and inst.body.operator == "=="
         ]
         if not equations:
             return None
-        from lanky.proofs import hints
-        from lanky.proofs.report import combination
+        from itertools import combinations
 
-        bodies = [instances[index].body for index in equations]
-        cache = hints.HintCache(hints.default_hint_dir())
-        key = hints.hint_key(claim, [instance.body for instance in instances], self.types)
-        kept = cache.get(key)
-        if kept is not hints.MISSING:
-            return kept
-        found = combination(claim, bodies, self.types)
+        from lanky.proofs import hints, report
+
+        has_sympy = _has_sympy()
+        can_search = has_sympy or report.combination is not _ORIGINAL_COMBINATION
+        cache = self._hint_cache
+        has_cache = bool(cache.directory and os.path.isdir(cache.directory))
+        if not can_search and not has_cache:
+            return None
+        key: str | None = None
+        if has_cache or (cache.directory and can_search):
+            key = hints.hint_key(claim, [inst.body for inst in instances], self.types)
+            if has_cache:
+                kept = cache.get(key)
+                if kept is not hints.MISSING:
+                    return kept
+        if not can_search:
+            return None
+        bodies = [instances[idx].body for idx in equations]
+        found = report.combination(claim, bodies, self.types)
         chosen: Sequence[int] = range(len(bodies))
         if found is None and len(bodies) > 1:
-            from itertools import combinations
-
             for size in range(1, min(len(bodies), 3)):
                 for subset in combinations(range(len(bodies)), size):
-                    found = combination(claim, [bodies[index] for index in subset], self.types)
+                    found = report.combination(claim, [bodies[idx] for idx in subset], self.types)
                     if found is not None:
                         chosen = subset
                         break
@@ -2485,217 +2205,172 @@ class _Compiler:
         multipliers: tuple[Any, ...] | None = None
         if found is not None:
             full: list[Any] = [0] * len(instances)
-            for position, multiplier in zip(chosen, found, strict=True):
-                full[equations[position]] = multiplier
+            for pos, mult in zip(chosen, found, strict=True):
+                full[equations[pos]] = mult
             multipliers = tuple(full)
-        from lanky.induction import _sympy
-
-        if multipliers is not None or _sympy() is not None:
-            # no multipliers is an answer only where the search could run
+        if key is not None and (multipliers is not None or has_sympy):
             cache.put(key, multipliers)
         return multipliers
 
     def _closer(self, step: Step, origin: Origin, context: _Context) -> list[_Line]:
-        """The step's closing tactic: what turns the facts into the step's claim.
-
-        With Mathlib, the compiler first puts in what the proof never writes:
-        each fact with its casts pushed in, the facts that the integer
-        denominators the case shows nonzero are not zero in the field
-        (:func:`nonzero_lines`), and the rewrite that puts the goal's powers
-        in the exponents its facts have (:func:`shift_lines`).
-        """
-        names = [lean_identifier(instance.lean_name) for instance in step.instances]
+        names = [lean_identifier(inst.lean_name) for inst in step.instances]
         claim = step.claim
         relation = claim.operator if isinstance(claim, Comparison) else None
         lines: list[_Line] = []
         scope = self._scope(context)
+        unique_names = list(dict.fromkeys(names))
         if self.mathlib:
-            for name in dict.fromkeys(names):
-                lines.append(_Line(f"try push_cast at {name}", origin))
-            bodies = [instance.body for instance in step.instances]
+            lines.extend(_Line(f"try push_cast at {name}", origin) for name in unique_names)
+            bodies = [inst.body for inst in step.instances]
             with proof_exponents(scope.natural):
-                added = nonzero_lines([claim, *bodies, *(step.multipliers or ())], scope)
-                added += shift_lines(claim, bodies, scope)
-            lines += [_Line(text, origin) for text in added]
+                added = nonzero_lines(
+                    [claim, *bodies, *(step.multipliers or ())], scope, _denoms=self._denoms_cached
+                )
+                added.extend(shift_lines(claim, bodies, scope, _pows=self._powers_cached))
+            lines.extend(_Line(text, origin) for text in added)
         if self.mathlib and _equations(claim):
             return lines + self._conjunct_closer(claim, names, origin)
         arms: list[str] = []
-        for name in list(dict.fromkeys(names))[:4]:
+        for name in unique_names[:4]:
             arms.append(f"exact {name}")
             if relation == "==":
                 arms.append(f"exact {name}.symm")
         if names and relation == "==":
-            # a fact that rewrites a part of the step, under a function the
-            # step applies to it, as the modulus squared does under log
-            joined = ", ".join(dict.fromkeys(names))
+            joined = ", ".join(unique_names)
             arms.append(f"(rw [{joined}]; done)")
-            for name in list(dict.fromkeys(names))[:4]:
+            for name in unique_names[:4]:
                 if len(names) > 1:
                     arms.append(f"(rw [{name}]; done)")
                 arms.append(f"(rw [← {name}]; done)")
-            # Repeated rewriting with f(n) = f(n) + n reaches Lean's recursion
-            # limit before the remaining arms of `first` can use the equality.
-            simplifying = []
-            for name, instance in zip(names, step.instances, strict=True):
-                fact = instance.body
-                if isinstance(fact, prim.Comparison) and fact.operator == "==" and any(
-                    same(fact.left, part) for part, _bound in _subterms(fact.right)
-                ):
-                    continue
-                simplifying.append(name)
+            simplifying = [
+                name
+                for name, inst in zip(names, step.instances, strict=True)
+                if not self._cyclic_cached(inst.body)
+            ]
             if simplifying:
                 arms.append(f"(simp only [{', '.join(dict.fromkeys(simplifying))}]; done)")
             if self.mathlib:
-                # rewritten by the facts, a quotient whose two sides share a factor
-                # that is not zero, exp(-c) * A / (exp(-c) * B), is A / B
                 arms.append(f"(rw [{joined}] <;> {self._cleared()})")
         if self.mathlib:
             if self._integer(claim):
-                # integer arithmetic, a parity say, which the algebra below does
-                # not decide and omega does, as it does in core Lean
                 arms.append("omega")
             complex_ = self._ring(claim) == "ℂ" if relation else False
             if step.multipliers is not None:
                 with proof_exponents(scope.natural):
-                    combination = self._combination(step)
-                if combination is not None:
-                    arms.append(combination)
+                    if (comb := self._combination(step)) is not None:
+                        arms.append(comb)
             if relation == "==":
-                # algebra alone, for a link of an assert whose facts serve its other links
                 arms.append(f"linear_combination (norm := {self._norm()})")
             if not complex_:
-                if names:
-                    arms.append(f"linarith [{', '.join(names)}]")
-                    arms.append(f"nlinarith [{', '.join(names)}]")
-                else:
-                    arms += ["linarith", "nlinarith"]
+                suffix = f" [{', '.join(names)}]" if names else ""
+                arms.extend((f"linarith{suffix}", f"nlinarith{suffix}"))
             if relation in ("<=", "<", ">=", ">", "!="):
                 arms.append("positivity")
             if relation == "==":
-                arms += ["ring1", "(field_simp; ring1)", self._exponential()]
+                arms.extend(("ring1", "(field_simp; ring1)", self._exponential()))
         else:
-            arms += [
-                "omega",
-                f"(simp only [{self._qualified('Int.sub_add_cancel')}] at *; omega)",
-                "grind",
-            ]
-        lines += [
-            _Line(f"set_option maxHeartbeats {STEP_HEARTBEATS} in", origin),
-            _Line("first", origin),
-        ]
-        lines += [_Line(f"  | {arm}", origin) for arm in arms]
+            cancel = self._qualified("Int.sub_add_cancel")
+            arms.extend(("omega", f"(simp only [{cancel}] at *; omega)", "grind"))
+        lines.extend(
+            (
+                _Line(f"set_option maxHeartbeats {STEP_HEARTBEATS} in", origin),
+                _Line("first", origin),
+                *(_Line(f"  | {arm}", origin) for arm in arms),
+            )
+        )
         return lines
 
     def _norm(self) -> str:
-        """lanky's normalization for ``linear_combination``, as this command names its roots."""
-        from lanky.lean import combination_norm
+        if self._norm_str is None:
+            from lanky.lean import combination_norm
 
-        return combination_norm(
-            LeanStatement(
-                name="", binders=(), hypotheses=(), goal="", mathlib=True, shadowed=self.shadowed
+            self._norm_str = combination_norm(
+                LeanStatement(
+                    name="",
+                    binders=(),
+                    hypotheses=(),
+                    goal="",
+                    mathlib=True,
+                    shadowed=self.shadowed,
+                )
             )
-        )
+        return self._norm_str
 
     def _combination(self, step: Step) -> str | None:
-        """``linear_combination (norm := ...) f₁ - f₂ + (m : ℝ) * f₃``, Python's multipliers."""
-        from lanky.lean import combination_norm, is_plain_number
+        from lanky.lean import is_plain_number
 
         claim = step.claim
         try:
             ring = number_type(Add((claim.left, claim.right)), self.types, mathlib=True)
-        except Exception:  # noqa: BLE001 - a claim that cannot be typed has no combination
+        except Exception:  # noqa: BLE001 - untypable claim has no combination
             return None
         parts: list[str] = []
-        pairs = list(zip(step.multipliers or (), step.instances, strict=True))
-        pairs.sort(key=lambda pair: not is_plain_number(pair[0], 1))
-        for multiplier, instance in pairs:
-            name = lean_identifier(instance.lean_name)
-            if is_plain_number(multiplier, 0):
+        pairs = sorted(
+            zip(step.multipliers or (), step.instances, strict=True),
+            key=lambda pair: not is_plain_number(pair[0], 1),
+        )
+        for mult, inst in pairs:
+            name = lean_identifier(inst.lean_name)
+            if is_plain_number(mult, 0):
                 continue
-            if is_plain_number(multiplier, 1):
+            if is_plain_number(mult, 1):
                 term = name
-            elif is_plain_number(multiplier, -1) and parts:
+            elif is_plain_number(mult, -1) and parts:
                 parts.append(f"- {name}")
                 continue
             else:
                 try:
-                    factor = render_term(multiplier, self.types, True, self.shadowed)
+                    factor = render_term(mult, self.types, True, self.shadowed)
                 except UnsupportedTerm:
                     return None
                 term = f"({factor} : {ring}) * {name}"
             parts.append(f"+ {term}" if parts else term)
-        if not parts:
-            return None
-        statement = LeanStatement(
-            name="", binders=(), hypotheses=(), goal="", mathlib=True, shadowed=self.shadowed
-        )
-        return f"linear_combination (norm := {combination_norm(statement)}) {' '.join(parts)}"
+        return f"linear_combination (norm := {self._norm()}) {' '.join(parts)}" if parts else None
 
     # }}}
 
 
-#: The rings a number can be in, narrowest first, by the name a statement gives each.
-_RINGS = {"Int": 1, "_root_.Int": 1, "ℝ": 2, "ℂ": 3}
+from lanky.proofs.report import combination as _ORIGINAL_COMBINATION  # noqa: E402
 
 
 def _ring_of_sort(sort: Any) -> str | None:
-    """The Lean ring a value of a lanky sort is in: ``Int``, ``ℝ`` or ``ℂ``; ``None`` if unknown."""
-    from lanky.prelude import Sort
-
-    while isinstance(sort, Refined):
-        sort = sort.base
-    if isinstance(sort, FinType):
+    base = _unrefined(sort)
+    if isinstance(base, FinType):
         return "Int"
-    if isinstance(sort, Sort):
-        return {"Nat": "Int", "Int": "Int", "Real": "ℝ", "Complex": "ℂ"}.get(sort.name)
+    if isinstance(base, Sort):
+        return {"Nat": "Int", "Int": "Int", "Real": "ℝ", "Complex": "ℂ"}.get(base.name)
     return None
 
 
 def _conjunct_pattern(prop: Any, names: Iterator[str]) -> str:
-    """The pattern that names each conjunct of ``prop``, in the shape Lean prints it.
-
-    A conjunction written ``a & b & c`` in Python is ``(a & b) & c``, which
-    Lean prints as ``(a ∧ b) ∧ c``; an anonymous constructor flattens only
-    to the right, so ``⟨f_1, f_2, f_3⟩`` would not take it apart. The
-    pattern follows the term instead, ``⟨⟨f_1, f_2⟩, f_3⟩``, and names the
-    conjuncts in the order :func:`lanky.terms.conjuncts` lists them.
-    """
     if isinstance(prop, prim.LogicalAnd):
-        return "⟨" + ", ".join(_conjunct_pattern(child, names) for child in prop.children) + "⟩"
+        return "⟨" + ", ".join(_conjunct_pattern(c, names) for c in prop.children) + "⟩"
     return lean_identifier(next(names))
 
 
 def _spelled_point(
     citation: Citation, unknowns: Sequence[str] | None, found: Sequence[Any] = ()
 ) -> str:
-    """A fact at a point as a proof writes it: ``pde[a - 2, b]``, ``gauss(m)``, ``f.conclusion[k]``.
-
-    ``unknowns`` names the values left to write, each by its variable's
-    name; or ``found`` gives them, the values the matcher found.
-    """
     values = list(found) if unknowns is None else [Var(name) for name in unknowns]
     filled = iter(values)
-    if citation.values is None:
-        point = tuple(values)
-    else:
-        point = tuple(next(filled, None) if value is None else value for value in citation.values)
+    point = (
+        tuple(values)
+        if citation.values is None
+        else tuple(next(filled, None) if v is None else v for v in citation.values)
+    )
     try:
         return replace(citation, values=point).text()
-    except Exception:  # noqa: BLE001 - a fact that cannot say itself is written by name
-        return f"{citation.name}[{', '.join(_shown(value) for value in values)}]"
+    except Exception:  # noqa: BLE001 - fallback bracket spelling
+        return f"{citation.name}[{', '.join(shown(v) for v in values)}]"
 
 
 def _binds_a_family(points: Sequence[tuple[Any, ...]]) -> bool:
-    """Whether some point gives a family of the fact a function as its value."""
-    from lanky.matching import FamilyValue
-
-    return any(isinstance(value, FamilyValue) for point in points for value in point)
+    return any(isinstance(v, FamilyValue) for point in points for v in point)
 
 
 def _applied(
     prefix: str, pieces: Sequence[tuple[str, Origin | None]], origin: Origin
 ) -> _Line:
-    """``prefix`` and a fact applied to its pieces, each condition's columns kept for a message."""
     text, spans = prefix, []
     for index, (piece, piece_origin) in enumerate(pieces):
         if index:
@@ -2708,71 +2383,41 @@ def _applied(
 
 
 def _needs_a_point(citation: Citation) -> bool:
-    """Whether a citation is a fact cited by name alone, whose point the step gives."""
     return citation.values is None and not citation.is_claim
 
 
 def _sides_of(claim: Any) -> tuple[str, str, str]:
-    """``(left, relation, right)`` of a claim as the outline prints it; else the claim alone."""
     if isinstance(claim, Comparison):
         return render(claim.left), claim.operator, render(claim.right)
     return render(claim), "", ""
 
 
 def _label_of(questions: Sequence[Question]) -> str:
-    """The case of a path as a person reading the proof aloud says it: ``if a < 2:``.
-
-    The outline lists the cases in the order the body has them, as the
-    ``if``s read, so a case says only what the ones before it did not: the
-    splits it went past on the way, their conditions false, are what "if"
-    after them already means. So ``every_box``'s three cases read ``if a + b
-    == 0:``, ``if a < 2:`` and ``otherwise:``, and not ``when a + b != 0 and
-    a < 2:``. Under a split that held, a split that did not says its
-    condition the other way round: ``if a < 2 and b >= 2:``. A case past
-    every split, all false, is ``otherwise:``.
-    """
-    split = [question for question in questions if not question.forced]
+    split = [q for q in questions if not q.forced]
     if not split:
         return ""
-    first = next((index for index, question in enumerate(split) if question.answer), None)
+    first = next((idx for idx, q in enumerate(split) if q.answer), None)
     if first is None:
         return "otherwise:"
-    said = " and ".join(render(question.condition) for question in split[first:])
-    return f"if {said}:"
+    return f"if {' and '.join(render(q.condition) for q in split[first:])}:"
 
 
 def _listing(names: Sequence[str]) -> str:
-    """``a``, ``a and b``, ``a, b and c``."""
-    if len(names) == 1:
-        return names[0]
-    return f"{', '.join(names[:-1])} and {names[-1]}"
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _same_variable(value: Any, name: str) -> bool:
-    """Whether ``value`` is the variable ``name`` itself."""
     return isinstance(value, prim.Variable) and value.name == name
 
 
 def _mentions(term: Any, names: set[str]) -> bool:
-    """Whether ``term`` mentions any of ``names``."""
     from lanky.terms import free_variables
 
     return bool(free_variables(term) & names)
 
 
 def compile_proof(proof: Proof, mathlib: bool, as_cited: str | None = None) -> Command:
-    """The Lean command a traced proof compiles to (see the module).
-
-    ``as_cited`` is the text a proof that cites the theorem restates, as the
-    ladder's command states it (:func:`lanky.lean.claim_statement`):
-    the command proves it as ``Lanky.<name>.as_cited`` after the theorem.
-
-    Raises:
-        UnsupportedTerm: If the printer cannot state the theorem in this dialect.
-        ProofError: For what the compile finds wrong before Lean is asked: no
-            measure for the claim's calls, no single point for a fact cited by
-            its name, a case split or a point Lean cannot state.
-    """
+    """Compile a traced :class:`~lanky.proofs.trace.Proof` into a Lean :class:`Command`."""
     from lanky.opaque_parameters import proof_symbols
 
     with proof_symbols(proof.theorem) as symbols:
@@ -2782,5 +2427,4 @@ def compile_proof(proof: Proof, mathlib: bool, as_cited: str | None = None) -> C
 
 
 def _is_zero(term: Any) -> bool:
-    """Whether ``term`` is the number zero."""
     return isinstance(term, int) and not isinstance(term, bool) and term == 0
