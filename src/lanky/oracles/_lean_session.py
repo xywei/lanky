@@ -20,6 +20,7 @@ from typing import Any
 
 from lanky import mathlib as mathlib_mode
 from lanky.audit import audit_failure, audited
+from lanky.plugins import registry
 
 __all__ = [
     "BUDGET_SPENT",
@@ -37,21 +38,6 @@ __all__ = [
     "default_cache_dir",
     "kill_servers",
 ]
-
-
-def _facade(name: str, fallback: Any) -> Any:
-    """Resolve ``name`` through ``lanky.oracles.lean`` when loaded so monkeypatches apply."""
-    module = sys.modules.get("lanky.oracles.lean")
-    if module is not None and name in module.__dict__:
-        return module.__dict__[name]
-    return fallback
-
-
-def _sync_facade(name: str, value: Any) -> None:
-    """Mirror a rebound module-level state variable onto ``lanky.oracles.lean`` when loaded."""
-    module = sys.modules.get("lanky.oracles.lean")
-    if module is not None:
-        module.__dict__[name] = value
 
 
 #: Seconds one tactic attempt may take before the session is asked to give up.
@@ -79,7 +65,7 @@ def _session_memory() -> float:
             return max(0.0, float(text))
         except ValueError:
             pass
-    return _facade("DEFAULT_SESSION_MEMORY", DEFAULT_SESSION_MEMORY)
+    return DEFAULT_SESSION_MEMORY
 
 
 def _anonymous_kib(pid: int) -> int | None:
@@ -130,7 +116,7 @@ def _process_tree(pid: int) -> list[int]:
     the ``repl`` under it, and never the rest of the machine. A kernel without
     those files has the tree walked by psutil, which looks at every process.
     """
-    children = _facade("_children", _children)
+    children = _children
     tree = [pid]
     index = 0
     while index < len(tree):
@@ -163,9 +149,7 @@ def _held_memory(server: Any) -> float | None:
     pid = getattr(getattr(server, "_proc", None), "pid", None)
     if pid is None:
         return None
-    tree_fn = _facade("_process_tree", _process_tree)
-    kib_fn = _facade("_anonymous_kib", _anonymous_kib)
-    held = [kib for kib in map(kib_fn, tree_fn(pid)) if kib is not None]
+    held = [kib for kib in map(_anonymous_kib, _process_tree(pid)) if kib is not None]
     if not held:
         return None
     return sum(held) / 1024.0
@@ -293,13 +277,12 @@ def candidate_versions() -> list[str | None]:
     if pinned:
         return [pinned]
     candidates: list[str | None] = []
-    resolved = _facade("_RESOLVED", _RESOLVED)
-    if resolved != ():
-        candidates.append(resolved)
-    on_path = _facade("_lean_on_path_version", _lean_on_path_version)()
+    if _RESOLVED != ():
+        candidates.append(_RESOLVED)
+    on_path = _lean_on_path_version()
     if on_path is not None and on_path not in candidates:
         candidates.append(on_path)
-    for version in _facade("_elan_versions", _elan_versions)():
+    for version in _elan_versions():
         if version not in candidates:
             candidates.append(version)
     if None not in candidates:
@@ -436,7 +419,7 @@ class LeanSession:
         mathlib: str | None = None,
     ) -> None:
         self.timeout = timeout
-        self.cache_dir = cache_dir or _facade("default_cache_dir", default_cache_dir)()
+        self.cache_dir = cache_dir or default_cache_dir()
         self.mathlib = mathlib
         self.server: Any = None
         self.version: str | None = None
@@ -506,7 +489,7 @@ class LeanSession:
         if self.mathlib is not None:
             return self._start_with_mathlib(LeanREPLConfig, LeanServer, options)
         reasons = []
-        for version in _facade("candidate_versions", candidate_versions)():
+        for version in candidate_versions():
             try:
                 with _setting_up(self.cache_dir):
                     config = LeanREPLConfig(lean_version=version, **options)
@@ -516,7 +499,6 @@ class LeanSession:
                 continue
             global _RESOLVED
             _RESOLVED = version
-            _sync_facade("_RESOLVED", version)
             self.version = version or getattr(config, "lean_version", None)
             self._opened()
             return True
@@ -587,7 +569,7 @@ class LeanSession:
         """
         self._watch()
         atexit.register(self.close)
-        _facade("_OPENED", _OPENED).add(self)
+        _OPENED.add(self)
 
     def _watch(self) -> None:
         """Hand the running REPL's process group to the reaper, in place of the last one.
@@ -646,8 +628,8 @@ class LeanSession:
         """
         from lean_interact import Command
 
-        import_timeout = _facade("MATHLIB_IMPORT_TIMEOUT", MATHLIB_IMPORT_TIMEOUT)
-        probe_cmd = _facade("MATHLIB_PROBE", MATHLIB_PROBE)
+        import_timeout = MATHLIB_IMPORT_TIMEOUT
+        probe_cmd = MATHLIB_PROBE
         try:
             response = self.server.run(
                 Command(cmd="import Mathlib"), timeout=import_timeout
@@ -708,8 +690,8 @@ class LeanSession:
         An option the REPL does not answer, or answers with an error or with
         no environment, leaves the commands where they were, with the linters on.
         """
-        quiet_cmd = _facade("QUIET_LINTERS", QUIET_LINTERS)
-        quiet_timeout = _facade("QUIET_TIMEOUT", QUIET_TIMEOUT)
+        quiet_cmd = QUIET_LINTERS
+        quiet_timeout = QUIET_TIMEOUT
         try:
             from lean_interact import Command
 
@@ -755,7 +737,7 @@ class LeanSession:
         config = getattr(self.server, "config", None)
         lake = str(getattr(config, "lake_path", None) or "lake")
         assert self.mathlib is not None
-        return _facade("_import_failure", _import_failure)(os.path.expanduser(self.mathlib), lake)
+        return _import_failure(os.path.expanduser(self.mathlib), lake)
 
     def _revive(self) -> bool:
         """Start again a server the driver killed; a Mathlib session imports Mathlib again.
@@ -787,14 +769,14 @@ class LeanSession:
         measurement after a start is the baseline, so the cap bounds what the
         kept commands hold and not what the import does.
         """
-        cap = _facade("_session_memory", _session_memory)()
+        cap = _session_memory()
         if not cap or self.server is None:
             return
         alive = getattr(self.server, "is_alive", None)
         if alive is not None and not alive():
             self._held_at_start = None
             return
-        held = _facade("_held_memory", _held_memory)(self.server)
+        held = _held_memory(self.server)
         if held is None:
             return
         if self._held_at_start is None:
@@ -1005,9 +987,9 @@ def _shared_session(project: str | None) -> LeanSession:
     One that could not be started is not handed to the next oracle, which
     tries again, as an oracle of its own always did.
     """
-    key = (project, _facade("default_cache_dir", default_cache_dir)())
-    lock = _facade("_SHARED_LOCK", _SHARED_LOCK)
-    shared = _facade("_SHARED", _SHARED)
+    key = (project, default_cache_dir())
+    lock = _SHARED_LOCK
+    shared = _SHARED
     with lock:
         session = shared.get(key)
         if session is None or (session.error is not None and session.server is None):
@@ -1017,7 +999,7 @@ def _shared_session(project: str | None) -> LeanSession:
 
 def _pool_of(first: LeanSession) -> list[LeanSession]:
     """The pool ``first`` heads: itself, then the twins made of it."""
-    with _facade("_SHARED_LOCK", _SHARED_LOCK):
+    with _SHARED_LOCK:
         if first._pool is None:
             first._pool = [first]
         return first._pool
@@ -1044,7 +1026,7 @@ DEFAULT_MATHLIB_JOBS = 2
 
 def _mathlib_jobs() -> int:
     """How many parts about reals Lean checks at once (:data:`DEFAULT_MATHLIB_JOBS`)."""
-    jobs = _facade("_jobs", _jobs)()
+    jobs = _jobs()
     text = os.environ.get("LANKY_LEAN_MATHLIB_JOBS")
     if text:
         try:
@@ -1122,8 +1104,6 @@ def _reaper() -> subprocess.Popen | None:
     if _REAPER_OWNER != pid:
         # a fork of the process that started the reaper: its groups are not ours
         _REAPER, _REAPER_OWNER = None, pid
-        _sync_facade("_REAPER", _REAPER)
-        _sync_facade("_REAPER_OWNER", _REAPER_OWNER)
         _WATCHED.clear()
     if _REAPER is not None and _REAPER.poll() is None:
         return _REAPER
@@ -1140,7 +1120,6 @@ def _reaper() -> subprocess.Popen | None:
     except OSError:  # pragma: no cover - no interpreter to start
         return None
     _REAPER = process
-    _sync_facade("_REAPER", _REAPER)
     atexit.register(_release_reaper, process)
     # a reaper started again after the last one ended is handed what that one had
     if _WATCHED and not _tell(process, "".join(f"{group}\n" for group in _WATCHED)):
@@ -1194,7 +1173,6 @@ def _after_fork() -> None:
     """
     global _REAPER_LOCK
     _REAPER_LOCK = threading.Lock()
-    _sync_facade("_REAPER_LOCK", _REAPER_LOCK)
     process = _REAPER
     if process is None or process.stdin is None:
         return
@@ -1257,7 +1235,7 @@ def kill_servers() -> None:
     killed and that goes on starts it again before its next command, as it
     does after a timeout.
     """
-    opened = _facade("_OPENED", _OPENED)
+    opened = _OPENED
     if os.name == "nt":
         # The driver can launch the REPL through a wrapper such as lake.
         # Terminating just the wrapper leaves its child computing.
@@ -1375,7 +1353,7 @@ def _import_failure(directory: str, lake: str = "lake") -> str | None:
     :data:`MATHLIB_IMPORT_TIMEOUT`, or cannot be started; the process and
     whatever it started are killed if they have to be.
     """
-    import_timeout = _facade("MATHLIB_IMPORT_TIMEOUT", MATHLIB_IMPORT_TIMEOUT)
+    import_timeout = MATHLIB_IMPORT_TIMEOUT
     try:
         process = subprocess.Popen(
             [lake, "env", "lean", "--stdin"],
@@ -1412,6 +1390,9 @@ def _import_failure(directory: str, lake: str = "lake") -> str | None:
         if at >= 0 and line[at + len(marker) :].strip():
             return line[at + len(marker) :].strip()
     return None
+
+
+registry.register_cleanup(kill_servers)
 
 
 # }}}

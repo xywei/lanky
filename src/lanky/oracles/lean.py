@@ -103,9 +103,6 @@ from lanky.induction import (
     substitute_domain,
 )
 from lanky.lean import (
-    _CLOSERS as _CLOSERS,
-)
-from lanky.lean import (
     _EXPONENTIAL_LEMMAS,
     _PATTERN_NAMES,
     COMBINATION_NORM,
@@ -128,9 +125,6 @@ from lanky.lean import (
     sum_scripts,
 )
 from lanky.lean import (
-    _MATHLIB_CLOSERS as _MATHLIB_CLOSERS,
-)
-from lanky.lean import (
     is_plain_number as _is_number,
 )
 from lanky.ledger import Fact, Status
@@ -141,26 +135,11 @@ from lanky.obligations import (
     part_statement,
     theorem_name,
 )
-from lanky.oracles._lean_cache import (
-    _DECLARED as _DECLARED,
-)
-from lanky.oracles._lean_cache import (
-    _READS_NAMES as _READS_NAMES,
-)
-from lanky.oracles._lean_cache import (
-    ProofCache,
-    _mathlib_key,
-)
-from lanky.oracles._lean_cache import (
-    _kept_under as _kept_under,
-)
-from lanky.oracles._lean_cache import (
-    _unnamed as _unnamed,
-)
+from lanky.oracles import _lean_session
+from lanky.oracles._lean_cache import ProofCache, _mathlib_key
 from lanky.oracles._lean_session import (
     _ASKING,
     _ASKING_LOCK,
-    _RESOLVED,
     _SHARED_LOCK,
     BUDGET_SPENT,
     DEFAULT_TIMEOUT,
@@ -168,7 +147,6 @@ from lanky.oracles._lean_session import (
     LeanSession,
     _jobs,
     _lean_interact_installed,
-    _lean_on_path_version,
     _mathlib_jobs,
     _out_of_time,
     _pool_of,
@@ -176,117 +154,6 @@ from lanky.oracles._lean_session import (
     _spent,
     default_cache_dir,
     kill_servers,
-)
-from lanky.oracles._lean_session import (
-    _OPENED as _OPENED,
-)
-from lanky.oracles._lean_session import (
-    _REAPER as _REAPER,
-)
-from lanky.oracles._lean_session import (
-    _REAPER_LOCK as _REAPER_LOCK,
-)
-from lanky.oracles._lean_session import (
-    _REAPER_OWNER as _REAPER_OWNER,
-)
-from lanky.oracles._lean_session import (
-    _REAPER_PROGRAM as _REAPER_PROGRAM,
-)
-from lanky.oracles._lean_session import (
-    _SHARED as _SHARED,
-)
-from lanky.oracles._lean_session import (
-    _WATCHED as _WATCHED,
-)
-from lanky.oracles._lean_session import (
-    BUILD_LOCK as BUILD_LOCK,
-)
-from lanky.oracles._lean_session import (
-    DEFAULT_MATHLIB_JOBS as DEFAULT_MATHLIB_JOBS,
-)
-from lanky.oracles._lean_session import (
-    DEFAULT_SESSION_MEMORY as DEFAULT_SESSION_MEMORY,
-)
-from lanky.oracles._lean_session import (
-    MATHLIB_IMPORT_TIMEOUT as MATHLIB_IMPORT_TIMEOUT,
-)
-from lanky.oracles._lean_session import (
-    MATHLIB_PROBE as MATHLIB_PROBE,
-)
-from lanky.oracles._lean_session import (
-    QUIET_LINTERS as QUIET_LINTERS,
-)
-from lanky.oracles._lean_session import (
-    QUIET_TIMEOUT as QUIET_TIMEOUT,
-)
-from lanky.oracles._lean_session import (
-    _after_fork as _after_fork,
-)
-from lanky.oracles._lean_session import (
-    _anonymous_kib as _anonymous_kib,
-)
-from lanky.oracles._lean_session import (
-    _audit as _audit,
-)
-from lanky.oracles._lean_session import (
-    _children as _children,
-)
-from lanky.oracles._lean_session import (
-    _elan_versions as _elan_versions,
-)
-from lanky.oracles._lean_session import (
-    _errors as _errors,
-)
-from lanky.oracles._lean_session import (
-    _forget_group as _forget_group,
-)
-from lanky.oracles._lean_session import (
-    _held_memory as _held_memory,
-)
-from lanky.oracles._lean_session import (
-    _import_failure as _import_failure,
-)
-from lanky.oracles._lean_session import (
-    _locked as _locked,
-)
-from lanky.oracles._lean_session import (
-    _message_record as _message_record,
-)
-from lanky.oracles._lean_session import (
-    _position_record as _position_record,
-)
-from lanky.oracles._lean_session import (
-    _problems as _problems,
-)
-from lanky.oracles._lean_session import (
-    _process_tree as _process_tree,
-)
-from lanky.oracles._lean_session import (
-    _quieten as _quieten,
-)
-from lanky.oracles._lean_session import (
-    _reaper as _reaper,
-)
-from lanky.oracles._lean_session import (
-    _release_reaper as _release_reaper,
-)
-from lanky.oracles._lean_session import (
-    _session_memory as _session_memory,
-)
-from lanky.oracles._lean_session import (
-    _setting_up as _setting_up,
-)
-from lanky.oracles._lean_session import (
-    _tell as _tell,
-)
-from lanky.oracles._lean_session import (
-    _version_key as _version_key,
-)
-from lanky.oracles._lean_session import (
-    _watch_group as _watch_group,
-)
-from lanky.oracles._lean_session import (
-    candidate_versions as candidate_versions,
 )
 from lanky.oracles.known import proof_of as known_proof
 from lanky.outline import FamilyPlan, Script, found_proof
@@ -3262,10 +3129,10 @@ class LeanOracle:
         pinned = os.environ.get("LANKY_LEAN_VERSION")
         if pinned:
             return pinned
-        if _RESOLVED != ():
-            return _RESOLVED  # type: ignore[return-value]
+        if _lean_session._RESOLVED != ():
+            return _lean_session._RESOLVED  # type: ignore[return-value]
         if self._on_path is None:
-            self._on_path = (_lean_on_path_version() or "",)
+            self._on_path = (_lean_session._lean_on_path_version() or "",)
         return self._on_path[0] or None
 
     def _cached_parts(

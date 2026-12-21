@@ -359,9 +359,9 @@ def test_a_text_proved_for_another_term_is_no_proved_text_of_the_theorem(cases) 
 
 def test_without_lean_a_false_step_fails_at_its_line(cases, monkeypatch) -> None:
     """The native run finds it at the check's draws, with the two sides, and needs no Lean."""
-    import lanky.proofs as proofs
+    import lanky.proofs.driver as proofs_driver
 
-    monkeypatch.setattr(proofs, "_lean_oracle", lambda: None)
+    monkeypatch.setattr(proofs_driver, "_lean_oracle", lambda: None)
     right = prove(cases.square, cases.square.fact())
     account = right.provenance["proof"]
     assert account["closed"] is None
@@ -384,11 +384,11 @@ def test_without_lean_a_link_over_a_family_that_cannot_be_drawn_says_so(cases, m
     So the line says the proof was run at that many draws; with no native
     run to say so, it says the links could not be drawn.
     """
-    import lanky.proofs as proofs
+    import lanky.proofs.driver as proofs_driver
     import lanky.proofs.native as native
     from lanky.proofs.filled import FILLED_DRAWS
 
-    monkeypatch.setattr(proofs, "_lean_oracle", lambda: None)
+    monkeypatch.setattr(proofs_driver, "_lean_oracle", lambda: None)
     account = prove(cases.ct_chain, cases.ct_chain.fact()).provenance["proof"]
     assert account["closed"] is None
     assert account["said"] == (
@@ -798,7 +798,7 @@ def test_a_restated_text_other_than_the_kept_one_is_refused_before_lean(cases) -
     """
     _lean_or_skip()
     from lanky.citations import Proved
-    from lanky.proofs import _lean_oracle
+    from lanky.proofs.driver import _lean_oracle
 
     oracle = _lean_oracle()
     texts = oracle.proved_texts

@@ -42,30 +42,9 @@ import pymbolic.primitives as prim
 
 from lanky._hyp_suggest import (
     HypothesisSuggestion,
-    _application_spine,  # noqa: F401 - backward-compatible re-export
-    _difference_pair,  # noqa: F401 - backward-compatible re-export
-    _emit_positivity,  # noqa: F401 - backward-compatible re-export
-    _emit_range_ordering,  # noqa: F401 - backward-compatible re-export
-    _emit_unbounded_index_family,  # noqa: F401 - backward-compatible re-export
-    _emit_unbounded_scalar_index,  # noqa: F401 - backward-compatible re-export
-    _emit_upper_bound,  # noqa: F401 - backward-compatible re-export
     _format_sort,
-    _int_literal,  # noqa: F401 - backward-compatible re-export
-    _is_scalar_order_operand,  # noqa: F401 - backward-compatible re-export
-    _is_zero_lit,  # noqa: F401 - backward-compatible re-export
-    _KnownFacts,  # noqa: F401 - backward-compatible re-export
-    _mentions_minus_one,  # noqa: F401 - backward-compatible re-export
-    _negated,  # noqa: F401 - backward-compatible re-export
     _normalize_python_sort,
-    _replace_fn_entries,  # noqa: F401 - backward-compatible re-export
-    _suggest_domain_guards,  # noqa: F401 - backward-compatible re-export
-    _suggest_family_access_bounds,  # noqa: F401 - backward-compatible re-export
-    _suggest_fin_difference_ordering,  # noqa: F401 - backward-compatible re-export
-    _suggest_from_comparisons,  # noqa: F401 - backward-compatible re-export
-    _suggest_nonzero_divisors,  # noqa: F401 - backward-compatible re-export
     _unrefined,
-    _var_plus_const,  # noqa: F401 - backward-compatible re-export
-    _walk_nodes,  # noqa: F401 - backward-compatible re-export
     suggest_missing_hypotheses,
 )
 from lanky.ledger import Fact, Ledger, Status

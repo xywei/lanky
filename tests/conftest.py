@@ -72,9 +72,9 @@ def _lean_sessions_of_the_test(monkeypatch) -> None:
     every test after it. A module's fixture made before its first test still
     shares the process's sessions, and closes them.
     """
-    import lanky.oracles.lean as lean_oracle
+    import lanky.oracles._lean_session as lean_session
 
-    monkeypatch.setattr(lean_oracle, "_SHARED", {})
+    monkeypatch.setattr(lean_session, "_SHARED", {})
 
 
 @pytest.fixture

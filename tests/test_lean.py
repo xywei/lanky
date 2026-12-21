@@ -20,6 +20,7 @@ from typing import NoReturn
 import pymbolic.primitives as prim
 import pytest
 
+import lanky.oracles._lean_session as lean_session
 import lanky.oracles.lean as lean_module
 from conftest import ProcessWatch, claims
 from lanky import claim
@@ -1701,7 +1702,7 @@ def test_a_session_starts_its_repl_again_once_it_has_grown_past_its_cap(monkeypa
     monkeypatch.setitem(
         sys.modules, "lean_interact", SimpleNamespace(Command=lambda **fields: fields)
     )
-    monkeypatch.setattr(lean_module, "_held_memory", lambda server: server.held)
+    monkeypatch.setattr(lean_session, "_held_memory", lambda server: server.held)
     monkeypatch.setenv("LANKY_LEAN_SESSION_MEMORY", "1000")
     session = LeanSession(timeout=60)
     session.server = server = _Growing()
@@ -1727,7 +1728,7 @@ def test_a_session_starts_its_repl_again_once_it_has_grown_past_its_cap(monkeypa
     assert server.starts == 2
 
     monkeypatch.setenv("LANKY_LEAN_SESSION_MEMORY", "1000")
-    monkeypatch.setattr(lean_module, "_held_memory", lambda server: None)
+    monkeypatch.setattr(lean_session, "_held_memory", lambda server: None)
     for _ in range(10):
         session.run("theorem t : True := trivial\n")
     assert server.starts == 2
@@ -1741,7 +1742,7 @@ def test_a_mathlib_session_started_again_for_memory_imports_mathlib_again(monkey
     monkeypatch.setitem(
         sys.modules, "lean_interact", SimpleNamespace(Command=lambda **fields: fields)
     )
-    monkeypatch.setattr(lean_module, "_held_memory", lambda server: server.held)
+    monkeypatch.setattr(lean_session, "_held_memory", lambda server: server.held)
     monkeypatch.setenv("LANKY_LEAN_SESSION_MEMORY", "500")
     imports = []
 
@@ -1815,7 +1816,7 @@ def test_sessions_opened_at_once_set_the_repl_up_one_at_a_time(
     )
     monkeypatch.setitem(sys.modules, "lean_interact", fake)
     monkeypatch.setenv("LANKY_LEAN_VERSION", "v4.29.1")
-    monkeypatch.setattr(lean_module, "_RESOLVED", ())
+    monkeypatch.setattr(lean_session, "_RESOLVED", ())
     project = None
     if mathlib:
         monkeypatch.setattr(lean_module.mathlib_mode, "problem", lambda directory: None)
@@ -1863,7 +1864,7 @@ class _Slow:
         import time
         from types import SimpleNamespace
 
-        if command["cmd"] == lean_module.QUIET_LINTERS:
+        if command["cmd"] == lean_session.QUIET_LINTERS:
             # the option that turns linters off, which a REPL answers at once
             return SimpleNamespace(messages=(), sorries=(), env=None)
         self.timeouts.append(timeout)
@@ -2086,7 +2087,7 @@ def test_kill_servers_kills_each_repl_and_what_it_started(own_session) -> None:
     import sys
     from types import SimpleNamespace
 
-    from lanky.oracles.lean import _OPENED
+    from lanky.oracles._lean_session import _OPENED
 
     lake = subprocess.Popen(
         [sys.executable, "-c", _LAKE], stdout=subprocess.PIPE, start_new_session=own_session
@@ -2122,13 +2123,13 @@ def _gone(pid: int) -> bool:
 _HANDED_OVER = """\
 import subprocess, sys, time
 from types import SimpleNamespace
-import lanky.oracles.lean as lean
+import lanky.oracles._lean_session as lean_session
 repl = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
                         start_new_session=True, stdout=subprocess.DEVNULL)
-session = lean.LeanSession()
+session = lean_session.LeanSession()
 session.server = SimpleNamespace(_proc=repl, kill=lambda: None)
 session._opened()
-print(repl.pid, lean._REAPER.pid, flush=True)
+print(repl.pid, lean_session._REAPER.pid, flush=True)
 if sys.argv[1] == "sleep":
     time.sleep(120)
 session.close()

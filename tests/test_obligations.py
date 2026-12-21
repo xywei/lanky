@@ -784,7 +784,7 @@ def test_asking_whether_lean_takes_a_claim_does_not_state_it() -> None:
 
 
 def test_a_long_theorem_is_shown_one_parameter_to_a_line() -> None:
-    from lanky.cli import _wrapped
+    from lanky._cli_report import _wrapped
 
     long = (
         "theorem Lanky.jacobi_in_bounds (nt : Int) (nx : Int) (t : Int) (i : Int) "

@@ -16,7 +16,7 @@ from typing import Any
 
 from lanky.ledger import Fact, Ledger, Status
 from lanky.outline import proof_lines, step_lines
-from lanky.plugins import oracle_availability, registry
+from lanky.plugins import DiagnosticOracle, oracle_availability, registry
 
 __all__ = [
     "decline_lines",
@@ -407,7 +407,7 @@ def report_missing(ledger: Ledger) -> None:
     """
     lacking: dict[str, tuple[Any, list[Fact]]] = {}
     for oracle in registry.sorted_oracles():
-        if not callable(getattr(oracle, "missing", None)):
+        if not isinstance(oracle, DiagnosticOracle):
             continue
         for fact in ledger:
             if fact.is_condition:
@@ -425,7 +425,7 @@ def report_missing(ledger: Ledger) -> None:
         rows, many = _rows_named(facts)
         heading = f"WITHOUT {_PIECE_NAMES.get(piece, piece.upper())}"
         try:
-            remedy = oracle.remedy(piece) if callable(getattr(oracle, "remedy", None)) else ""
+            remedy = oracle.remedy(piece)
         except Exception:  # noqa: BLE001 - as above
             remedy = ""
         if not remedy:

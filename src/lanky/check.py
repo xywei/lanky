@@ -43,7 +43,14 @@ from typing import Any
 
 from lanky import semantics
 from lanky.ledger import STATUS_STRENGTH, Fact, Ledger, Status
-from lanky.plugins import TRUST_STRENGTH, ModuleFactProvider, oracle_availability, registry
+from lanky.plugins import (
+    TRUST_STRENGTH,
+    ExplainingOracle,
+    ModuleFactProvider,
+    ScriptOverrideOracle,
+    oracle_availability,
+    registry,
+)
 from lanky.prelude import FinType, FnType, Refined
 from lanky.terms import Forall
 from lanky.testing import goal_unreached_reason
@@ -534,10 +541,9 @@ def _not_taken(oracle: Any, fact: Fact) -> Fact:
     the standard ``declined``, since the oracle was not willing to try the
     fact, which is not having looked at it and declined.
     """
-    explain = getattr(oracle, "not_taken", None)
-    if not callable(explain):
+    if not isinstance(oracle, ExplainingOracle):
         return fact
-    marks = explain(fact)
+    marks = oracle.not_taken(fact)
     if not isinstance(marks, dict) or not marks:
         return fact
     return fact.with_status(fact.status, **marks)
@@ -1492,10 +1498,9 @@ def _collect_refused_scripts() -> dict[str, dict[str, str]]:
     """Ask registered oracles for any pinned scripts their screen refused."""
     found: dict[str, dict[str, str]] = {}
     for oracle in registry.oracles:
-        getter = getattr(oracle, "refused_scripts", None)
-        if not callable(getter):
+        if not isinstance(oracle, ScriptOverrideOracle):
             continue
-        for fact_id, account in getter().items():
+        for fact_id, account in oracle.refused_scripts().items():
             found.setdefault(fact_id, account)
     return found
 
@@ -1506,9 +1511,8 @@ def _forget_oracle_scripts(fact_ids: Any) -> None:
     if not ids:
         return
     for oracle in registry.oracles:
-        forgetter = getattr(oracle, "forget_scripts", None)
-        if callable(forgetter):
-            forgetter(ids)
+        if isinstance(oracle, ScriptOverrideOracle):
+            oracle.forget_scripts(ids)
 
 
 def _check_imported(

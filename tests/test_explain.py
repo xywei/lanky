@@ -773,28 +773,11 @@ def test_suggest_scalar_unbounded_index() -> None:
 
 
 def test_explain_reexports_hyp_suggest_symbols() -> None:
-    """``lanky.explain`` and ``lanky.diagnostics`` preserve backward-compatible re-exports."""
+    """``lanky.explain`` and ``lanky.diagnostics`` re-export public suggestion symbols."""
     assert diagnostics.HypothesisSuggestion is explain_mod.HypothesisSuggestion
     assert explain_mod.HypothesisSuggestion is hyp_suggest.HypothesisSuggestion
     assert diagnostics.suggest_missing_hypotheses is explain_mod.suggest_missing_hypotheses
     assert explain_mod.suggest_missing_hypotheses is hyp_suggest.suggest_missing_hypotheses
-    for name in (
-        "_KnownFacts",
-        "_format_sort",
-        "_normalize_python_sort",
-        "_unrefined",
-        "_suggest_nonzero_divisors",
-        "_suggest_family_access_bounds",
-        "_suggest_from_comparisons",
-        "_suggest_fin_difference_ordering",
-        "_suggest_domain_guards",
-        "_emit_unbounded_index_family",
-        "_emit_unbounded_scalar_index",
-        "_emit_upper_bound",
-        "_emit_positivity",
-        "_emit_range_ordering",
-    ):
-        assert getattr(explain_mod, name) is getattr(hyp_suggest, name), name
 
 
 def test_explain_file_no_lean_and_no_cas_flags(

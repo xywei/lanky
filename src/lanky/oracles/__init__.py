@@ -18,10 +18,17 @@ from __future__ import annotations
 from lanky.oracles.cas import CasOracle
 from lanky.oracles.lean import LeanOracle
 from lanky.oracles.test import TestOracle
-from lanky.plugins import registry
+from lanky.plugins import Registry, registry
 
-__all__ = ["CasOracle", "LeanOracle", "TestOracle"]
+__all__ = ["CasOracle", "LeanOracle", "TestOracle", "register_builtins"]
 
-registry.register_oracle(LeanOracle())
-registry.register_oracle(CasOracle())
-registry.register_oracle(TestOracle())
+
+def register_builtins(target: Registry | None = None) -> None:
+    """Register the three built-in oracles on ``target`` (defaulting to :data:`registry`)."""
+    reg = registry if target is None else target
+    reg.register_oracle(LeanOracle())
+    reg.register_oracle(CasOracle())
+    reg.register_oracle(TestOracle())
+
+
+register_builtins()
