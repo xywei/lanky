@@ -149,7 +149,7 @@ def test_the_claim_for_every_order_is_the_recurrence_sumpys_pde_gives(demo) -> N
     # Both reconstructions depend on the checked analytic PDE at every order.
     assert every_order.rests_on == (claim.fact_id("every-derivative"),) == (pde.id,)
     assert pde.rests_on == ()
-    assert pde.term is not None and not pde.is_axiom
+    assert pde.term is not None and not pde.is_cited
     term = every_order.term
     table = Fn[Nat, Fn[Nat, Real]]
     assert [(var.name, sort) for var, sort in term.binders] == [("D", table), ("R", table)]
@@ -304,13 +304,13 @@ def test_the_analytic_pde_has_a_term_and_the_all_order_rows_depend_on_it(cas) ->
     """The wrangler's declared PDE is applied to the actual kernel's real mixed derivatives."""
     ledger = check_path(DEMO)
     harmonic, sampled, symbolic, pde, every_order, triangle = claims(ledger)
-    assert not harmonic.is_axiom
+    assert not harmonic.is_cited
     assert harmonic.kind == "claim"
     assert harmonic.statement.startswith("x : Real, y : Real | x**2 + y**2 > 0 |- ")
     assert harmonic.statement.endswith(" == 0")
     from lanky.terms import render
 
-    assert not pde.is_axiom and not pde.is_cited
+    assert not pde.is_cited
     assert (pde.status, pde.decided_by) == (Status.ASSUMED, None)
     printed = render(pde.term)
     assert "mixed_partial(lambda t: log(sqrt(real(t)**2 + imag(t)**2)), z, a + 2, b)" in printed

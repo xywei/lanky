@@ -372,7 +372,7 @@ def establish(fact: Fact, verbose: bool = False) -> Fact:
     sampled all the same, and a counterexample overrules it
     (:func:`_cross_check`).
 
-    An axiom (:attr:`~lanky.ledger.Fact.is_axiom`) is only ever refuted, or
+    A cited claim (:attr:`~lanky.ledger.Fact.is_cited`) is only ever refuted, or
     shown vacuous (see :func:`_examine_axiom`). It is ``assumed`` on its
     citation, which is its author's word and not an oracle's, and a stronger
     status from one would make it a theorem that says it is an axiom. Its
