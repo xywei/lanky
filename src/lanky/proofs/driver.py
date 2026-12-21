@@ -116,11 +116,11 @@ def check_written_proofs(ledger: Ledger, objects: Any, verbose: bool = False) ->
     established, is asked of Lean again, from the text its command proved
     (:func:`_restate_from_proved`).
     """
-    from lanky.theory import Axiom, Theorem
+    from lanky.theory import CitedClaim, Claim
 
     pending: dict[str, Any] = {}
     for obj in objects:
-        if not isinstance(obj, Theorem) or isinstance(obj, Axiom):
+        if not isinstance(obj, Claim) or isinstance(obj, CitedClaim):
             continue
         if obj.fact_id not in ledger or written_lines(obj.fn) is None:
             continue

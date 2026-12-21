@@ -147,6 +147,7 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import application_spine as _applied
 from lanky.intervals import ComplexValue, Interval
 from lanky.prelude import FinType, FnType, LankyType, Refined, Sort, SumType
 from lanky.terms import (
@@ -880,23 +881,6 @@ def _row_sort(sort: Any) -> Any:
     """What a family of ``sort`` holds at one index; ``None`` when ``sort`` is not a family."""
     family = _family_sort(sort)
     return family.codomain if isinstance(family, FnType) else None
-
-
-def _applied(expr: Any) -> tuple[str, tuple[Any, ...]] | None:
-    """``(family, indices)`` of an application, ``F(i)(j)`` and ``F[i, j]`` alike; else ``None``."""
-    indices: tuple[Any, ...] = ()
-    while True:
-        if isinstance(expr, prim.Call):
-            indices = (*expr.parameters, *indices)
-            expr = expr.function
-        elif isinstance(expr, prim.Subscript):
-            index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
-            indices = (*index, *indices)
-            expr = expr.aggregate
-        elif isinstance(expr, prim.Variable) and indices:
-            return expr.name, indices
-        else:
-            return None
 
 
 def _assign_definition(

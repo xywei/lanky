@@ -100,9 +100,8 @@ def fact_id(
     ``helpers``, so one definition would have one id in its own file's ledger
     and another in the ``rests_on`` of every fact that names it. Keyed by the
     path, ``claim:helpers.lemma@12`` is the same id wherever it is written,
-    and a plugin that keys its facts the same way (loopty keys a kernel's
-    facts by the kernel's definition) names a fact of another file by the id
-    that file's ledger holds.
+    and a plugin that keys its facts the same way names a fact of another file
+    by the id that file's ledger holds.
     """
     name = f"{module}.{owner}" if module else owner
     at = f"@{line}" if line is not None else ""

@@ -331,38 +331,6 @@ def test_a_missing_file_the_checked_file_opens_is_the_file_failing(tmp_path, cap
     assert "missing-data.json" in printed
 
 
-@pytest.mark.parametrize(
-    ("name", "decorator", "fix"),
-    [
-        ("theorem", "@theorem", "@claim"),
-        ("axiom", '@axiom(cite="Ahlfors 1979, ch. 5")', '@claim(cite="Ahlfors 1979, ch. 5")'),
-    ],
-)
-def test_removed_decorators_report_their_use_and_check_the_next_file(
-    tmp_path, capsys, name, decorator, fix
-) -> None:
-    old = tmp_path / "old_claims.py"
-    old.write_text(f"from lanky import {name}\n\n{decorator}\ndef old(): pass\n", encoding="utf-8")
-    importing = tmp_path / "imports_old.py"
-    importing.write_text("import old_claims\n", encoding="utf-8")
-    good = tmp_path / "good.py"
-    good.write_text(
-        "from __future__ import annotations\nfrom lanky import claim\n"
-        "from lanky.prelude import Nat\n@claim(cite='next file')\n"
-        "def next_claim(n: Nat) -> n == n: pass\n",
-        encoding="utf-8",
-    )
-
-    assert cli.main(["check", str(importing), str(good)]) == 1
-    output = capsys.readouterr().out
-    assert "REFUSED old_claims.py:3:" in output
-    assert f"\n  {decorator}\n" in output
-    assert f"  @{name} is lanky 0.5's word" in output
-    assert f"  Fix: {fix}\n" in output
-    assert "Traceback" not in output
-    assert "CITED next_claim" in output
-
-
 def test_a_file_that_raises_on_import_fails_the_check(tmp_path, capsys) -> None:
     """A file that does not import is a broken claim, not a clean ledger."""
     from lanky.plugins import registry
@@ -1416,14 +1384,15 @@ import os, signal, subprocess, sys, time
 from types import SimpleNamespace
 
 from lanky import cli
-from lanky.oracles import lean
+from lanky.oracles import _lean_session as lean_session
+from lanky.plugins import registry
 
 repl = subprocess.Popen(
     [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
 )
-session = lean.LeanSession()
+session = lean_session.LeanSession()
 session.server = SimpleNamespace(_proc=repl)
-lean._OPENED.add(session)
+lean_session._OPENED.add(session)
 cli._end_with_parent(os.getppid())
 print(repl.pid, flush=True)
 {extra}
@@ -1433,7 +1402,7 @@ time.sleep(60)
 #: Linux sends the parent-death signal again each time the next thread the
 #: child is attached to ends, and one can come while the REPLs are killed.
 AGAIN = """\
-kill = lean.kill_servers
+kill = lean_session.kill_servers
 
 
 def again():
@@ -1442,7 +1411,7 @@ def again():
     kill()
 
 
-lean.kill_servers = again
+registry._cleanups[:] = [again]
 """
 
 #: A process forked from the child, as ``multiprocessing`` forks one, ended by

@@ -1,9 +1,8 @@
 """The ``lanky`` command: a host for verbs.
 
 The design idea. The CLI owns argument parsing and plugin discovery and nothing
-else. ``check`` is built in; every other verb arrives through the
-``lanky.verbs`` entry-point group, which is how ``loopty run`` becomes a
-subcommand of ``lanky`` without lanky knowing what loopty is.
+else. ``check`` and ``explain`` are built in; every other verb arrives through
+the ``lanky.verbs`` entry-point group without lanky knowing about any plugin.
 
 ``check`` exits 1 when any fact is ``REFUTED`` or vacuous, so it works in CI:
 a refuted fact is a broken claim, and a vacuous one is a claim whose hypotheses
@@ -71,7 +70,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import linecache
 import os
 import shutil
 import sys
@@ -106,7 +104,6 @@ from lanky._cli_report import (
 from lanky.check import check_path, oracle_env, oracle_lines, source_roots
 from lanky.ledger import Ledger, Status
 from lanky.plugins import registry
-from lanky.surface import RemovedForm
 
 __all__ = [
     "CheckVerb",
@@ -357,21 +354,6 @@ class CheckVerb:
                 print(f"==> {file} <==")
             try:
                 ledger = check_path(file, verbose=verbose, fact_filter=fact_filter)
-            except RemovedForm as exc:
-                where = file
-                source = ""
-                if exc.location:
-                    path, line = exc.location
-                    where = f"{os.path.basename(path)}:{line}"
-                    source = linecache.getline(path, line).strip()
-                print(f"REFUSED {where}: a form of lanky 0.5.")
-                if source:
-                    print(f"\n  {source}\n")
-                print(f"  {exc.message}")
-                if exc.fix:
-                    print(f"  Fix: {exc.fix}")
-                code = 1
-                continue
             except Exception:  # noqa: BLE001 - the file is the user's, so show why
                 print(f"lanky check: {file} could not be imported")
                 print(traceback.format_exc().rstrip())
@@ -726,21 +708,6 @@ class ExplainVerb:
                         verbose=args.verbose and not json_stdout,
                         fact_filter=pre_filter,
                     )
-                except RemovedForm as exc:
-                    where = file
-                    source = ""
-                    if exc.location:
-                        loc_path, line = exc.location
-                        where = f"{os.path.basename(loc_path)}:{line}"
-                        source = linecache.getline(loc_path, line).strip()
-                    print(f"REFUSED {where}: a form of lanky 0.5.")
-                    if source:
-                        print(f"\n  {source}\n")
-                    print(f"  {exc.message}")
-                    if exc.fix:
-                        print(f"  Fix: {exc.fix}")
-                    code = 1
-                    continue
                 except Exception:  # noqa: BLE001 - surface user file import failures
                     print(f"lanky explain: {file} could not be imported")
                     print(traceback.format_exc().rstrip())

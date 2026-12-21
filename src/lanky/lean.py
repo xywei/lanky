@@ -252,6 +252,22 @@ from typing import Any
 import pymbolic.primitives as prim
 from pymbolic import expr_dataclass
 
+from lanky._term_ops import (
+    affine_int,
+    is_positive_literal,
+)
+from lanky._term_ops import (
+    application_spine as _spine,
+)
+from lanky._term_ops import (
+    fresh_name as _fresh,
+)
+from lanky._term_ops import (
+    parens as _parens,
+)
+from lanky._term_ops import (
+    unrefined as _unrefined,
+)
 from lanky.audit import audit_lines
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
@@ -422,11 +438,6 @@ _POW = 75
 #: Function application binds tighter than any operator.
 _APP = 1024
 _ATOM = 2048
-
-
-def _parens(text: str, inner: int, outer: int) -> str:
-    """Parenthesize when the printed operator binds more loosely than its context."""
-    return f"({text})" if inner < outer else text
 
 
 # }}}
@@ -662,13 +673,6 @@ def _value_type(obj: Any) -> str:
     return _lean_type(obj)
 
 
-def _unrefined(obj: Any) -> Any:
-    """The type a refinement refines, or ``obj`` itself; a refinement prints as its base."""
-    while isinstance(obj, Refined):
-        obj = obj.base
-    return obj
-
-
 def _scalar_bounds(domain: Any) -> tuple[Any, Any]:
     """What a binder's domain says about the value of its variable.
 
@@ -864,8 +868,7 @@ def _render_sum(expr: prim.Sum, types: _Types) -> str:
 
 def _is_positive_literal(expr: Any) -> bool:
     """Whether a divisor is an integer literal that is plainly above zero."""
-    expr = _integral(expr)
-    return isinstance(expr, int) and not isinstance(expr, bool) and expr > 0
+    return is_positive_literal(expr, integer_only=True)
 
 
 def _render_division(expr: prim.FloorDiv | prim.Remainder, outer: int, types: _Types) -> str:
@@ -1929,43 +1932,8 @@ _SUBSTITUTIONS = 16
 
 
 def _affine(expr: Any) -> dict[str, int] | None:
-    """``expr`` as ``{variable: coefficient}`` plus a constant, or ``None``.
-
-    Affine is as far as this goes, and far enough: an index expression is
-    ``r + 1`` or ``2 * i`` or ``n - 1``, and anything else (a division, a
-    family application, a product of two variables) is not something the check
-    can reason about, so it answers ``None`` and the caller declines. An
-    integral ``Fraction`` is the integer it equals (:func:`_integral`), as it
-    is where it is printed.
-    """
-    if isinstance(expr, bool):
-        return None
-    expr = _integral(expr)
-    if isinstance(expr, int):
-        return {_CONSTANT: expr}
-    if isinstance(expr, Var | prim.Variable):
-        return {_CONSTANT: 0, expr.name: 1}
-    if isinstance(expr, prim.Sum):
-        total: dict[str, int] = {_CONSTANT: 0}
-        for child in expr.children:
-            part = _affine(child)
-            if part is None:
-                return None
-            total = _add(total, part)
-        return total
-    if isinstance(expr, prim.Product):
-        total = {_CONSTANT: 1}
-        for child in expr.children:
-            part = _affine(child)
-            if part is None or not (_is_constant(total) or _is_constant(part)):
-                return None
-            total = (
-                _scale(part, total[_CONSTANT])
-                if _is_constant(total)
-                else _scale(total, part[_CONSTANT])
-            )
-        return total
-    return None
+    """``expr`` as ``{variable: coefficient}`` plus a constant, or ``None``."""
+    return affine_int(expr, integral_fn=_integral)
 
 
 def _add(left: dict[str, int], right: dict[str, int]) -> dict[str, int]:
@@ -2015,7 +1983,7 @@ class _Scope:
     integers: set[str] = field(default_factory=set)
     guards: list[dict[str, int]] = field(default_factory=list)
     finite: dict[str, FinType] = field(default_factory=dict)
-    radix_bounds: set[str] | None = None
+    extra_conditions: dict[str, Any] | None = None
 
     def extended(self, binders: Any) -> _Scope:
         """This scope with the binders of one quantifier added."""
@@ -2029,11 +1997,22 @@ class _Scope:
             integers=set(self.integers),
             guards=list(self.guards),
             finite=dict(self.finite),
-            radix_bounds=self.radix_bounds,
+            extra_conditions=self.extra_conditions,
         )
         for var, domain in binders:
             out.bind(var.name, domain)
         return out
+
+    def declared_fin(self, value: Any, bound: Any) -> bool:
+        """Whether ``value`` is an unshadowed variable bound to ``Fin[bound]``."""
+        if not isinstance(value, Var) or _shadowed_in(value.name, self) is not None:
+            return False
+        actual = self.finite.get(value.name)
+        return actual is not None and structurally_equal(actual.bound, bound)
+
+    def nonnegative(self, expr: Any) -> bool:
+        """Whether ``expr`` is provably at least zero in this scope."""
+        return _nonnegative(expr, self)
 
     def bind(self, name: str, domain: Any) -> None:
         """Record what one binder's domain says about its variable.
@@ -2132,39 +2111,22 @@ def _fits(argument: Any, domain: FinType, scope: _Scope) -> bool:
     return _at_least_zero(remaining, scope) and _at_least_zero(arg, scope)
 
 
-def _radix_fits(argument: Any, domain: FinType, scope: _Scope) -> bool:
-    """Require the digits and the family's extent to refer to the same lexical base."""
-    from lanky.radix import decoded, packed, power_base
-
-    if scope.radix_bounds is None:
+def _strategy_domain_fits(argument: Any, domain: FinType, scope: _Scope) -> bool:
+    """Consult registered ``TacticStrategy`` domain checkers for non-affine index proofs."""
+    if scope.extra_conditions is None:
         return False
+    from lanky.plugins import registry
 
-    def declared(value: Any, bound: Any) -> bool:
-        if not isinstance(value, Var) or _shadowed_in(value.name, scope) is not None:
-            return False
-        actual = scope.finite.get(value.name)
-        return actual is not None and structurally_equal(actual.bound, bound)
-
-    base = power_base(domain.bound, 3)
-    if base is not None:
-        digits = packed(argument, base)
-        if digits is not None and all(declared(digit, base) for digit in digits):
-            scope.radix_bounds.add("packed")
+    for strategy in registry.tactic_strategies:
+        checker = getattr(strategy, "check_domain", None)
+        if not callable(checker):
+            continue
+        result = checker(argument, domain, scope)
+        if result is not None:
+            suffix, cond_term = result
+            if suffix and cond_term is not None:
+                scope.extra_conditions.setdefault(suffix, cond_term)
             return True
-        return declared(argument, domain.bound)
-    view = decoded(argument)
-    if view is None:
-        return False
-    index, base, _axis = view
-    if not structurally_equal(base, domain.bound) or not _nonnegative(base, scope):
-        return False
-    digits = packed(index, base)
-    if digits is not None and all(declared(digit, base) for digit in digits):
-        scope.radix_bounds.add("packed")
-        return True
-    if declared(index, base**3):
-        scope.radix_bounds.add("unpacked")
-        return True
     return False
 
 
@@ -2306,32 +2268,6 @@ def _fin_value(argument: Any, domain: FinType, scope: _Scope) -> bool:
     return gap is not None and gap <= 0
 
 
-def _spine(expr: Any) -> tuple[str, tuple[Any, ...]] | None:
-    """``(family name, arguments in order)`` for a chain of applications.
-
-    ``f(i)`` is one application and ``f(i)(j)`` is two, because a family whose
-    codomain is itself a family is applied again. The outer call's function is
-    then the inner call rather than a variable, so reading only the innermost
-    one would leave ``j`` unchecked while Lean, which sees the erased total
-    ``Int → Int → Nat``, is free to reason about it. A subscript is the same
-    application written differently, and a multi-argument call or a multi-index
-    subscript is the same chain again: both print as successive applications.
-    """
-    arguments: tuple[Any, ...] = ()
-    while True:
-        if isinstance(expr, prim.Call):
-            arguments = (*expr.parameters, *arguments)
-            expr = expr.function
-        elif isinstance(expr, prim.Subscript):
-            index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
-            arguments = (*index, *arguments)
-            expr = expr.aggregate
-        elif isinstance(expr, Var | prim.Variable):
-            return (expr.name, arguments) if arguments else None
-        else:
-            return None
-
-
 def _check_chain(
     expr: Any,
     name: str,
@@ -2379,8 +2315,9 @@ def _check_chain(
             )
         natural_domain = isinstance(domain, Sort) and domain.name == "Nat"
         fits = isinstance(domain, FinType) and (
-            _fits(argument, domain, scope) or _fin_value(argument, domain, scope)
-            or _radix_fits(argument, domain, scope)
+            _fits(argument, domain, scope)
+            or _fin_value(argument, domain, scope)
+            or _strategy_domain_fits(argument, domain, scope)
         )
         if (isinstance(domain, FinType) and not fits) or (
             natural_domain
@@ -2540,7 +2477,7 @@ def _bound_scope(binders: Any, scope: _Scope) -> _Scope:
 
 
 def check_applications(
-    term: Any, codomain_bounds: bool = False, *, radix_bounds: set[str] | None = None
+    term: Any, codomain_bounds: bool = False, *, extra_conditions: dict[str, Any] | None = None
 ) -> None:
     """Refuse a statement that applies a family outside the domain it declares.
 
@@ -2569,7 +2506,7 @@ def check_applications(
             a family more times than its type has arguments, or if a binder
             captures a name its own domain mentions.
     """
-    scope = _Scope(radix_bounds=radix_bounds)
+    scope = _Scope(extra_conditions=extra_conditions)
     if not (codomain_bounds and isinstance(term, Forall)):
         _check(term, scope)
         return
@@ -2884,9 +2821,9 @@ def statement_of(
         names = None
     roots = _shadowed_roots(term) | (frozenset(names or ()) & ROOT_NAMES)
     with dialect(mathlib), _shadowing(roots):
-        indices: set[str] = set()
+        extra: dict[str, Any] = {}
         statement = _statement_of(
-            term, name, names, dict(restated or {}), indices if _in_mathlib() else None
+            term, name, names, dict(restated or {}), extra if _in_mathlib() else None
         )
         statement.citable = citable
         if not statement.mathlib:
@@ -2895,12 +2832,10 @@ def statement_of(
             _statement_of(condition, f"{name}_branch_cut_{index}")
             for index, condition in enumerate(_side_conditions(term))
         )
-        if indices:
-            from lanky.radix import bounds_term
-
+        if extra:
             statement.side_conditions += tuple(
-                _statement_of(bounds_term(kind), f"{name}_index_bounds_{kind}")
-                for kind in sorted(indices)
+                _statement_of(extra[suffix], f"{name}_{suffix}")
+                for suffix in sorted(extra)
             )
         return statement
 
@@ -2928,7 +2863,7 @@ def _statement_of(
     name: str,
     names: tuple[str, ...] | None = None,
     restated: Mapping[int, str] | None = None,
-    radix_bounds: set[str] | None = None,
+    extra_conditions: dict[str, Any] | None = None,
 ) -> LeanStatement:
     """:func:`statement_of`, in the dialect in effect, with no side condition.
 
@@ -2939,7 +2874,7 @@ def _statement_of(
     mathlib = _in_mathlib()
     shadowed = _SHADOWED.get()
     _refuse_free_names(term)
-    check_applications(term, codomain_bounds=True, radix_bounds=radix_bounds)
+    check_applications(term, codomain_bounds=True, extra_conditions=extra_conditions)
     if not isinstance(term, Forall):
         return LeanStatement(
             lean_name, (), (), print_lean(term), term, mathlib=mathlib, shadowed=shadowed
@@ -3159,17 +3094,6 @@ def default_proof_cache_dir() -> str | None:
         return None if chosen.strip().lower() in ("", "off", "0", "no") else chosen
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
     return os.path.join(base, "lanky", "proofs")
-
-
-def _fresh(stem: str, used: set[str]) -> str:
-    """A name like ``stem`` that nothing in ``used`` already answers to."""
-    name = stem
-    index = 1
-    while name in used:
-        name = f"{stem}_{index}"
-        index += 1
-    used.add(name)
-    return name
 
 
 #: The names ``intro`` and an ``rcases`` pattern read as a pattern rather than

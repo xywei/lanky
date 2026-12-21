@@ -5,9 +5,7 @@ the claim (``pde``, or at a point of its domain, ``pde[a - 2, b]``), another
 claim (``log_of_a_power``, or for inputs, ``gauss(n - 1)``), or the claim's
 own conclusion at an earlier point (``compressed_taylor.conclusion[a - 2, b +
 2]``). A part a plugin states cites theorems the same way, as
-hypotheses: loopty's part that applies ``compressed_taylor`` to a kernel's
-postcondition, the series a kernel adds (``line_taylor``), the passes a
-program's postcondition unfolds through (``sum_factorization``). Each is a
+hypotheses. Each is a
 :class:`Citation`: what is cited, and where. In a written proof, where is the
 line and the point, if the proof wrote one; a fact left uncalled, ``by(pde)``,
 has no point, and :mod:`lanky.matching` finds it from the step's own terms. In
@@ -64,7 +62,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-from lanky.terms import Forall, conjuncts, render, structurally_equal
+from lanky._term_ops import shown_value as _shown
+from lanky.terms import Forall, conjuncts, structurally_equal
 
 __all__ = [
     "Citation",
@@ -176,14 +175,6 @@ def _claim_text(claim: Any, name: str, values: tuple[Any, ...]) -> str:
                 break
             text += f"[{', '.join('_' if value is None else _shown(value) for value in part)}]"
     return text
-
-
-def _shown(value: Any) -> str:
-    """A value as a citation writes it: a term rendered, a family's value as a function."""
-    shown = getattr(value, "shown", None)
-    if callable(shown):
-        return shown()
-    return render(value) if hasattr(value, "mapper_method") else repr(value)
 
 
 class Premise:

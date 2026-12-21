@@ -203,6 +203,7 @@ from typing import Any
 import numpy
 import pymbolic.primitives as prim
 
+from lanky._term_ops import unrefined as _unrefined
 from lanky.intervals import ComplexValue
 from lanky.ledger import FAITHFUL, Fact, Status, fact_id
 from lanky.prelude import FinType, FnType, LankyType, Refined, Sort, SumType
@@ -2673,13 +2674,6 @@ def _python(value: Any) -> Any:
     if isinstance(value, ComplexValue):
         return complex(float(value.real), float(value.imag))
     return value
-
-
-def _unrefined(sort: Any) -> Any:
-    """What a refinement refines, through any number of refinements."""
-    while isinstance(sort, Refined):
-        sort = sort.base
-    return sort
 
 
 def _draw(

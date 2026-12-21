@@ -109,7 +109,6 @@ def failure_of(error: ProofError) -> Failure:
     """The report of a proof lanky refused before Lean was asked."""
     headlines = {
         "self-reference": "the claim calls itself in its own proof",
-        "removed": "the proof is written in a form of lanky 0.5",
         "later": "the conclusion is cited where the loop has not reached",
         "no-point": "a fact cited by its name fits no single point",
         "measure": "the conclusion is not cited at earlier points",

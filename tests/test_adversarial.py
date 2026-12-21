@@ -2542,14 +2542,14 @@ def test_a_parameterless_theorems_goal_is_read_as_its_goal(tmp_path, oracles, ca
         assert fact.provenance["untested"].startswith("no draw could decide the statement")
     from lanky.check import import_path
     from lanky.plugins import registry
-    from lanky.theory import Theorem
+    from lanky.theory import Claim
 
     # the reading pytest gives: the theorem's own report, of the goal as a goal
     with registry.collecting():
         module = import_path(path)
     for owner in ("closed_flipped", "closed_rare"):
         held = getattr(module, owner)
-        assert isinstance(held, Theorem)
+        assert isinstance(held, Claim)
         assert held.report().reason == facts[owner].provenance["untested"]
     assert cli.main(["check", path]) == 0
     printed = capsys.readouterr().out

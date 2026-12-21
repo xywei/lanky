@@ -31,7 +31,7 @@ import pytest
 
 from lanky.ledger import Status
 from lanky.testing import OpenStatement
-from lanky.theory import Theorem
+from lanky.theory import Claim
 
 __all__ = ["TheoremItem", "pytest_pycollect_makeitem"]
 
@@ -43,7 +43,7 @@ class TheoremFailure(AssertionError):
 class TheoremItem(pytest.Item):
     """One collected theorem, run as a property test."""
 
-    def __init__(self, *, theorem: Theorem, **kwargs: Any) -> None:
+    def __init__(self, *, theorem: Claim, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.theorem = theorem
 
@@ -106,6 +106,6 @@ def pytest_pycollect_makeitem(collector: Any, name: str, obj: object) -> Any:
     false, or one kept as an example of a statement. Python's own convention
     for that is a leading underscore, and it is the convention here too.
     """
-    if isinstance(obj, Theorem) and not name.startswith("_"):
+    if isinstance(obj, Claim) and not name.startswith("_"):
         return TheoremItem.from_parent(collector, name=name, theorem=obj)
     return None

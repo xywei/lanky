@@ -57,6 +57,7 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import unrefined as _unrefined
 from lanky.audit import audit_lines
 from lanky.citations import Citation, Premise
 from lanky.induction import substitute
@@ -955,13 +956,6 @@ def _offset(exponent: Any, name: str) -> int | None:
     if constant.denominator != 1:
         return None
     return int(-constant)
-
-
-def _unrefined(sort: Any) -> Any:
-    """A sort with its refinements taken off."""
-    while isinstance(sort, Refined):
-        sort = sort.base
-    return sort
 
 
 # }}}

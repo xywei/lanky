@@ -87,6 +87,7 @@ from typing import Any
 import pymbolic.primitives as prim
 
 from lanky import mathlib as mathlib_mode
+from lanky._term_ops import applications as _applications
 from lanky.audit import audited, declares, refusal, screen
 from lanky.citations import Proved, ProvedTexts, restatements
 from lanky.deadline import Expired, deadline
@@ -932,35 +933,6 @@ def _family_names(statement: LeanStatement) -> frozenset[str]:
     return frozenset(names)
 
 
-def _applications(term: Any) -> list[tuple[str, tuple[Any, ...]]]:
-    """Every chain of applications of a variable in ``term``, as ``(name, arguments)``."""
-    found = []
-    stack = [term]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, prim.Call | prim.Subscript):
-            arguments: tuple[Any, ...] = ()
-            head: Any = node
-            while isinstance(head, prim.Call | prim.Subscript):
-                if isinstance(head, prim.Call):
-                    arguments = (*head.parameters, *arguments)
-                    head = head.function
-                else:
-                    index = head.index if isinstance(head.index, tuple) else (head.index,)
-                    arguments = (*index, *arguments)
-                    head = head.aggregate
-            if isinstance(head, prim.Variable):
-                found.append((head.name, arguments))
-            stack.extend(arguments)
-            continue
-        if isinstance(node, Forall | Exists | Sum):
-            stack.extend(part for part in (node.body, node.guard) if part is not None)
-        elif isinstance(node, prim.ExpressionNode):
-            for child in init_args(node):
-                stack.extend(child if isinstance(child, tuple) else (child,))
-    return found
-
-
 def _offset(argument: Any) -> tuple[str, int] | None:
     """``("a", 2)`` for the argument ``a + 2``, ``("a", 0)`` for ``a``, and ``None`` otherwise."""
     if isinstance(argument, prim.Variable):
@@ -1591,13 +1563,7 @@ def tactic_ladder(
             ladder += conjunction_scripts(statement)
             ladder += family_induction_scripts(statement, finder, until)
             ladder += sum_scripts(statement, until)
-            from lanky.identity_sums import identity_sum_scripts
-
-            ladder += identity_sum_scripts(statement, until)
             ladder += fiber_scripts(statement)
-            from lanky.radix import radix_scripts
-
-            ladder += radix_scripts(statement)
             ladder += domain_sum_scripts(statement)
         if not refuting and _takes_parts(statement):
             ladder += part_scripts(statement)
@@ -1753,10 +1719,15 @@ def _goal_is_false(statement: LeanStatement) -> bool:
 
 
 def _side_tactics(condition: LeanStatement) -> tuple[str, ...]:
-    from lanky.radix import bounds_proof
+    from lanky.plugins import registry
 
-    proof = bounds_proof(condition.name)
-    return (proof,) if proof is not None else SIDE_CONDITION_TACTICS
+    for strategy in registry.tactic_strategies:
+        prover = getattr(strategy, "side_condition_proof", None)
+        if callable(prover):
+            proof = prover(condition.name)
+            if proof is not None:
+                return (proof,)
+    return SIDE_CONDITION_TACTICS
 
 
 def _side_condition_reason(condition: Any) -> str:
@@ -2250,7 +2221,7 @@ class LeanOracle:
         rows are named with Lean as without it.
         """
         settled = (Status.PROVED, Status.CERTIFIED, Status.REFUTED)
-        if fact.status in settled or fact.is_reading or fact.is_axiom or fact.term is None:
+        if fact.status in settled or fact.is_reading or fact.is_cited or fact.term is None:
             return ()
         if fact.provenance.get("unfaithful") or fact.id in self.declines:
             return ()

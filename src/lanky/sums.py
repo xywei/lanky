@@ -47,6 +47,7 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import fresh_name
 from lanky.induction import substitute, substitute_domain
 from lanky.prelude import FinType
 from lanky.terms import (
@@ -151,12 +152,7 @@ def _spread(expr: Any, taken: set[str]) -> Spread | None:
 
 def _fresh(stem: str, taken: set[str]) -> str:
     """``stem_1``, ``stem_2``, ...: the first such name not in ``taken``, which gets it."""
-    index = 1
-    while f"{stem}_{index}" in taken:
-        index += 1
-    name = f"{stem}_{index}"
-    taken.add(name)
-    return name
+    return fresh_name(stem, taken, always_suffix=True)
 
 
 def _has_sum(expr: Any) -> bool:

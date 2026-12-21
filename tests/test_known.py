@@ -33,7 +33,7 @@ from lanky.oracles.lean import LeanOracle, LeanSession
 from lanky.prelude import Complex, Fin, Fn, Int, Nat, Real
 from lanky.suggest import suggestions
 from lanky.terms import Var
-from lanky.theory import Theorem
+from lanky.theory import Claim
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = ROOT / "examples" / "log_of_the_modulus.py"
@@ -45,15 +45,15 @@ ENTRIES = [getattr(known, name) for name in known.__all__]
 
 def test_every_fact_is_a_theorem_named_in_all_with_a_proof_in_the_table() -> None:
     assert list(known.__all__) == sorted(known.__all__)
-    assert all(isinstance(entry, Theorem) for entry in ENTRIES)
+    assert all(isinstance(entry, Claim) for entry in ENTRIES)
     assert set(known.__all__) == set(table.PROOFS)
     # what the module defines and does not name would be a fact with no proof
-    defined = {name for name, value in vars(known).items() if isinstance(value, Theorem)}
+    defined = {name for name, value in vars(known).items() if isinstance(value, Claim)}
     assert defined == set(known.__all__)
 
 
 @pytest.mark.parametrize("entry", ENTRIES, ids=known.__all__)
-def test_every_fact_cites_its_mathlib_name_and_states_it_in_words(entry: Theorem) -> None:
+def test_every_fact_cites_its_mathlib_name_and_states_it_in_words(entry: Claim) -> None:
     doc = entry.__doc__ or ""
     assert "(Mathlib: " in doc, doc
     first = doc.strip().splitlines()[0]
@@ -63,7 +63,7 @@ def test_every_fact_cites_its_mathlib_name_and_states_it_in_words(entry: Theorem
 
 
 @pytest.mark.parametrize("entry", ENTRIES, ids=known.__all__)
-def test_every_fact_prints_for_lean_with_mathlib(entry: Theorem) -> None:
+def test_every_fact_prints_for_lean_with_mathlib(entry: Claim) -> None:
     """The printer states each fact, with no branch cut to keep it off: the proof is about it."""
     statement = statement_of(entry.term, entry.__name__, mathlib=True)
     assert statement.declared_name == f"Lanky.{entry.__name__}"
@@ -71,7 +71,7 @@ def test_every_fact_prints_for_lean_with_mathlib(entry: Theorem) -> None:
 
 
 @pytest.mark.parametrize("entry", ENTRIES, ids=known.__all__)
-def test_no_draw_refutes_a_fact(entry: Theorem) -> None:
+def test_no_draw_refutes_a_fact(entry: Claim) -> None:
     report = entry.report(n=60, seed=1)
     assert report.ok, report.counterexample
 
@@ -697,7 +697,7 @@ def mathlib_oracle(mathlib_project: str | None) -> Iterator[LeanOracle]:
 
 @pytest.mark.parametrize("entry", ENTRIES, ids=known.__all__)
 def test_with_mathlib_every_fact_is_proved_by_its_table_proof(
-    mathlib_oracle: LeanOracle, entry: Theorem, monkeypatch
+    mathlib_oracle: LeanOracle, entry: Claim, monkeypatch
 ) -> None:
     """The CI job's point: the table's proofs hold under the printer as it is."""
     monkeypatch.setenv("LANKY_LEAN_PROOF_CACHE", "off")

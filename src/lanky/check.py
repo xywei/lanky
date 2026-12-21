@@ -423,7 +423,7 @@ def establish(fact: Fact, verbose: bool = False) -> Fact:
         if verbose:
             for note in gaps:
                 print(f"  semantics: {note}")
-    if fact.is_axiom:
+    if fact.is_cited:
         return _examine_axiom(fact, verbose=verbose)
     if fact.is_condition:
         return _examine_condition(fact, verbose=verbose)

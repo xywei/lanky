@@ -60,6 +60,18 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import (
+    affine_int as _affine,
+)
+from lanky._term_ops import (
+    application_spine as _spine,
+)
+from lanky._term_ops import (
+    applications as _applications,
+)
+from lanky._term_ops import (
+    negated_product as _negated,
+)
 from lanky.induction import substitute
 from lanky.prelude import FinType, Refined, Sort
 from lanky.terms import (
@@ -533,44 +545,6 @@ def _solve(
     return values
 
 
-def _applications(term: Any) -> list[tuple[str, tuple[Any, ...]]]:
-    """Every application of a family in ``term``, as ``(family, arguments)``, outermost first."""
-    found: list[tuple[str, tuple[Any, ...]]] = []
-    stack = [term]
-    while stack:
-        node = stack.pop()
-        spine = _spine(node)
-        if spine is not None:
-            found.append(spine)
-            stack.extend(reversed(spine[1]))
-            continue
-        if isinstance(node, Forall | Exists | Sum):
-            stack.extend(part for part in (node.guard, node.body) if part is not None)
-        elif isinstance(node, tuple):
-            stack.extend(reversed(node))
-        elif isinstance(node, prim.ExpressionNode):
-            for child in reversed(init_args(node)):
-                stack.extend(reversed(child) if isinstance(child, tuple) else (child,))
-    return found
-
-
-def _spine(term: Any) -> tuple[str, tuple[Any, ...]] | None:
-    """``(family, arguments)`` of a chain of applications, ``R(a)(b)`` and ``R[a, b]`` alike."""
-    arguments: tuple[Any, ...] = ()
-    node = term
-    while isinstance(node, prim.Call | prim.Subscript):
-        if isinstance(node, prim.Call):
-            arguments = (*node.parameters, *arguments)
-            node = node.function
-        else:
-            index = node.index if isinstance(node.index, tuple) else (node.index,)
-            arguments = (*index, *arguments)
-            node = node.aggregate
-    if node is term or not isinstance(node, prim.Variable):
-        return None
-    return node.name, arguments
-
-
 def _chain_order(case: Any, uses: tuple[Any, ...], lemmas: Mapping[str, Any]) -> list[Any]:
     """The uses in the order a chain from the claim's left side to its right takes them.
 
@@ -880,40 +854,6 @@ def _names(term: Any) -> set[str]:
 # {{{ integer arguments, normalized
 
 
-def _affine(expr: Any) -> dict[str, int] | None:
-    """``expr`` as an integer combination of variables plus a constant (key ``""``), or ``None``."""
-    if isinstance(expr, bool):
-        return None
-    if isinstance(expr, numbers.Integral):
-        return {"": int(expr)}
-    if isinstance(expr, prim.Variable):
-        return {expr.name: 1}
-    if isinstance(expr, prim.Sum):
-        total: dict[str, int] = {}
-        for child in expr.children:
-            form = _affine(child)
-            if form is None:
-                return None
-            for key, value in form.items():
-                total[key] = total.get(key, 0) + value
-        return total
-    if isinstance(expr, prim.Product):
-        scale = 1
-        inner: dict[str, int] | None = None
-        for child in expr.children:
-            if isinstance(child, numbers.Integral) and not isinstance(child, bool):
-                scale *= int(child)
-                continue
-            if inner is not None:
-                return None
-            inner = _affine(child)
-            if inner is None:
-                return None
-        inner = inner or {"": 1}
-        return {key: scale * value for key, value in inner.items()}
-    return None
-
-
 def _from_affine(form: Mapping[str, int], order: list[str] | None = None) -> Any:
     """The term an affine form is: its variables in ``order``, then its constant."""
     names = [name for name in (order or sorted(form)) if name and form.get(name)]
@@ -1101,17 +1041,6 @@ def python_source(expr: Any, outer: int = 0) -> str:
 
 def _wrap(text: str, level: int, outer: int) -> str:
     return f"({text})" if level < outer else text
-
-
-def _negated(expr: Any) -> Any:
-    """What a product ``-1 * t`` negates, or ``None``."""
-    if not isinstance(expr, prim.Product) or len(expr.children) < 2:
-        return None
-    first = expr.children[0]
-    if isinstance(first, bool) or not isinstance(first, numbers.Integral) or first != -1:
-        return None
-    rest = expr.children[1:]
-    return rest[0] if len(rest) == 1 else prim.Product(rest)
 
 
 def _negative_number(value: Any) -> bool:

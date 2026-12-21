@@ -9,6 +9,7 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import fresh_name as _fresh
 from lanky.prelude import FinType, FnType, Refined
 from lanky.terms import (
     Call,
@@ -86,16 +87,6 @@ def shared_sources(
         return []
     visible = set(symbols_of(term))
     return [source for source in sources if visible.intersection(symbols_of(source[2]))]
-
-
-def _fresh(stem: str, taken: set[str]) -> str:
-    name = stem
-    suffix = 0
-    while name in taken:
-        suffix += 1
-        name = f"{stem}_{suffix}"
-    taken.add(name)
-    return name
 
 
 _PROOF_NAMES: ContextVar[dict[OpaqueFunction, Var] | None] = ContextVar(

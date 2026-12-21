@@ -774,36 +774,6 @@ def test_a_return_of_something_that_is_no_reason_is_refused(refused) -> None:
     assert raised.value.kind == "return"
 
 
-def test_the_forms_of_lanky_0_5_are_refused_with_the_line_to_write(refused) -> None:
-    """``def claim``, ``return f, g``, ``.equals`` and ``h(p)``: each refused with the 0.6 line."""
-    cases = {
-        "old_claim": (
-            "removed",
-            "def claim(a) is how lanky 0.5 wrote a proof",
-            "for a in old_claim.conclusion.domain:",
-        ),
-        "old_induction": (
-            "removed",
-            "def claim(n) is how lanky 0.5 wrote an induction on the claim's parameters",
-            "for n in old_induction.conclusion.domain:",
-        ),
-        "old_return": ("removed", "return h, h is how lanky 0.5", "return by(h, h)"),
-        "old_chain": (
-            "removed",
-            ".equals(...) is how lanky 0.5 wrote a step",
-            "assert S[n] == 0, by(h)",
-        ),
-        "old_at_most": ("removed", ".at_most(...) is how lanky 0.5", "assert S[n] <= 0, by(h)"),
-        "old_point": ("removed", "h(a - 1) is how lanky 0.5 cited a condition", "h[a - 1]"),
-    }
-    for name, (kind, said, fix) in cases.items():
-        with pytest.raises(ProofError) as raised:
-            trace_proof(getattr(refused, name))
-        assert raised.value.kind == kind, name
-        assert raised.value.message.startswith(said), (name, raised.value.message)
-        assert raised.value.fix == fix, (name, raised.value.fix)
-
-
 def test_the_tree_is_spelled_out_and_its_other_spellings_refused(refused) -> None:
     """The design's 3.4: ``name.domain``, ``name[p]`` and ``.dom`` refused, the tree's spelled."""
     cases = {

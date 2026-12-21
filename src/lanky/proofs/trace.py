@@ -63,7 +63,6 @@ steps asserted on the way. What it means in Lean is
 from __future__ import annotations
 
 import ast
-import dis
 import functools
 import inspect
 import linecache
@@ -77,9 +76,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from lanky._term_ops import code_instructions as _instructions
 from lanky.citations import Citation
 from lanky.proofs.cases import decide, negated, offset_of, shape_of
-from lanky.surface import By, RemovedForm, reason_text
+from lanky.surface import By, FormError, reason_text
 from lanky.terms import (
     BUILTIN_OVERRIDES,
     Forall,
@@ -252,9 +252,8 @@ class Given:
             fix = f"{self.name}[...], its values in the order of its for, outermost first"
         else:
             fix = f"{self.name}[{', '.join(given)}]"
-        raise RemovedForm(
-            f"{self.name}({', '.join(given)}) is how lanky 0.5 cited a condition at a point; "
-            "brackets give a point of its domain, and parentheses inputs to a claim",
+        raise FormError(
+            f"brackets give a point of a condition's domain, not {self.name}({', '.join(given)})",
             fix,
         )
 
@@ -734,12 +733,6 @@ def _own_codes(code: Any) -> frozenset[Any]:
 
 
 @functools.lru_cache(maxsize=64)
-def _instructions(code: Any) -> tuple[tuple[Any, ...], dict[int, int]]:
-    """The instructions of a code object, and an offset-to-index table."""
-    listing = tuple(dis.get_instructions(code))
-    return listing, {instruction.offset: index for index, instruction in enumerate(listing)}
-
-
 def _branches_on(frame: Any) -> bool:
     """Whether the truth value ``frame`` asks for is a conditional jump's: an ``if``.
 
@@ -2024,23 +2017,7 @@ class _Tracer:
         raise self._refused_reason(value, line, "yield")
 
     def _refused_reason(self, value: Any, line: int | None, word: str) -> ProofError:
-        """A ``return`` or ``yield`` of what is no ``by(...)``: 0.5's forms, with the fix."""
-        from lanky.surface import Conclusion
-
-        items = value if isinstance(value, tuple | list) else (value,)
-        from lanky.theory import Theorem
-
-        if items and all(
-            isinstance(item, Given | Citation | Theorem | Conclusion) for item in items
-        ):
-            texts = ", ".join(reason_text(item) for item in items)
-            written = f"{word} {texts}"
-            return ProofError(
-                "removed",
-                f"{written} is how lanky 0.5 gave a case's reasons; the reasons are by(...)",
-                line,
-                fix=f"{word} by({texts})",
-            )
+        """Refuse a ``return`` or ``yield`` that does not pass ``by(...)``."""
         return ProofError(
             word,
             f"a proof's {word} gives by(...), the reasons for its case; this {word} gives "
@@ -2053,7 +2030,7 @@ class _Tracer:
         """A fact ``by(...)`` was given, as a citation; anything but a fact is refused."""
         from lanky.conditions import Conditions
         from lanky.surface import Conclusion
-        from lanky.theory import Theorem
+        from lanky.theory import Claim
 
         if isinstance(item, Citation):
             return item
@@ -2061,7 +2038,7 @@ class _Tracer:
             return Citation(item, None, line)
         if isinstance(item, Conclusion):
             return self.conclusion_fact(item, line)
-        if isinstance(item, Theorem):
+        if isinstance(item, Claim):
             if item is self.theorem:
                 raise ProofError(
                     "claim",
@@ -2476,40 +2453,6 @@ def _tree(leaves: list[Leaf]) -> Node:
     return root
 
 
-def _refuse_def_claim(theorem: Any) -> None:
-    """Refuse 0.5's ``def claim`` inside the body, with the loop to write instead."""
-    from lanky.surface import levels
-
-    found = levels(theorem.goal)
-    binders = [var.name for var, _ in found[0][0]] if found else []
-    name = getattr(theorem, "qualname", None) or theorem.__name__
-    for constant in theorem.fn.__code__.co_consts:
-        if not (isinstance(constant, pytypes.CodeType) and constant.co_name == "claim"):
-            continue
-        params = list(constant.co_varnames[: constant.co_argcount])
-        signature = f"def claim({', '.join(params)})"
-        if any(param in binders for param in params):
-            point = ", ".join(binders)
-            raise ProofError(
-                "removed",
-                f"{signature} is how lanky 0.5 wrote a proof; in 0.6 the proof is a loop over "
-                f"the conclusion's points, for {point} in {name}.conclusion.domain:, each case "
-                f"closed with yield by(...), and {name}.conclusion[...] is the conclusion at an "
-                "earlier point",
-                constant.co_firstlineno,
-                fix=f"for {point} in {name}.conclusion.domain:",
-            )
-        first = params[0] if params else "n"
-        raise ProofError(
-            "removed",
-            f"{signature} is how lanky 0.5 wrote an induction on the claim's parameters; in "
-            f"0.6 a variable one inducts on belongs in the conclusion's for, -> all(... for "
-            f"{first} in ...), and the proof loops over {name}.conclusion.domain",
-            constant.co_firstlineno,
-            fix=f"for {first} in {name}.conclusion.domain:",
-        )
-
-
 def _refuse_rewritten_asserts(theorem: Any, lines: tuple[int, int]) -> None:
     """Refuse a proof whose ``assert`` steps pytest rewrote into reports of its own.
 
@@ -2543,7 +2486,6 @@ def trace_proof(theorem: Any) -> Proof:
     lines = written_lines(theorem.fn)
     if lines is None:
         raise ValueError(f"{theorem.__name__} has no written proof")
-    _refuse_def_claim(theorem)
     _refuse_rewritten_asserts(theorem, lines)
     tracer = _Tracer(theorem)
     leaves: list[Leaf] = []

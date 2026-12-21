@@ -25,8 +25,6 @@ def test_the_package_re_exports_the_interface() -> None:
         "Condition",
         "Conditions",
         "ConditionNotMet",
-        "theorem",
-        "axiom",
         "rewrite",
         "Rewrite",
         "RewriteTerm",

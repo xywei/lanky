@@ -161,3 +161,14 @@ def _contract(
     )
     steps.append(f"    rw [{contractions}]")
     return Script("\n".join(steps), "by exchanging finite sums and keeping the identity's diagonal")
+
+
+class IdentitySumStrategy:
+    """Built-in ``TacticStrategy`` for contracting identity rows in finite tensor sums."""
+
+    name = "identity-sums"
+
+    def scripts(self, statement: Any, /, *, refuting: bool = False) -> list[Any]:
+        if refuting or not getattr(statement, "mathlib", False):
+            return []
+        return identity_sum_scripts(statement)

@@ -16,9 +16,8 @@ from lanky.check import check_path, establish
 from lanky.cli import CheckVerb, main, report_lean
 from lanky.explain import explain_fact, explain_file, suggest_missing_hypotheses
 from lanky.ledger import Fact, Ledger, Status
-from lanky.proofs import _failed
+from lanky.proofs.driver import _failed
 from lanky.proofs.report import read as read_proof_report
-from lanky.surface import RemovedForm
 from lanky.terms import SymbolicBoolError, Var
 
 # {{{ 1. Lean error messages on failed written proofs
@@ -453,15 +452,13 @@ def test_programmatic_lanky_check_single_sequence_and_path(tmp_path: Path) -> No
 
 
 def test_lanky_all_cleanup_and_removed_forms() -> None:
-    """``check`` is in ``__all__``; ``theorem``/``axiom`` are omitted yet still helpful."""
+    """``check`` is in ``__all__``; 0.5 ``theorem``/``axiom`` shims are removed."""
     assert "check" in lanky.__all__
     assert callable(lanky.check)
     assert "theorem" not in lanky.__all__
     assert "axiom" not in lanky.__all__
-    with pytest.raises(RemovedForm):
-        lanky.theorem(lambda x: x)
-    with pytest.raises(RemovedForm):
-        lanky.axiom(lambda x: x)
+    assert not hasattr(lanky, "theorem")
+    assert not hasattr(lanky, "axiom")
 
 
 def test_symbolic_bool_error_uses_claim_terminology() -> None:

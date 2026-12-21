@@ -117,7 +117,7 @@ def report_citations(ledger: Ledger) -> None:
     for what was copied down wrong. A citation of several lines is
     indented under its first.
     """
-    cited = [fact for fact in ledger if fact.is_axiom and fact.provenance.get("cite")]
+    cited = [fact for fact in ledger if fact.is_cited and fact.provenance.get("cite")]
     if not cited:
         return
     print()
@@ -152,7 +152,7 @@ def report_declines(ledger: Ledger) -> None:
         fact
         for fact in ledger
         if fact.status is Status.ASSUMED
-        and not fact.is_axiom
+        and not fact.is_cited
         and (not fact.is_reading or fact.id in resting)
         and decline_lines(fact)
         # a script use_tactic gave that was not sent has a REFUSED line, with the fix
@@ -508,7 +508,7 @@ def report_unproved(ledger: Ledger, *, verbose: bool = False) -> None:
             lines.append((fact, f"{who}{reason} (--show-lean shows what Lean said)"))
             continue
         declined = fact.provenance.get("lean_declined")
-        if not verbose or not _recorded(declined) or fact.is_reading or fact.is_axiom:
+        if not verbose or not _recorded(declined) or fact.is_reading or fact.is_cited:
             continue
         if fact.status is Status.ASSUMED and str(declined) in "\n".join(decline_lines(fact)):
             continue

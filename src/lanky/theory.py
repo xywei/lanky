@@ -80,15 +80,11 @@ from lanky.terms import (
 from lanky.testing import Table, TestReport, apply_at, check
 
 __all__ = [
-    "Axiom",
     "CitedClaim",
     "Claim",
     "ClaimTheory",
-    "Theorem",
-    "axiom",
     "claim",
     "fact_ids",
-    "theorem",
 ]
 
 
@@ -1453,11 +1449,6 @@ class CitedClaim(Claim):
         return fact.with_status(Status.ASSUMED, cite=self.cite)
 
 
-#: lanky 0.5's names of the classes, kept for plugins that check a claim's type.
-Theorem = Claim
-Axiom = CitedClaim
-
-
 def _citation(name: str, cite: Any) -> str:
     """The source a claim was cited on, or ``TypeError`` saying how to give one."""
     if not isinstance(cite, str):
@@ -1563,37 +1554,6 @@ def _refuse_inside_a_proof(fn: Any) -> None:
         "claim is the decorator that states a claim; in a proof the claim being proved "
         f"is spelled by its name, and an earlier case of it is {own}.conclusion[...]",
         f"{own}.conclusion[n - 1]",
-    )
-
-
-def theorem(fn: Any = None, /, **given: Any) -> Any:
-    """Refused: lanky 0.5's ``@theorem`` is ``@claim`` in 0.6.
-
-    Raises:
-        lanky.surface.RemovedForm: Always, with the line to write.
-    """
-    from lanky.surface import RemovedForm
-
-    uses = "(uses=[...])" if "uses" in given else ""
-    raise RemovedForm(
-        "@theorem is lanky 0.5's word for a claim", f"@claim{uses}", frame=sys._getframe(1)
-    )
-
-
-def axiom(fn: Any = None, /, *, cite: Any = None, **given: Any) -> Any:
-    """Refused: lanky 0.5's ``@axiom(cite=...)`` is ``@claim(cite=...)`` in 0.6.
-
-    Raises:
-        lanky.surface.RemovedForm: Always, with the line to write.
-    """
-    from lanky.surface import RemovedForm
-
-    source = '"' + cite.replace('"', '\\"') + '"' if isinstance(cite, str) else '"..."'
-    uses = ", uses=[...]" if "uses" in given else ""
-    raise RemovedForm(
-        "@axiom is lanky 0.5's word for a claim taken on a source",
-        f"@claim(cite={source}{uses})",
-        frame=sys._getframe(1),
     )
 
 

@@ -52,7 +52,7 @@ from lanky.proofs.cases import shape_of
 from lanky.proofs.compile import _Scope, cited_text, nonzero_lines, shift_lines
 from lanky.proofs.report import verdict
 from lanky.proofs.trace import Asserted, ClaimDef, Given, TracedChain
-from lanky.surface import By, RemovedForm
+from lanky.surface import By
 from lanky.terms import (
     Comparison,
     LogicalNot,
@@ -127,27 +127,6 @@ CT_CASE = (LogicalNot(a < 2),)
 
 
 # {{{ the surface
-
-
-def test_the_words_of_0_5_refuse_with_the_assert_to_write() -> None:
-    """``x.equals(y, by=f)`` and its siblings are refused, the line to write their fix."""
-    with pytest.raises(RemovedForm) as raised:
-        R[a, b].equals(-R[a - 2, b + 2], by=doubled)
-    assert raised.value.fix == "assert R[a, b] == -R[a - 2, b + 2], by(doubled)"
-    assert ".equals(...) is how lanky 0.5 wrote a step" in raised.value.message
-    words = {
-        "at_most": "<=",
-        "less_than": "<",
-        "at_least": ">=",
-        "more_than": ">",
-    }
-    for word, relation in words.items():
-        with pytest.raises(RemovedForm) as raised:
-            getattr(R[a, b], word)(D[a, b])
-        assert raised.value.fix == f"assert R[a, b] {relation} D[a, b]"
-    with pytest.raises(RemovedForm) as raised:
-        R[a, b].equals(D[a, b], by=...)
-    assert raised.value.fix == "assert R[a, b] == D[a, b], by(...)"
 
 
 def test_the_relations_combine_one_way() -> None:

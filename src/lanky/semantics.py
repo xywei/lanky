@@ -72,6 +72,7 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky._term_ops import is_positive_literal as _is_positive_literal
 from lanky.lean import elementary_arguments
 from lanky.mathlib import project_directory
 from lanky.prelude import FinType, FnType, Refined, Sort
@@ -217,13 +218,6 @@ def truly_divides_by_possible_zero(term: Any) -> bool:
         and not _is_nonzero_literal(node.denominator)
         for node in _walk(term)
     )
-
-
-def _is_positive_literal(expr: Any) -> bool:
-    """Whether an argument is a number literal that is plainly above zero."""
-    if isinstance(expr, bool) or not isinstance(expr, int | float | Fraction):
-        return False
-    return expr > 0
 
 
 def leaves_the_domain(term: Any) -> bool:
