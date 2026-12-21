@@ -1,47 +1,9 @@
 """Induction over families of expressions: Python searches for the step, Lean checks it.
 
-The design idea. A claim about every order of something, every derivative of a
-kernel or every term of a series, quantifies the order, a natural number, and
-applies families to it: ``all(R(a)(b) == D(a)(b) for a in Nat for b in Nat)``.
-Its hypotheses say how a family at one order is made from the family at lower
-ones, a recurrence, and what holds at the lowest. Its proof is an induction on
-the order, and the step of that induction is an identity: the goal at ``a +
-2`` is a combination of the recurrence at ``a``, the induction hypothesis at
-``a`` and whatever else the hypotheses give, with coefficients that are
-numbers, or rational functions of the statement's other variables. Lean's
-``linear_combination`` checks such a combination, by moving everything to one
-side and normalizing with ``ring``, or with ``field_simp`` and then ``ring``
-where the coefficients have denominators. What it does not do is find the
-combination. Finding it is a search, and checking it is a computation, so the
-two are split: Python searches, Lean checks.
-
-This module is the Python half. A :class:`Case` is one case of the proof, the
-goal there and the hypotheses it may use, each a :class:`Lemma`; a finder takes
-a case and returns a certificate, the uses (:class:`Use`) of the lemmas, each at
-the values it is applied at and with its multiplier, whose combination is the
-goal. :func:`find_certificate` is lanky's finder, and a plugin can hand the Lean
-oracle its own (:func:`lanky.oracles.lean.use_certificate`), which is the
-certificate hook: a plugin that knows where its multipliers come from, the
-coefficients of a PDE, say, need not have them searched for. Whatever a finder
-returns, Lean checks it; a wrong certificate costs one failed attempt and
-never a wrong proof. The Lean half, which reads the cases off a statement and
-writes the script that has Lean check the certificates, is
-:func:`lanky.oracles.lean.family_induction_scripts`.
-
-The search is plain. The applications of a family in the goal are the atoms,
-and a lemma whose equation applies the same family is instantiated by solving
-the affine equations that make one of its applications the atom: ``R(a + 2)(b)``
-against ``R(k + 2)(b)`` gives ``a = k``. The applications that instance brings
-in are atoms in turn, for a few rounds. Each instance has to satisfy its
-lemma's guards, which are read as affine inequalities over the bounds the case
-gives its variables (a natural is at least ``0``, the induction hypothesis is
-for an order below the one in the goal), and an instance whose guards cannot be
-shown that way is not proposed. Then the goal, and every instance, is a linear
-form in the atoms, with coefficients and a constant term that are expressions
-in the other variables, and the multipliers solve a linear system over the
-rational functions of those variables. That is sympy's (the ``cas`` extra), and
-without it lanky's finder finds nothing and the oracle's ladder goes on without
-the certificate.
+A :class:`Case` describes one induction case (goal and usable :class:`Lemma` hypotheses).
+:func:`find_certificate` searches for :class:`Use` instances and rational-function multipliers
+(via sympy when installed) whose linear combination equals the goal; Lean verifies the result
+via :func:`lanky.oracles.lean.family_induction_scripts`.
 """
 
 from __future__ import annotations
@@ -55,6 +17,7 @@ from typing import Any
 import pymbolic.primitives as prim
 
 from lanky._term_ops import application_spine as _spine
+from lanky._term_ops import unrefined as _unrefined
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
     Abs,
@@ -94,22 +57,7 @@ MAX_INSTANCES = 48
 
 @dataclass(frozen=True, eq=False)
 class Lemma:
-    """A hypothesis a case may use: an equation under binders, and how Lean applies it.
-
-    Attributes:
-        name: The name Lean knows it by: a theorem's hypothesis, ``h0`` and
-            on, or the induction hypothesis.
-        binders: ``(variable, domain)`` pairs, in the order Lean takes them,
-            for which a use gives values.
-        premises: What Lean applies the hypothesis to, in order: ``("value",
-            name)`` for a binder, which a use gives, and ``("proof", guard)``
-            for a guard, which the script discharges.
-        equation: The equation it gives, over the binders and the names of
-            the case.
-        conditions: What a use has to satisfy that is not a premise: that
-            the order the induction hypothesis is applied at is a natural,
-            which its type says and no premise does.
-    """
+    """A hypothesis a case may use: an equation under universals and its Lean premises."""
 
     name: str
     binders: tuple[tuple[Var, Any], ...]
@@ -125,36 +73,7 @@ class Lemma:
 
 @dataclass(frozen=True, eq=False)
 class Case:
-    """One case of an induction's proof: the goal there, and what may be used for it.
-
-    Attributes:
-        name: Which case it is, for messages: ``"base"``, ``"step"``, or the
-            value of the order in a base case taken one value at a time.
-        goal: The equation to prove, as a comparison over ``variables``.
-        lemmas: What the case may use: the statement's hypotheses that are
-            equations, and, in the step and in a base case taken at a value,
-            the induction hypothesis.
-        variables: The lanky type of every name in scope: the statement's
-            own binders, the goal's other variables and the case's own.
-        bounds: For each integer name in scope, what is known of its value,
-            as ``(lower, upper)``, each a term or ``None``: a natural is at
-            least ``0``, a point of ``Fin[n]`` at most ``n - 1``, and the order
-            in a base case below the step.
-        families: The names in scope that are families; an application of one
-            is an atom of the linear forms.
-        step: The step of the induction the case belongs to: the order is
-            below it in a base case, and ``k + step`` in the step.
-        order: The goal's variable the induction is on, by the name the
-            case's terms give it where it is still a variable, in the base
-            case taken for every order below the step at once.
-        facts: Propositions over the case's names that hold in it besides
-            the bounds: the goal's own guards at the case's order, which
-            Lean has as hypotheses there. A guard of a lemma is shown from
-            them as well as from the bounds (:func:`_implied`), so a claim
-            over the triangle ``a + b <= p`` takes the recurrence at ``(k,
-            b)`` in the step at ``k + 2``, where ``k + b + 2 <= p`` is the
-            goal's guard and no bound of ``k`` or ``b`` alone.
-    """
+    """One case of an induction proof: its goal, usable lemmas, scope, bounds, and facts."""
 
     name: str
     goal: Any
@@ -169,15 +88,7 @@ class Case:
 
 @dataclass(frozen=True, eq=False)
 class Use:
-    """One use of a lemma in a certificate: the lemma, where it is applied, and its multiplier.
-
-    Attributes:
-        lemma: The lemma's name (:attr:`Lemma.name`).
-        arguments: A value for each of the lemma's binders, in order, as
-            lanky terms over the case's names.
-        multiplier: What the lemma's equation is multiplied by in the
-            combination, a lanky term over the case's names; ``1`` by default.
-    """
+    """One lemma use in a certificate: lemma name, binder arguments, and multiplier."""
 
     lemma: str
     arguments: tuple[Any, ...] = ()
@@ -190,13 +101,7 @@ Finder = Callable[[Case], "tuple[Use, ...] | None"]
 
 
 def domain_conditions(var: Var, domain: Any) -> list[Any]:
-    """The guards a binder's domain gives its variable, as terms, in the order Lean takes them.
-
-    The terms :func:`lanky.lean.domain_guards` prints: ``0 <= n`` for a
-    natural, ``0 <= i`` and ``i < n`` for a point of ``Fin[n]``, the base's
-    and then the refinement's own for a refinement, and nothing for any other
-    sort. Each is a premise of a hypothesis that quantifies the variable.
-    """
+    """The guards a binder's domain gives its variable, as terms, in the order Lean takes them."""
     if isinstance(domain, Sort) and domain.name == "Nat":
         return [Comparison(0, "<=", var)]
     if isinstance(domain, FinType):
@@ -207,12 +112,7 @@ def domain_conditions(var: Var, domain: Any) -> list[Any]:
 
 
 def lemma_of(name: str, term: Any) -> Lemma | None:
-    """The lemma a hypothesis is, or ``None`` when it is not an equation under universals.
-
-    Nested universals are taken apart level by level, as Lean prints them:
-    each binder with its domain's guards after it, and a level's own guard
-    after its last binder, one premise per conjunct.
-    """
+    """The lemma a hypothesis is, or ``None`` when it is not an equation under universals."""
     binders: list[tuple[Var, Any]] = []
     premises: list[tuple[str, Any]] = []
     node = term
@@ -227,9 +127,11 @@ def lemma_of(name: str, term: Any) -> Lemma | None:
         return None
     names = [var.name for var, _ in binders]
     if len(set(names)) != len(names):
-        # a level that rebinds a name of an outer one: the values could not be told apart
         return None
     return Lemma(name, tuple(binders), tuple(premises), node)
+
+
+_SIMPLE_ATOMS = (int, bool, float, complex, Fraction, str, type(None))
 
 
 def substitute(expr: Any, values: Mapping[str, Any]) -> Any:
@@ -238,38 +140,57 @@ def substitute(expr: Any, values: Mapping[str, Any]) -> Any:
     A binder of a quantifier or a reduction hides the outer name it shares
     inside its body, guard and later domains, as it does in Python.
     """
-    if not values:
+    if not values or type(expr) in _SIMPLE_ATOMS:
         return expr
     if isinstance(expr, prim.Variable):
         return values.get(expr.name, expr)
     if isinstance(expr, tuple):
-        return tuple(substitute(item, values) for item in expr)
+        out = tuple(substitute(item, values) for item in expr)
+        return expr if all(a is b for a, b in zip(expr, out, strict=True)) else out
     if isinstance(expr, Forall | Exists | Sum):
-        inner = dict(values)
-        binders = []
+        inner: Mapping[str, Any] = values
+        binders: list[tuple[Var, Any]] = []
+        changed = False
         for var, domain in expr.binders:
-            binders.append((var, substitute_domain(domain, inner)))
-            inner.pop(var.name, None)
+            new_domain = substitute_domain(domain, inner)
+            if new_domain is not domain:
+                changed = True
+            binders.append((var, new_domain))
+            if var.name in inner:
+                if inner is values:
+                    inner = dict(values)
+                inner.pop(var.name, None)
         guard = None if expr.guard is None else substitute(expr.guard, inner)
-        return type(expr)(tuple(binders), substitute(expr.body, inner), guard)
+        body = substitute(expr.body, inner)
+        if not changed and guard is expr.guard and body is expr.body:
+            return expr
+        return type(expr)(tuple(binders), body, guard)
     if isinstance(expr, prim.ExpressionNode):
-        return type(expr)(*(substitute(arg, values) for arg in init_args(expr)))
+        args = init_args(expr)
+        new_args = tuple(substitute(arg, values) for arg in args)
+        if all(a is b for a, b in zip(args, new_args, strict=True)):
+            return expr
+        return type(expr)(*new_args)
     return expr
 
 
 def substitute_domain(domain: Any, values: Mapping[str, Any]) -> Any:
     """A binder's domain with ``values`` put in its bound and its refinement, and a family's."""
+    if not values:
+        return domain
     if isinstance(domain, FinType):
-        return FinType(substitute(domain.bound, values))
+        bound = substitute(domain.bound, values)
+        return domain if bound is domain.bound else FinType(bound)
     if isinstance(domain, Refined):
-        return Refined(
-            substitute_domain(domain.base, values),
-            tuple(substitute(prop, values) for prop in domain.props),
-        )
+        base = substitute_domain(domain.base, values)
+        props = tuple(substitute(prop, values) for prop in domain.props)
+        if base is domain.base and all(a is b for a, b in zip(domain.props, props, strict=True)):
+            return domain
+        return Refined(base, props)
     if isinstance(domain, FnType):
-        return FnType(
-            substitute_domain(domain.domain, values), substitute_domain(domain.codomain, values)
-        )
+        dom = substitute_domain(domain.domain, values)
+        cod = substitute_domain(domain.codomain, values)
+        return domain if dom is domain.domain and cod is domain.codomain else FnType(dom, cod)
     return domain
 
 
@@ -293,22 +214,7 @@ def _sympy() -> Any | None:
 
 
 class _Algebra:
-    """Terms of a case as sympy expressions, a family application as an applied function.
-
-    A family ``R`` applied as ``R(a + 2)(b)`` is ``R(a + 2, b)``, an undefined
-    function of sympy's, so that putting values for the variables in its
-    arguments is sympy's ``subs`` and finding the atoms is ``atoms``. An
-    integer variable is an integer symbol, so that an argument of a family
-    reads as the integer expression it is.
-
-    With ``sums``, a finite sum is an atom too, an application of a function
-    of no arguments, one per sum up to the names of its binders and the
-    integer its bounds are (:func:`lanky.matching.same`): a step of a written
-    proof that cites ``gauss(n - 1)`` at ``sum(i for i in Fin(n - 1 + 1))``
-    is about the step's ``sum(i for i in Fin(n))``, and the multiplier that
-    pairs the two is found as it is for two applications of a family.
-    :meth:`back` writes such an atom as its sum again.
-    """
+    """Terms of a case as sympy expressions, family applications (and optionally sums) as atoms."""
 
     def __init__(self, sympy: Any, case: Case, sums: bool = False) -> None:
         self.sympy = sympy
@@ -319,7 +225,6 @@ class _Algebra:
         self.atoms: list[tuple[Any, Any]] = []
 
     def _sum_atom(self, expr: Any) -> Any:
-        """The atom a sum is, the same one for every sum that is the same up to its binders."""
         from lanky.matching import same
 
         for term, atom in self.atoms:
@@ -330,41 +235,27 @@ class _Algebra:
         return atom
 
     def symbol(self, name: str, sort: Any = None) -> Any:
-        """The sympy symbol of a variable of the case, made the first time it is asked for."""
         found = self.symbols.get(name)
         if found is None:
             found = self.symbols[name] = self._make(name, sort or self.case.variables.get(name))
         return found
 
     def bound_symbol(self, var: Var, sort: Any) -> Any:
-        """A fresh symbol for a lemma's binder, which no name of the case can be confused with.
-
-        A sympy ``Dummy``, which equals no other symbol whatever its name, so
-        a variable of the case named like the binder, or like any name made
-        from it, is never taken for it.
-        """
         return self._make(var.name, sort, dummy=True)
 
     def _make(self, name: str, sort: Any, dummy: bool = False) -> Any:
         make = self.sympy.Dummy if dummy else self.sympy.Symbol
-        base = sort
-        while isinstance(base, Refined):
-            base = base.base
-        if isinstance(base, FinType) or (
-            isinstance(base, Sort) and base.name in ("Nat", "Int")
-        ):
+        base = _unrefined(sort)
+        if isinstance(base, FinType) or (isinstance(base, Sort) and base.name in ("Nat", "Int")):
             return make(name, integer=True)
         if isinstance(base, Sort) and base.name == "Real":
             return make(name, real=True)
         return make(name)
 
     def convert(self, expr: Any, scope: Mapping[str, Any]) -> Any:
-        """A lanky term as a sympy expression; ``scope`` maps a name to its symbol first.
+        from lanky.cas import _ELEMENTARY_NAMES, Untranslatable
+        from lanky.cas import _number as cas_number
 
-        Raises:
-            _Unsupported: For anything but arithmetic, ``exp``, ``log``,
-                ``sqrt``, an absolute value and a family's application.
-        """
         sympy = self.sympy
         if isinstance(expr, bool):
             raise _Unsupported(f"{expr} is a truth value")
@@ -375,7 +266,10 @@ class _Algebra:
                 raise _Unsupported(f"the family {expr.name} is used without being applied")
             return self.symbol(expr.name)
         if isinstance(expr, numbers.Number):
-            return _number(sympy, expr)
+            try:
+                return cas_number(expr, sympy)
+            except Untranslatable as exc:
+                raise _Unsupported(str(exc)) from exc
         if isinstance(expr, prim.Call | prim.Subscript):
             spine = _spine(expr)
             if spine is None or spine[0] not in self.case.families:
@@ -394,17 +288,10 @@ class _Algebra:
         if isinstance(expr, prim.Power):
             return sympy.Pow(self.convert(expr.base, scope), self.convert(expr.exponent, scope))
         if isinstance(expr, Elementary):
-            function = {
-                "exp": sympy.exp,
-                "log": sympy.log,
-                "sqrt": sympy.sqrt,
-                "real": sympy.re,
-                "imag": sympy.im,
-                "conj": sympy.conjugate,
-            }.get(expr.function)
-            if function is None:
+            attr = _ELEMENTARY_NAMES.get(expr.function)
+            if attr is None:
                 raise _Unsupported(f"the function {expr.function}")
-            return function(self.convert(expr.argument, scope))
+            return getattr(sympy, attr)(self.convert(expr.argument, scope))
         if isinstance(expr, Abs):
             return sympy.Abs(self.convert(expr.operand, scope))
         if isinstance(expr, Extremum):
@@ -415,42 +302,19 @@ class _Algebra:
         raise _Unsupported(f"a {type(expr).__name__}")
 
     def side(self, equation: Any, scope: Mapping[str, Any]) -> Any:
-        """An equation as one expression, its left side less its right.
-
-        A power whose exponent is a sum is split, ``x ** (k + 2)`` into ``x **
-        k * x ** 2``, so that the same base at two orders, which a recurrence
-        relates, shares a factor the linear algebra can see: ``(-b / a) ** (k
-        + 2)`` and ``(-b / a) ** (k + 1)`` were two unrelated atoms to it, and
-        a step that multiplies one by ``-b / a`` to get the other had no
-        certificate. It is forced, since sympy splits it only where it knows
-        the exponents are not negative, and an order is an integer symbol to
-        it; what the search proposes from it, Lean checks.
-        """
+        """Equation as ``left - right`` with sum-exponent powers split."""
         difference = self.convert(equation.left, scope) - self.convert(equation.right, scope)
         return _split_powers(self.sympy, difference)
 
     def applications(self, expr: Any) -> set[Any]:
-        """The applications of a family in ``expr``: its atoms."""
         return {atom for atom in expr.atoms(self.sympy.core.function.AppliedUndef)}
 
     def back(self, expr: Any) -> Any:
-        """A sympy expression over the case's names as the lanky term it is.
-
-        A sum is written with its constant last, ``b + 2`` where sympy keeps
-        ``2 + b``, which is how a hypothesis is usually written, so that the
-        application a use brings in reads as the one it is to cancel, and a
-        factor of a multiplier reads as the one the step has shown is not zero
-        (``k + 2``, see :func:`lanky.oracles.lean.family_induction_scripts`):
-        every sum in the term, at any depth. The script normalizes what does
-        not (see :data:`lanky.oracles.lean.COMBINATION_NORM`).
-        """
+        """Convert a sympy expression over the case's names back to a lanky term."""
         from lanky.cas import from_sympy
 
         variables: dict[str, Any] = {name: Var(name) for name in self.case.variables}
         if self.atoms:
-            # a sum's atom is put back as the sum it stands for, through a
-            # marker named apart from every name of the case and of expr: a
-            # parameter called _sum0 stays the parameter
             taken = set(variables) | {str(symbol) for symbol in expr.free_symbols}
             marks = {}
             index = 0
@@ -466,25 +330,29 @@ class _Algebra:
 
 
 def _numbers_last(term: Any) -> Any:
-    """``term`` with the constant of every sum in it written last: ``b + 2`` for ``2 + b``."""
+    """Put numeric constants last in every sum inside ``term``."""
     if isinstance(term, tuple):
-        return tuple(_numbers_last(item) for item in term)
+        out = tuple(_numbers_last(item) for item in term)
+        return term if all(a is b for a, b in zip(term, out, strict=True)) else out
     if not isinstance(term, prim.ExpressionNode) or isinstance(term, Forall | Exists | Sum):
         return term
-    rebuilt = type(term)(*(_numbers_last(argument) for argument in init_args(term)))
+    args = init_args(term)
+    new_args = tuple(_numbers_last(argument) for argument in args)
+    rebuilt = (
+        term
+        if all(a is b for a, b in zip(args, new_args, strict=True))
+        else type(term)(*new_args)
+    )
     if isinstance(rebuilt, prim.Sum):
-        children = sorted(rebuilt.children, key=lambda child: isinstance(child, numbers.Number))
-        rebuilt = type(rebuilt)(tuple(children))
+        children = tuple(
+            sorted(rebuilt.children, key=lambda child: isinstance(child, numbers.Number))
+        )
+        if children != rebuilt.children:
+            rebuilt = type(rebuilt)(children)
     return rebuilt
 
 
 def _split_powers(sympy: Any, expr: Any) -> Any:
-    """``expr`` with each power whose exponent is a sum split into a product of powers.
-
-    See :meth:`_Algebra.side`. Applied again wherever sympy may have put the
-    powers back together: after values are put into a lemma, and after
-    ``simplify``.
-    """
     return sympy.expand(
         expr,
         power_exp=True,
@@ -498,22 +366,6 @@ def _split_powers(sympy: Any, expr: Any) -> Any:
     )
 
 
-def _number(sympy: Any, value: Any) -> Any:
-    """A Python number as the sympy number it is, exactly."""
-    if isinstance(value, bool):
-        raise _Unsupported(f"{value} is a truth value")
-    if isinstance(value, numbers.Integral):
-        return sympy.Integer(int(value))
-    if isinstance(value, numbers.Rational):
-        return sympy.Rational(int(value.numerator), int(value.denominator))
-    if isinstance(value, float):
-        exact = Fraction(value)
-        return sympy.Rational(exact.numerator, exact.denominator)
-    if isinstance(value, complex):
-        return _number(sympy, value.real) + sympy.I * _number(sympy, value.imag)
-    raise _Unsupported(f"{value!r} is not a number")
-
-
 # }}}
 
 
@@ -521,14 +373,7 @@ def _number(sympy: Any, value: Any) -> Any:
 
 
 def _extreme(sympy: Any, expr: Any, bounds: Mapping[Any, tuple[Any, Any]], largest: bool) -> Any:
-    """The largest (or smallest) value an affine expression takes within ``bounds``, or ``None``.
-
-    Each symbol is replaced by the bound that pushes the expression the way
-    the call wants it, and a bound may itself mention a symbol with bounds of
-    its own, so this is a loop. A symbol with no bound that way, a
-    coefficient that is not a number, and an expression that is not affine
-    leave it unbounded, as far as this can tell: ``None``.
-    """
+    """Largest (or smallest) value of an affine expression within ``bounds``, or ``None``."""
     expr = sympy.expand(expr)
     for _ in range(16):
         free = sorted(expr.free_symbols, key=str)
@@ -556,12 +401,7 @@ def _extreme(sympy: Any, expr: Any, bounds: Mapping[Any, tuple[Any, Any]], large
 
 
 def _known(algebra: _Algebra, facts: Any) -> list[Any]:
-    """The case's facts that are affine inequalities, each as an ``e`` with ``e <= 0``.
-
-    An equation gives two, ``l - r`` and ``r - l``, and a strict inequality
-    between integers is one by at least ``1``. A fact the search cannot read
-    as integer arithmetic gives none.
-    """
+    """Integer affine inequalities ``e <= 0`` extracted from ``facts``."""
     sympy = algebra.sympy
     out: list[Any] = []
     for fact in facts:
@@ -587,12 +427,7 @@ def _known(algebra: _Algebra, facts: Any) -> list[Any]:
 
 
 def _at_most(sympy: Any, expr: Any, limit: int, bounds: Any, known: list[Any]) -> bool:
-    """Whether ``expr <= limit`` follows from the bounds, and from at most two known facts.
-
-    Each fact ``e <= 0`` taken away leaves a remainder whose largest value
-    within the bounds, if it is at most ``limit``, shows the claim: ``expr``
-    is that remainder plus facts that are not positive.
-    """
+    """Whether ``expr <= limit`` follows from ``bounds`` and at most two ``known`` facts."""
     from itertools import combinations
 
     for count in range(min(2, len(known)) + 1):
@@ -611,16 +446,7 @@ def _implied(
     bounds: Any,
     known: list[Any] | None = None,
 ) -> bool:
-    """Whether the case's bounds and facts show ``guard`` at the values ``scope`` gives.
-
-    A comparison of integers is read as an affine inequality, an equation as
-    an identity, and a conjunction and a disjunction as their parts. Anything
-    else, a guard over the reals among them, is not shown, so the instance
-    that needs it is not proposed. An inequality is shown from the bounds of
-    its variables, or with the help of the case's facts (:attr:`Case.facts`,
-    read by :func:`_known`), each of which Lean has as a hypothesis where
-    ``omega`` discharges the guard.
-    """
+    """Whether ``bounds`` and ``known`` show ``guard`` under ``scope``."""
     sympy = algebra.sympy
     known = known or []
     if guard is True:
@@ -739,13 +565,7 @@ def positive_guard_splits(case: Case, indices: set[str]) -> Iterator[tuple[Any, 
 
 
 def _unify(sympy: Any, pattern: Any, atom: Any, unknowns: list[Any]) -> dict[Any, Any] | None:
-    """The values of ``unknowns`` that make the application ``pattern`` the application ``atom``.
-
-    Both have to apply the same family to as many arguments, and the
-    equations between their arguments have to fix every unknown, with an
-    integer expression: an argument is an integer, and a value with a
-    fraction in it, ``k / 2``, is no point of the family's domain in general.
-    """
+    """Integer values of ``unknowns`` unifying family application ``pattern`` with ``atom``."""
     if pattern.func != atom.func or len(pattern.args) != len(atom.args):
         return None
     equations = [
@@ -787,12 +607,7 @@ def _linear(sympy: Any, side: Any, atoms: list[Any]) -> tuple[list[Any], Any] | 
 
 
 def _solve(sympy: Any, goal: Any, instances: list[_Instance]) -> list[Any] | None:
-    """Multipliers whose combination of the instances is the goal, or ``None``.
-
-    The goal and each instance are linear forms in the atoms; the multipliers
-    make every coefficient and the constant term agree. Where the system has
-    many solutions, the free multipliers are ``0``.
-    """
+    """Multipliers whose linear combination of ``instances`` equals ``goal``, or ``None``."""
     found = set(goal.atoms(sympy.core.function.AppliedUndef))
     for instance in instances:
         found |= instance.atoms
@@ -839,17 +654,7 @@ _POINTS = 4
 
 
 def _vanishes(sympy: Any, residual: Any) -> bool:
-    """Whether a certificate's residual is zero, as far as Python can tell before Lean checks.
-
-    ``simplify`` first. It does not take every zero to zero: with a power of
-    a quotient in it, ``(-b / a) ** k``, it writes ``(-b) ** k * a ** -k``
-    and then leaves ``(-b) ** (k + 2)`` beside ``b * (-b) ** (k + 1)``. So a
-    residual it leaves is evaluated, exactly, at :data:`_POINTS` points with
-    every family's application a variable of its own, the integers at small
-    naturals and every other variable at a small rational: zero at each, the
-    certificate is proposed. That is a filter and not a proof; Lean checks
-    what is proposed, and a residual that is not zero costs an attempt.
-    """
+    """Check whether ``residual`` simplifies to zero or vanishes at ``_POINTS`` exact points."""
     if sympy.simplify(_split_powers(sympy, residual)) == 0:
         return True
     applications = sorted(residual.atoms(sympy.core.function.AppliedUndef), key=str)
@@ -880,15 +685,7 @@ def _vanishes(sympy: Any, residual: Any) -> bool:
 
 
 def find_certificate(case: Case) -> tuple[Use, ...] | None:
-    """lanky's certificate hook: the uses whose combination is the case's goal, or ``None``.
-
-    The search the module docstring describes: instances of the lemmas, at
-    the atoms of the goal and then at the atoms they bring in, for
-    :data:`ROUNDS` rounds and :data:`MAX_INSTANCES` instances at most, and the
-    multipliers that make their combination the goal. ``None`` where sympy is
-    not installed, where the goal or a lemma is not an equation the search can
-    read, and where no combination of what it found is the goal.
-    """
+    """Find lemma uses and multipliers whose combination equals ``case.goal``, or ``None``."""
     sympy = _sympy()
     if sympy is None:
         return None

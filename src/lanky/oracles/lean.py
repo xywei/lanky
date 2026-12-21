@@ -1,75 +1,10 @@
-"""The Lean oracle: kernel evidence for a lanky fact.
+"""The Lean oracle: kernel-checked proofs via ``lean_interact`` (core Lean and Mathlib).
 
-The design idea. Lean is the platform and lanky is a language hosted on it, so a
-fact Lean closes carries the strongest evidence lanky has, the trust class
-``kernel``: the proof term was checked by the Lean kernel, not sampled and not
-decided by a procedure lanky trusts on its word. The oracle prints the fact's
-term with :mod:`lanky.lean`, opens a Lean session through ``lean_interact``, and
-tries a fixed ladder of tactic scripts. A script that closes the goal becomes the
-fact's provenance, alongside the Lean source, so the claim can be replayed by
-hand or rechecked later by ``certify``.
-
-Core Lean 4 by default, no Mathlib: the fragment is what :mod:`lanky.lean` can
-print, and the tactics are the ones core Lean ships (``omega``, ``decide``,
-``simp``, ``simp_all``, ``obtain``, ``induction``, ``by_cases``). Mathlib mode
-is opt-in (see :mod:`lanky.mathlib`): with ``LANKY_LEAN_MATHLIB`` naming a Lake
-project, the session imports Mathlib once and elaborates every attempt in that
-environment, the statement is printed in the Mathlib dialect, and the ladder
-goes on, after the core attempts, to Mathlib's tactics (``norm_num``,
-``positivity``, ``ring``, ``field_simp``, ``linarith``, ``nlinarith``), to
-an induction for a reduction whose bound a natural parameter sets, to an
-induction over families whose step Python finds (:mod:`lanky.induction`),
-and to an exchange of finite sums whose order Python finds
-(:mod:`lanky.sums`). A fact proved there records the Mathlib revision it was
-proved against. A statement
-that takes a complex logarithm or square root comes with side conditions, that
-each argument stays off the function's branch cut, where Python and Lean read
-it differently (see :mod:`lanky.lean`); they are proved before the statement
-is tried, and one Lean cannot prove declines the statement. With the variable
-unset nothing of this is consulted, and the oracle is the core one.
-
-The ladder is not proof search. It is five cheap attempts and then one strategy
-that is derived from the shape of the statement: a statement of the form "for
-all ``a`` and ``b`` below a bound, with ``a <= b``, ``f a <= f b``" is proved by
-induction on ``b`` with a case split on whether ``a`` has been reached yet, and
-that is the shape every scan postcondition has. What makes it a strategy rather
-than a hand-written proof of one theorem is that the induction variable, the
-variable to split on, and the hypotheses to instantiate are all read off the
-term (see :func:`induction_scripts`). The statement is the integer reading of
-the lanky one (see :mod:`lanky.lean`), so a natural is an ``Int`` with ``0 ≤ b``
-among its hypotheses, and the strategy trades it for a ``Nat`` before it
-induces.
-
-A fact the ladder does not close is returned unchanged, with what was tried in
-its provenance, so the weaker oracles still run and the ledger still shows the
-claim.
-
-What closes a claim is a command with no error, no ``sorry`` and a positive
-axiom audit: every command ends with ``#print axioms`` of each theorem it
-declares, named from the root, and Lean has to answer that each rests on
-nothing beyond Lean's own axioms (:mod:`lanky.audit`). A claim's theorem
-names its hypotheses as the file does, ``pde`` and ``stored``
-(:func:`claim_statement`), and its command goes on to prove the text a
-citation of it restates, ``Lanky.name.as_cited``, which the oracle keeps for
-the parts that cite the claim (:mod:`lanky.citations`). A script pinned with
-:func:`use_tactic` is screened before it is sent.
-
-A plugin's claim is not printed from its term and sent up the ladder. Its term
-offers an obligation (:mod:`lanky.obligations`): the claim in parts, each a
-closed lanky term, with the hints the plugin's solver found. Each part is
-proved on its own, ``omega`` first and then with its hints, the parts at once
-in a pool of core sessions, and every answer of Lean's is kept by the hash of
-its source (:class:`ProofCache`); a claim the solver refuted is checked at its
-counterexample instead (see :meth:`LeanOracle.establish`).
-
-Availability is a two-step story, because building the Lean REPL is slow the
-first time (it clones and ``lake build``s a small project, which needs the
-network) and instantaneous afterwards. :meth:`LeanOracle.availability` answers
-the cheap question, whether ``lean`` is on the ``PATH`` and ``lean_interact``
-imports, so that ``lanky check`` does not pay for a build just to print a
-status line. The build happens on the first fact, and if it fails the reason is
-remembered and reported from then on: an unavailable oracle is a clean no-op
-with a one-line explanation under ``lanky check --verbose``.
+Prints statements via :mod:`lanky.lean`, runs a deterministic tactic ladder
+(whole-goal tactics, induction, family induction, sum exchange, fiber exchange,
+and registered :class:`~lanky.plugins.TacticStrategy` plugins), verifies
+obligations part-by-part (:mod:`lanky.obligations`), audits axioms, and caches
+verified answers in :class:`ProofCache`.
 """
 
 from __future__ import annotations
@@ -197,37 +132,12 @@ __all__ = [
     "use_tactic",
 ]
 
-#: Seconds the whole ladder may take over one fact, unless ``LANKY_LEAN_BUDGET``
-#: says otherwise (#83): the search for an induction's certificates, the side
-#: conditions and every attempt, each attempt given what is left when it is
-#: less than its timeout. Two attempts that run to the default timeout.
 DEFAULT_BUDGET = 120.0
-
-#: Seconds the ladder may take over a question whether a fact is vacuous,
-#: unless ``LANKY_LEAN_VACUITY_BUDGET`` says otherwise: whether its hypotheses
-#: are inconsistent, or its goal's guard empty, which a check asks after a
-#: proof and whose answer is almost always no (#83).
 DEFAULT_VACUITY_BUDGET = 30.0
-
-#: The kinds of the facts that ask whether a claim is vacuous
-#: (:func:`lanky.check.hypotheses_fact`, :func:`lanky.check.goal_guard_fact`).
 VACUITY_KINDS = frozenset({"hypotheses", "goal-guard"})
 
-
-#: The cheap tactics, tried on the goal as printed, before any script is built.
-#: The last one is for a goal ``simp_all`` reduces to linear arithmetic over
-#: ``Int``: a natural is an ``Int`` with ``0 ≤ n`` as a hypothesis, so a fact
-#: such as ``0 < n + 1``, which ``simp`` knows for a ``Nat``, is one for
-#: ``omega`` once the hypothesis is in play.
 BASE_TACTICS: tuple[str, ...] = ("omega", "decide", "simp", "simp_all", "simp_all <;> omega")
 
-#: The facts about ``exp``, ``log`` and ``sqrt`` that are not in Mathlib's
-#: simp set and that a statement over them most often needs: the exponential
-#: of a sum or a difference, the square root of a number that is not
-#: positive, which is where Mathlib's total ``Real.sqrt`` is ``0``, the
-#: exponential of a complex logarithm, and the complex square root unfolded to
-#: the power ``z ^ (2⁻¹ : ℂ)`` it is defined as, which is what Mathlib's simp
-#: set knows about (``Complex.sqrt z ^ 2`` is ``z``).
 _ELEMENTARY_LEMMAS = (
     "Real.exp_add",
     "Complex.exp_add",
@@ -244,24 +154,6 @@ def _mathlib_tactics(
     refuting: bool = False,
     exponential: tuple[str, ...] = _EXPONENTIAL_LEMMAS,
 ) -> tuple[str, ...]:
-    """The whole-goal attempts of Mathlib mode, with ``lemmas`` for the elementary functions.
-
-    ``field_simp`` clears the denominators it knows are not zero, from the
-    hypotheses, and closes what is left only where that is trivial; followed
-    by ``ring``, it closes an identity of rational functions, which is what
-    is left of most (#173): sympy's Laplacian of ``log r``, ``(1 - 2*x**2 /
-    (x**2 + y**2)) / (x**2 + y**2) + ...`` under ``x**2 + y**2 > 0``, is one.
-    It comes after the attempts that close a claim without it, so that a
-    claim one of them proves is proved as it was. The last attempt is the
-    laws of the exponential (:func:`exponential_laws`), with ``exponential``
-    for them, conjunct by conjunct.
-
-    ``refuting`` is for a goal that is ``False`` under binders, the question
-    whether a fact is vacuous: ``positivity``, ``ring``, ``field_simp``,
-    ``field_simp`` with ``ring``, and ``ring`` after ``push_cast`` close an
-    order, an equation or what ``field_simp`` simplifies to one, and none of
-    them can show ``False`` from the hypotheses, so they are left out (#83).
-    """
     tactics = (
         "norm_num",
         "positivity",
@@ -276,32 +168,14 @@ def _mathlib_tactics(
     )
     if refuting:
         return tuple(tactic for tactic in tactics if tactic not in _CANNOT_REFUTE)
-    # an equation of exponentials cannot show False either
     return (*tactics, exponential_laws(exponential, split=True))
 
 
-#: The whole-goal attempts of Mathlib mode that cannot close ``False`` (see
-#: :func:`_mathlib_tactics`).
 _CANNOT_REFUTE = frozenset(
     {"positivity", "ring", "field_simp", "(field_simp; ring)", "(push_cast; ring)"}
 )
-
-
-#: The whole-goal attempts Mathlib mode adds after :data:`BASE_TACTICS`. An
-#: attempt that leaves a goal open fails as a declaration, so a tactic such as
-#: ``norm_num`` that can succeed without closing needs no ``done`` here. A
-#: statement with a variable named ``Real`` or ``Complex`` gets them with the
-#: lemmas named from the root (see :func:`lanky.lean.global_name`).
 MATHLIB_TACTICS: tuple[str, ...] = _mathlib_tactics(_ELEMENTARY_LEMMAS)
 
-#: What closes a side condition once ``norm_num`` has computed the real and
-#: imaginary parts of its argument. The condition is a disjunction,
-#: ``0 < Complex.re a ∨ Complex.im a ≠ 0``, and ``norm_num`` settles a part
-#: that is a constant, which leaves one side of it or nothing: ``x + 1j`` has
-#: the imaginary part ``1``. A part that is not constant needs a hypothesis,
-#: ``y > 0`` for ``x + y * 1j`` say, so each side is tried with the
-#: arithmetic tactics, which read the hypotheses. Every arm closes the goal or
-#: fails, so that ``first`` goes on to the next one.
 _OFF_THE_CUT_CLOSERS = (
     "first | positivity | linarith | nlinarith "
     "| (left; positivity) | (left; linarith) | (left; nlinarith) "
@@ -309,30 +183,16 @@ _OFF_THE_CUT_CLOSERS = (
     "| (right; intro; simp_all; done) | (simp_all; done)"
 )
 
-#: The attempts at a side condition (:attr:`lanky.lean.LeanStatement.side_conditions`),
-#: each after an ``intros`` that brings any variable and guard the condition
-#: quantifies into the context. A side condition says that a complex number is
-#: off a branch cut, and is proved from the statement's hypotheses and guards
-#: alone, which is what keeps it cheap: two attempts, and a statement whose
-#: argument they cannot keep off the cut is declined (see :mod:`lanky.lean`).
 SIDE_CONDITION_TACTICS: tuple[str, ...] = (
     f"(try norm_num) <;> {_OFF_THE_CUT_CLOSERS}",
     "simp_all",
 )
 
-#: What closes the side goal of a lemma ``simp`` rewrites with, ``a ≠ 0`` for
-#: ``Complex.exp_log``, once ``simp`` has taken ``a`` apart into its real and
-#: imaginary parts: what is left says that they are not both zero, ``x = 0 →
-#: ¬y = 0`` for ``x + y * 1j`` or ``¬x * x + 1 = 0`` for ``x * x + 1``, and
-#: the arithmetic tactics show it from the hypotheses (``y > 0``) or from
-#: nothing. Every arm closes the goal or fails.
 _NONZERO_CLOSERS = (
     "first | positivity | linarith | nlinarith "
     "| (intro; linarith) | (intro; nlinarith) | (intro; positivity)"
 )
 
-# A shifted complex number cannot vanish when substituting its only possible
-# zero contradicts a norm bound on the original number.
 _SHIFT_NONZERO = "intro h; rw [_root_.add_eq_zero_iff_eq_neg] at h; subst_vars; norm_num at *"
 _WITNESS = "first " + " ".join(
     f"| (refine ⟨{point}, ?_⟩ <;> norm_num <;> done)" for point in ("1", "0", "-1", "2")
@@ -348,39 +208,22 @@ def _nonzero(statement: LeanStatement) -> str:
 
 
 def _peel_sum(statement: LeanStatement) -> str:
-    """Peel the last term off a sum over ``Finset.Ico a (b + 1)``.
-
-    That is how a reduction's bound reads after an induction's step has
-    rewritten it. Tried, never required: a goal with no such sum is left as it
-    was. The lemmas are named as the statement names root declarations
-    (:meth:`lanky.lean.LeanStatement.qualified`).
-    """
     insert = statement.qualified("Finset.insert_Ico_right_eq_Ico_add_one")
     return f"try rw [← {insert} (by omega), {statement.qualified('Finset.sum_insert')} (by simp)]"
 
 
-
 def _sympy_imports() -> bool:
-    """Whether sympy, which the induction over families finds its steps with, is installed."""
     try:
         spec = find_spec("sympy")
-    except (ImportError, ValueError):  # pragma: no cover - a broken installation
+    except (ImportError, ValueError):  # pragma: no cover
         return False
     return spec is not None and spec.origin is not None
-
 
 
 # {{{ tactic scripts derived from the statement
 
 
 def _induction_target(variables: list[Var], guards: list[Any]) -> tuple[Var | None, str | None]:
-    """The variable to induce on, and the one to split against.
-
-    A guard ``a <= b`` says that ``b`` is reached from ``a`` by steps, which is
-    the recurrence the statement is really about, so ``b`` is the induction
-    variable and ``a`` is what the successor case must compare against. With no
-    such guard the last binder is induced on and nothing is split.
-    """
     names = [var.name for var in variables]
     for guard in guards:
         if not isinstance(guard, prim.Comparison) or guard.operator not in ("<=", "<"):
@@ -392,15 +235,6 @@ def _induction_target(variables: list[Var], guards: list[Any]) -> tuple[Var | No
 
 
 def _bounded_hypotheses(statement: LeanStatement) -> list[tuple[str, int]]:
-    """The hypotheses that are themselves bounded quantifiers, and their premises.
-
-    Such a hypothesis is the recurrence (``off (r + 1) = off r + cnt r`` for
-    every ``r`` below ``n``), and the successor case of an induction is exactly
-    where it has to be instantiated. The count is how many premises follow the
-    variable once it is applied: its domain's guards (two for a point of a
-    ``Fin``) and its own generator guard. The guards are rendered with the
-    statement's binders in scope, as in :func:`_goal_intro`.
-    """
     found = []
     for (name, _), term in zip(statement.hypotheses, statement.hypothesis_terms, strict=False):
         if isinstance(term, Forall) and len(term.binders) == 1:
@@ -411,28 +245,7 @@ def _bounded_hypotheses(statement: LeanStatement) -> list[tuple[str, int]]:
 
 
 def induction_scripts(statement: LeanStatement) -> list[str]:
-    """Tactic scripts that induce on the statement's own recurrence variable.
-
-    Two shapes, the second a weakening of the first: induction with a case split
-    on whether the other variable has been reached, and induction without it.
-    Every name in them is read off the statement, so the scripts are a strategy
-    and not a proof of one theorem.
-
-    The variable is an ``Int`` with ``0 ≤ b`` among its hypotheses, because that
-    is how a natural prints (see :mod:`lanky.lean`), and core Lean has no
-    induction on an ``Int`` from a lower bound. So the script first trades it
-    for the natural it is: ``Int.eq_ofNat_of_zero_le`` gives ``b = ↑b`` for a
-    new ``Nat`` that takes the old name, and the induction is on that. In the
-    successor case ``↑(k + 1)`` is rewritten to ``↑k + 1``, the form a
-    recurrence instantiated at ``k`` produces, so that ``omega`` sees one atom
-    where it would otherwise see two. In the base case the variable split
-    against lies between ``0`` and ``↑0``, and is substituted away. A variable
-    that is not a natural has nothing to trade, and is not induced on.
-
-    A variable is named as it was introduced (see :func:`_goal_intro`), and a
-    root declaration as the statement names it, ``_root_.Int`` where a
-    variable is named ``Int`` (:meth:`lanky.lean.LeanStatement.qualified`).
-    """
+    """Tactic scripts inducing on the statement's recurrence variable."""
     with dialect(statement.mathlib):
         names, variables, guards, naturals, introduced = _goal_intro(statement)
     target, companion = _induction_target(variables, guards)
@@ -533,23 +346,7 @@ def _has_reduction(statement: LeanStatement) -> bool:
 
 
 def reduction_scripts(statement: LeanStatement) -> list[str]:
-    """Induction on a natural parameter that the bound of a reduction mentions.
-
-    Mathlib mode only, and the shape of Gauss's sum: ``2 * sum(i for i in
-    Fin[n + 1]) == n * (n + 1)`` has no quantified goal to induce inside, and
-    what it recurs on is ``n``, a parameter of the theorem. The parameter is
-    traded for the natural it is (as in :func:`induction_scripts`), the step
-    rewrites ``↑(k + 1)`` to ``↑k + 1``, so that the bound reads
-    ``Finset.Ico 0 (↑k + 1 + 1)``, and :func:`_peel_sum` takes the last term
-    off the sum. What is left is the induction hypothesis plus a polynomial
-    identity or inequality, which the closers take. The base case peels the
-    one term of ``Finset.Ico 0 (↑0 + 1)`` the same way.
-
-    A goal that is itself quantified is left to :func:`induction_scripts`.
-    The natural the parameter is traded for takes its name, unless the name is
-    one an ``rcases`` pattern reads as a pattern (``rfl``, see
-    :data:`_PATTERN_NAMES`), and then a fresh one.
-    """
+    """Induction on a natural parameter appearing in a reduction's bound (Mathlib mode)."""
     if not statement.mathlib or isinstance(statement.goal_term, Forall):
         return []
     bounds: set[str] = set()
@@ -760,35 +557,7 @@ _WEIGHT_INWARD = (
 
 
 def fiber_scripts(statement: LeanStatement) -> list[str]:
-    """Add up the sums over the fibers of a map: the total of what a scatter adds.
-
-    Mathlib mode only, for a goal ``sum(y[i] for i in Fin[nv]) == sum(g for c
-    in Fin[nc] for k in Fin[d])``, either way round, where ``y[i]`` is what
-    the cells ``cell`` sends to ``i`` add, ``sum(g for c ... for k ... if
-    cell[c, k] == i)``, written out or given by a hypothesis ``all(y[i] ==
-    ... for i in Fin[nv])``, and ``cell`` is a family whose values are a
-    ``Fin[nv]``. That is a scatter-add keeping the total: every cell's value
-    lands in exactly one ``y[i]``.
-
-    The sums over the fibers, written out, may also carry a weight at ``i``:
-    ``sum(sum(h[p] for p in Fin[nf] if node[p] == i) * u[i] for i in
-    Fin[nv]) == sum(h[p] * u[node[p]] for p in Fin[nf])``. That is the
-    scatter as the transpose of the gather ``u[node[p]]``, and the total is
-    its weight ``1``.
-
-    The script is the proof by hand, with the order of the sums read off the
-    statement: rewrite ``y[i]`` with its hypothesis under the sum
-    (``Finset.sum_congr``), turn the filter into an ``if``
-    (``Finset.sum_filter``), and move a weight inside the sums and the ``if``
-    (``Finset.sum_mul``, ``ite_mul``), move the sum over ``i`` inside the
-    map's arguments one exchange at a time (``Finset.sum_comm``), each time
-    stepping under the outer sum on both sides, add up the ``if`` over ``i``
-    (``Finset.sum_ite_eq``), which puts the weight at ``cell[c, k]`` and
-    leaves whether ``cell[c, k]`` is a point of ``Fin[nv]``, and show it is
-    from the bound the family's type gives
-    (:func:`lanky.lean.codomain_bound`). Lean checks every step, so a shape
-    read wrongly costs an attempt and never a proof.
-    """
+    """Scripts summing over fibers of a ``Fin``-valued map (scatter-add / transpose)."""
     if not statement.mathlib or isinstance(statement.goal_term, Forall):
         return []
     body = statement.goal_term
@@ -950,21 +719,6 @@ def _offset(argument: Any) -> tuple[str, int] | None:
 
 
 def _steps(target: Var, goal: Forall, lemmas: list[Lemma]) -> list[int]:
-    """The steps a family induction on ``target`` is tried with, smallest first.
-
-    Read off the hypotheses: where the goal applies a family with the target
-    in an argument, a hypothesis that applies the same family there at ``a +
-    2`` and at ``a`` relates orders two apart, and the step is ``2``. One is
-    always tried.
-
-    And read off the goal's guard: a claim for every order from ``g`` on,
-    ``all(c(n) == ... for n in Nat if n >= 1)``, has no equation at the
-    orders below ``g``, and its induction hypothesis holds only from ``g``,
-    so each step is tried again ``g`` larger. The orders below ``g`` are
-    then among the base cases, where the guard is false and ``omega`` says
-    so, and the step's induction hypothesis is taken at an order the guard
-    admits.
-    """
     positions = {
         (name, index)
         for name, arguments in _applications(goal.body)
@@ -990,12 +744,6 @@ def _steps(target: Var, goal: Forall, lemmas: list[Lemma]) -> list[int]:
 
 
 def _lowest_order(target: Var, guard: Any) -> int:
-    """The order a goal's guard starts ``target`` at: ``1`` for ``n >= 1``, else ``0``.
-
-    Only a comparison of the target with an integer literal, among the
-    guard's conjuncts, is read: ``n >= g``, ``n > g - 1``, ``g <= n`` and
-    ``g - 1 < n``.
-    """
     lowest = 0
     for condition in conjuncts(guard):
         if not isinstance(condition, prim.Comparison):
@@ -1016,12 +764,6 @@ def _lowest_order(target: Var, guard: Any) -> int:
 
 
 def _guard_excludes(guard: Any, target: Var, value: int) -> bool:
-    """Whether the goal's guard is false with ``target`` at ``value``, whatever else holds.
-
-    A conjunct that mentions no other variable once the order is put in is
-    evaluated; one that is false makes the case vacuous, closed by ``omega``
-    from the guard among the hypotheses.
-    """
     from lanky.terms import evaluate
 
     for condition in conjuncts(guard):
@@ -1031,13 +773,12 @@ def _guard_excludes(guard: Any, target: Var, value: int) -> bool:
         try:
             if evaluate(instance, {}) is False:
                 return True
-        except Exception:  # noqa: BLE001 - a guard that cannot be evaluated excludes nothing
+        except Exception:  # noqa: BLE001
             continue
     return False
 
 
 def _divides(term: Any, names: set[str]) -> bool:
-    """Whether ``term`` divides by something that mentions one of ``names``."""
     if isinstance(term, prim.Quotient) and free_variables(term.denominator) & names:
         return True
     if isinstance(term, tuple):
@@ -1048,40 +789,19 @@ def _divides(term: Any, names: set[str]) -> bool:
 
 
 def _bounds_of(domain: Any) -> tuple[Any, Any] | None:
-    """A domain's bounds on its variable, as :attr:`lanky.induction.Case.bounds` keeps them."""
     while isinstance(domain, Refined):
         domain = domain.base
     if isinstance(domain, FinType):
         return 0, domain.bound - 1
-    if is_natural(domain):
-        return 0, None
-    return None
+    return (0, None) if is_natural(domain) else None
 
 
 def induction_over_families(statement: LeanStatement) -> bool:
-    """Whether :func:`family_induction_scripts` searches for a statement's steps.
-
-    It does where the statement is a claim about every order it can induce
-    on (:func:`_family_plan`). Whether the search finds the steps is another
-    question, which needs sympy (:mod:`lanky.induction`): a statement this
-    is false of gets no script with sympy or without it.
-    """
+    """Whether :func:`family_induction_scripts` searches for ``statement``'s steps."""
     return _family_plan(statement) is not None
 
 
 def _family_plan(statement: LeanStatement) -> tuple[_FamilyGoal, list[Var]] | None:
-    """What a family induction shares, and the orders it may be on; ``None`` for none.
-
-    Mathlib mode, a goal that is a universal of an equation, a family among
-    the statement's variables, and no variable of the goal named like one of
-    the statement's: a goal variable named like a parameter hides it after
-    ``intro``, where the hypotheses still mean the parameter, and the search
-    would confuse the two. Then a hypothesis that is an equation under
-    universals, for the certificates to combine, and an order to induce on:
-    a natural variable of the goal, introduced with the guard that makes it
-    one right after it. None of this needs sympy; only the search for each
-    case's certificate does.
-    """
     if not statement.mathlib:
         return None
     goal = statement.goal_term
@@ -1090,9 +810,7 @@ def _family_plan(statement: LeanStatement) -> tuple[_FamilyGoal, list[Var]] | No
     ):
         return None
     families = _family_names(statement)
-    if not families:
-        return None
-    if {var.name for var, _ in goal.binders} & set(statement.types):
+    if not families or ({var.name for var, _ in goal.binders} & set(statement.types)):
         return None
     terms = statement.hypothesis_terms or (None,) * len(statement.hypotheses)
     lemmas = [
@@ -1116,50 +834,14 @@ def _family_plan(statement: LeanStatement) -> tuple[_FamilyGoal, list[Var]] | No
 
 
 def _introduced_as_natural(shared: _FamilyGoal, target: Var) -> bool:
-    """Whether ``intro`` names the guard that makes ``target`` a natural right after it."""
     position = shared.names.index(shared.introduced[target.name])
-    following = shared.names[position + 1 : position + 2]
-    return following == [shared.naturals[target.name]]
+    return shared.names[position + 1 : position + 2] == [shared.naturals[target.name]]
 
 
 def family_induction_scripts(
     statement: LeanStatement, finder: Finder | None = None, until: float | None = None
 ) -> list[str]:
-    """Induction on an order, with each case closed by a certificate a finder gives.
-
-    Mathlib mode only, and the shape of a claim about every order: the goal is
-    a universal over naturals whose body is an equation between applications
-    of the statement's families, and the hypotheses that are equations, under
-    universals of their own, are what may be combined (see
-    :mod:`lanky.induction`). The order, a natural variable of the goal, is
-    traded for the ``Nat`` it is, as in :func:`induction_scripts`, and induced
-    on strongly, with the goal's other variables and guards generalized, the
-    earlier ones as well as the later, so the induction hypothesis holds at
-    every lower order and at any values of the others. The step size is read
-    off the hypotheses (:func:`_steps`). A case below the step is the base,
-    closed by one certificate for every order there, or else by one for each
-    order, after ``interval_cases``. When a matching hypothesis is guarded
-    by a positive sum of natural indices, the zero and positive pieces of
-    the base can instead have separate certificates. The order ``k + step`` is
-    the step, where
-    the induction hypothesis may be used too. Each certificate is checked by
-    ``linear_combination``, normalized by :data:`COMBINATION_NORM`, and every
-    guard of a hypothesis it applies is discharged by ``omega``.
-
-    ``finder`` is the certificate hook (:data:`lanky.induction.Finder`),
-    lanky's search (:func:`lanky.induction.find_certificate`) by default. A
-    script is written for each order and step for which it gives a
-    certificate for every case, in the order they are tried; lanky's search
-    checks its certificates as polynomial identities first, so it gives at
-    most one, while a plugin's hook may answer for a step it does not mean
-    (:attr:`lanky.induction.Case.step` says which), and Lean is the judge.
-
-    The search is Python, sympy's above all, and runs before any attempt, so
-    it is counted in the fact's budget (#83): ``until``, a time on
-    :func:`time.monotonic`'s clock, ends it, by an interval timer
-    (:func:`lanky.deadline.deadline`) where one can be set, and the scripts
-    written before then are kept.
-    """
+    """Strong induction on an order with each case closed by ``linear_combination`` certificates."""
     plan = _family_plan(statement)
     if plan is None:
         return []
@@ -1524,36 +1206,7 @@ def _combination(
 def tactic_ladder(
     statement: LeanStatement, finder: Finder | None = None, until: float | None = None
 ) -> list[str]:
-    """Every script the oracle tries, cheapest and most general first.
-
-    A statement printed in the Mathlib dialect gets the core ladder first, as
-    it stands but for the closers, and then Mathlib's attempts: the family
-    induction (:func:`family_induction_scripts`) and the exchange of finite
-    sums (:func:`sum_scripts`), which are written only for a statement of
-    their shape, the tactics in :data:`MATHLIB_TACTICS` on the whole goal, and
-    :func:`reduction_scripts`.
-    One that takes a complex logarithm or square root, which is one with side
-    conditions (:attr:`lanky.lean.LeanStatement.side_conditions`), gets two
-    more whole-goal attempts. ``Complex.exp_log`` holds for an argument that
-    is not zero, and ``simp`` shows one is not by its real and imaginary parts
-    (``Complex.ext_iff``), so that ``exp(log(x + 1j)) == x + 1j`` is proved.
-    ``simp`` does not read the hypotheses there, so the second attempt is the
-    same ``simp`` with a discharger that does, through the arithmetic tactics
-    (:data:`_NONZERO_CLOSERS`): ``exp(log(x + y * 1j)) == x + y * 1j`` under
-    ``y > 0``, and ``exp(log(x * x + 1 + 0j)) == x * x + 1 + 0j``.
-
-    A goal that is ``False`` under binders, which is what a question whether a
-    fact is vacuous asks (:data:`VACUITY_KINDS`), gets only the attempts that
-    can show ``False`` from the hypotheses (#83): no induction over a family,
-    on a recurrence or on a reduction's bound, none of which has an equation
-    to work on, and no whole-goal tactic that closes only an equation or an
-    order (:func:`_mathlib_tactics`).
-
-    ``until``, a time on :func:`time.monotonic`'s clock, ends the search for
-    the family induction's certificates (:func:`family_induction_scripts`)
-    and for the order of the sums (:func:`sum_scripts`), which are Python and
-    run here, before any attempt.
-    """
+    """Candidate tactic scripts for ``statement``, cheapest and most general first."""
     with dialect(statement.mathlib):
         names, _, _, _, _ = _goal_intro(statement)
     refuting = _goal_is_false(statement)
@@ -1642,21 +1295,7 @@ def _takes_parts(statement: LeanStatement) -> bool:
 
 
 def part_scripts(statement: LeanStatement) -> list[str]:
-    """The attempts at an identity that takes a complex number apart.
-
-    ``-beta * conj(alpha) * (1 / real(alpha * conj(alpha))) == -beta /
-    alpha`` is a complex division multiplied out by the conjugate, as a
-    kernel computes it with one real division. ``alpha * conj(alpha)`` is
-    ``normSq alpha`` cast into ``ℂ`` (``Complex.mul_conj``), whose real part
-    is itself; ``field_simp`` clears the divisions once it knows that cast is
-    not zero, which each hypothesis ``z ≠ 0`` of a complex ``z`` gives
-    (``Complex.normSq_pos``); and the conjugate times ``alpha`` is
-    ``normSq alpha`` again, which leaves ``ring`` a polynomial identity. The
-    second attempt writes ``normSq`` as the sum of the squares of the parts,
-    for an identity of real and imaginary parts. Tried before Mathlib's
-    whole-goal tactics, none of which takes a conjugate apart; a statement
-    that takes no part does not get them.
-    """
+    """Scripts for identities taking complex numbers apart via ``Complex.normSq``."""
     norm_sq = statement.qualified("Complex.normSq")
     positive = statement.qualified("Complex.normSq_pos")
     mul_conj = statement.qualified("Complex.mul_conj")
@@ -1909,34 +1548,7 @@ _LEFT_OPEN = "not answered in the time the check that kept it had"
 
 
 class LeanOracle:
-    """Establish facts by proving them in Lean, with core Lean or with Mathlib.
-
-    A per-fact tactic override is possible through :attr:`tactics`, keyed by
-    fact id, for the statement whose proof the ladder cannot find: it is an
-    escape hatch and not the intended path, and the ledger records which script
-    closed the goal either way.
-
-    Which Lean is driven is read from ``LANKY_LEAN_MATHLIB`` when a session is
-    wanted, not when the oracle is built, because the registered oracle is
-    built when lanky is imported: unset, it is core Lean, exactly as it has
-    always been, and set, it is a session in the Mathlib project the variable
-    names (see :mod:`lanky.mathlib`). Each mode keeps its own session. An
-    oracle given a ``session`` uses that one, in whichever mode it was made.
-
-    Each attempt has its timeout, and the ladder as a whole has a budget
-    (#83): a statement no attempt fits used to pay for every attempt, each up
-    to the timeout, and in Mathlib mode that was minutes. The budget is
-    ``budget`` seconds for a claim (``LANKY_LEAN_BUDGET``, by default
-    :data:`DEFAULT_BUDGET`), and ``vacuity_budget`` for a question whether a
-    fact is vacuous (``LANKY_LEAN_VACUITY_BUDGET``, by default
-    :data:`DEFAULT_VACUITY_BUDGET`), whose answer is almost always no. It
-    counts the search for an induction's certificates, the side conditions
-    and the attempts, and starts once the REPL is running, so that starting
-    it, which imports Mathlib, is counted against no fact. An attempt is
-    given what is left of it where that is less than its timeout, and when
-    nothing is left the ladder stops, and the fact says after how many of its
-    attempts. ``0`` is no budget.
-    """
+    """Establish facts by proving them in Lean (core Lean or Mathlib)."""
 
     name = "lean"
 
@@ -1948,39 +1560,36 @@ class LeanOracle:
         vacuity_budget: float | None = None,
     ) -> None:
         self.timeout = timeout
-        #: Seconds for the ladder of a claim; ``None`` reads ``LANKY_LEAN_BUDGET``.
         self.budget = budget
-        #: Seconds for the ladder of a question whether a fact is vacuous;
-        #: ``None`` reads ``LANKY_LEAN_VACUITY_BUDGET``.
         self.vacuity_budget = vacuity_budget
         self._pinned = session
         self._sessions: dict[str | None, LeanSession] = {}
-        #: ``fact id -> tactic script``, consulted before the ladder.
         self.tactics: dict[str, str] = {}
         self.side_tactics: dict[str, dict[int, str]] = {}
-        #: ``fact id -> certificate hook``, asked by the family induction in
-        #: place of lanky's search (see :func:`use_certificate`).
         self.certificates: dict[str, Finder] = {}
-        #: ``fact id -> reason``, for the facts this oracle leaves to the
-        #: oracles after it without trying them (see :func:`decline`).
         self.declines: dict[str, str] = {}
-        #: Where Lean's answers about obligations are kept (:class:`ProofCache`);
-        #: read from the environment when the first obligation is checked.
         self.proofs: ProofCache | None = None
-        #: The version of the ``lean`` on the ``PATH``, asked once, which keys
-        #: the cache before a session has started (:meth:`_cache_version`).
         self._on_path: tuple[str] | None = None
-        #: The ``as_cited`` text of every claim this oracle proved, by fact
-        #: id, which a part that cites the claim restates (:mod:`lanky.citations`).
         self.proved_texts = ProvedTexts()
+
+    def _decline(self, fact: Fact, reason: str, **extra: Any) -> Fact:
+        return fact.with_status(
+            fact.status, lean_declined=reason, declined=f"{self.name}: {reason}", **extra
+        )
+
+    def _ensure_cache(self) -> ProofCache:
+        if self.proofs is None:
+            self.proofs = ProofCache(default_proof_cache_dir())
+        return self.proofs
+
+    def _cache_key(self, session: LeanSession) -> str | None:
+        if session.mathlib is not None:
+            return _mathlib_key(session.mathlib)
+        return session.version if self._pinned is not None else self._cache_version()
 
     @property
     def session(self) -> LeanSession:
-        """The session for the mode in effect, taken the first time it is asked for.
-
-        It is the process's (:func:`_shared_session`), which every oracle not
-        handed one shares, and asks with its own timeout.
-        """
+        """The active :class:`LeanSession` for the current mode."""
         if self._pinned is not None:
             return self._pinned
         project = mathlib_mode.project_directory()
@@ -1991,31 +1600,17 @@ class LeanOracle:
         return session
 
     def _core_first(self) -> LeanSession:
-        """The first session of the core pool: the oracle's own, or core Lean's for Mathlib's.
-
-        A part is integer arithmetic, and a twin of a Mathlib session would
-        import Mathlib again for every part.
-        """
         session = self.session
         if session.mathlib is None:
             return session
         core = self._sessions.get(None)
         if core is None:
             core = self._sessions[None] = _shared_session(None)
-        if session is not self._pinned:
-            core.timeout = self.timeout
-        else:
-            core.timeout = session.timeout
+        core.timeout = self.timeout if session is not self._pinned else session.timeout
         return core
 
     @property
     def _pool(self) -> list[LeanSession]:
-        """The core sessions an obligation's parts are checked in, at once; empty before any.
-
-        The first is set up, and the others are its twins
-        (:meth:`LeanSession.twin`). Shared with every oracle that shares the
-        first, and each asks with its own timeout.
-        """
         first = self._core_first()
         pool = first._pool or []
         for session in pool[1:]:
@@ -2023,13 +1618,7 @@ class LeanOracle:
         return pool
 
     def close(self) -> None:
-        """Stop every REPL this oracle took: its sessions, and the twins of each.
-
-        They are the process's (:func:`_shared_session`), and the next oracle
-        that asks starts them again; a pool keeps its first session. A test
-        module's oracle is closed by its fixture, so the REPLs it opened do
-        not outlive it.
-        """
+        """Stop every REPL opened by this oracle."""
         taken = [*self._sessions.values()]
         if self._pinned is not None:
             taken.append(self._pinned)
@@ -2043,32 +1632,14 @@ class LeanOracle:
 
     @session.setter
     def session(self, session: LeanSession) -> None:
-        """Pin a session, as passing one to the constructor does.
-
-        ``session`` was a plain attribute before Mathlib mode, and code that
-        assigns one keeps working: the oracle uses it whatever the variable says.
-        """
         self._pinned = session
 
     def trust_class(self) -> str:
-        """Lean's kernel checks the proof, the strongest evidence lanky has."""
+        """Lean's kernel checks the proof (``"kernel"``)."""
         return "kernel"
 
     def availability(self) -> tuple[bool, str]:
-        """Whether Lean can be driven from here, and the one-line reason if not.
-
-        The question asked here is the cheap one, and the reason says so: until
-        a fact has been offered, nothing has tried to build the REPL, so the
-        honest answer is "available, untested". It names the Lean the REPL
-        would run, which is known without one (#152): ``LANKY_LEAN_VERSION``
-        when it pins one, else the ``lean`` on the ``PATH``, asked once, as the
-        proof cache's key is (:meth:`_cache_version`). Whether the REPL can
-        actually be built is discovered on the first fact and remembered, and
-        from then on this line names either the Lean version in use or the
-        reason there is none. In Mathlib mode the project is looked at too,
-        which is cheap: the Lean is the project's toolchain, the line names the
-        Mathlib it pins, and the full revision once the session is open.
-        """
+        """Whether Lean can be driven here, and the one-line reason if not."""
         if os.environ.get("LANKY_LEAN_DISABLE"):
             return False, "disabled by LANKY_LEAN_DISABLE"
         if shutil.which("lean") is None:
@@ -2088,12 +1659,6 @@ class LeanOracle:
 
     @staticmethod
     def _mathlib_availability(session: LeanSession) -> tuple[bool, str]:
-        """:meth:`availability` for a Mathlib session.
-
-        A ``LANKY_LEAN_VERSION`` that is not the project's toolchain is the
-        reason the session will refuse to start (:meth:`LeanSession.start`),
-        and is said here already, rather than a Lean the REPL will not run.
-        """
         assert session.mathlib is not None
         if session.error is not None:
             return False, session.error
@@ -2109,7 +1674,6 @@ class LeanOracle:
                     f"{session.mathlib} runs Lean {version}"
                 )
             revision = mathlib_mode.revision(session.mathlib)
-            # the tag alone: the commit it stands for is in the open session's line
             tag = revision.split(" (", 1)[0] if revision else None
             lean = f"Lean {version}, " if version else ""
             mathlib = f"Mathlib {tag}" if tag else "Mathlib"
@@ -2140,18 +1704,10 @@ class LeanOracle:
             self.side_tactics.pop(fact_id, None)
 
     def can_establish(self, fact: Fact, /) -> bool:
-        """Whether the fact's statement lands in the fragment the session can read.
-
-        Honesty here is what makes the ladder of oracles work: a reduction or a
-        real-valued claim is declined at once by core Lean and reaches the
-        property tester with nothing wasted. In Mathlib mode both are printed
-        (see :mod:`lanky.lean`), and what is still declined is declined the
-        same way.
-        """
+        """Whether ``fact`` lands in the active Lean fragment or offers a Lean obligation."""
         if fact.term is None:
             return False
         if callable(getattr(fact.term, "lean_obligation", None)):
-            # a plugin's claim, stated for Lean when Lean is asked (lanky.obligations)
             return True
         try:
             claim_statement(fact, self._mathlib())
@@ -2160,22 +1716,7 @@ class LeanOracle:
         return True
 
     def not_taken(self, fact: Fact, /) -> dict[str, Any]:
-        """Why :meth:`can_establish` said no to ``fact``, as provenance for it (#132).
-
-        A claim whose statement the printer declines in the session's
-        dialect, core Lean's or Mathlib's, is not offered to Lean, and its
-        row reads ``tested`` or ``assumed`` with nothing saying that Lean was
-        not asked, or why: ``flattening`` in ``examples/sum_factorization.py``
-        applies a family at ``i // n**2`` of a variable ``n``, which the
-        printer declines, and the reason was in the example's docstring
-        alone. The check records what this gives (:func:`lanky.check.establish`):
-        the printer's reason as ``lean_declined``, which ``lanky check
-        --verbose`` prints as Lean's reason for not being asked
-        (:func:`lanky.cli.report_unproved`) and ``--show-lean`` beside a
-        statement it can print. A printer that fails on the statement
-        otherwise is named with what it raised. Nothing for a fact with no
-        term, or a plugin's claim, which Lean always takes.
-        """
+        """Provenance explaining why :meth:`can_establish` declined ``fact``."""
         if fact.term is None or callable(getattr(fact.term, "lean_obligation", None)):
             return {}
         try:
@@ -2191,42 +1732,7 @@ class LeanOracle:
         return {}
 
     def missing(self, fact: Fact, /) -> tuple[str, ...]:
-        """What this machine lacks for Lean to be asked to prove ``fact``; ``()`` for nothing.
-
-        ``lanky check`` says it under the table, with the command that
-        installs each (:func:`lanky.cli.report_missing`), so that a row
-        left ``assumed`` or ``decided`` where Lean would have proved it does
-        not read as a claim nothing can prove. The pieces come in the order
-        they are installed:
-
-        ``"lean"``
-            Lean cannot be driven from here (:meth:`availability`), and
-            ``fact`` is one it would be asked about and has something to
-            check in: a statement the printer states in either dialect, or a
-            plugin's claim whose obligation has parts (:mod:`lanky.obligations`;
-            one the plugin states for its own solver only is not counted,
-            since Lean would not prove it either).
-        ``"mathlib"``
-            ``fact`` is a statement only Lean with Mathlib can state, and no
-            Mathlib project is set (``LANKY_LEAN_MATHLIB``): the printer
-            declines it in core Lean and states it with Mathlib, or a part of
-            a plugin's claim is about real numbers (:attr:`Part.mathlib
-            <lanky.obligations.Part.mathlib>`).
-        ``"cas"``
-            Lean has Mathlib and did not prove ``fact``, an induction over
-            families (:func:`induction_over_families`), and sympy, which finds
-            the steps Lean checks (:mod:`lanky.induction`), does not import.
-
-        A fact proved, certified or refuted lacks nothing, and so do a
-        claim's reading, an axiom, a fact with no term, a claim whose reading
-        is refuted (``unfaithful``, offered to no oracle) and one Lean is
-        told to decline (:attr:`declines`), which Lean is not asked about.
-        ``LANKY_LEAN_DISABLE`` is read as a machine without Lean,
-        so that a CI job that sets it prints what such a machine prints.
-        What a fact lacks is read from its statement and not from the
-        machine, but for whether Lean and Mathlib are there, so the same
-        rows are named with Lean as without it.
-        """
+        """Components (``"lean"``, ``"mathlib"``, ``"cas"``) missing to prove ``fact``."""
         settled = (Status.PROVED, Status.CERTIFIED, Status.REFUTED)
         if fact.status in settled or fact.is_reading or fact.is_cited or fact.term is None:
             return ()
@@ -2236,11 +1742,10 @@ class LeanOracle:
         with_mathlib = mathlib_mode.project_directory() is not None
         if callable(getattr(fact.term, "lean_obligation", None)):
             if available:
-                # Lean was asked, and said whether it needs Mathlib
                 return ("mathlib",) if fact.provenance.get("lean_needs_mathlib") else ()
             try:
                 obligation = obligation_of(fact.term)
-            except Exception:  # noqa: BLE001 - a plugin's failure is said when Lean is asked
+            except Exception:  # noqa: BLE001
                 return ()
             if obligation is None or obligation.declined or not obligation.parts:
                 return ()
@@ -2270,14 +1775,7 @@ class LeanOracle:
         return tuple(needs)
 
     def remedy(self, piece: str, /) -> str:
-        """The command that installs a piece :meth:`missing` names; empty when there is none.
-
-        ``"lean"`` is the extra and the toolchain, whichever of the two is
-        not there, and both where ``LANKY_LEAN_DISABLE`` is set, which reads
-        as a machine with neither; a Lean that is installed and could not be
-        started has no command, and its reason, which :meth:`availability`
-        gives, says why.
-        """
+        """One-line installation command for a missing piece named by :meth:`missing`."""
         if piece == "lean":
             disabled = bool(os.environ.get("LANKY_LEAN_DISABLE"))
             steps = []
@@ -2299,22 +1797,9 @@ class LeanOracle:
         return ""
 
     def _mathlib(self) -> bool:
-        """Whether the session in effect has Mathlib."""
         return self.session.mathlib is not None
 
     def _budget(self, fact: Fact) -> float | None:
-        """The seconds the ladder may take over ``fact``; ``None`` for no budget.
-
-        Read when the fact is offered, so that a variable set after lanky is
-        imported counts.
-
-        Raises:
-            ValueError: If the variable, or the budget the oracle was made
-                with, is not a finite number, ``nan`` and ``inf`` included,
-                which :meth:`establish` declines the fact for, saying so: a
-                budget that is no number would be no budget, and the ladder
-                would run unbounded where a bound was asked for.
-        """
         vacuity = fact.kind in VACUITY_KINDS
         given = self.vacuity_budget if vacuity else self.budget
         if given is not None and not math.isfinite(given):
@@ -2339,44 +1824,11 @@ class LeanOracle:
         return given if given > 0 else None
 
     def establish(self, fact: Fact, /) -> Fact | None:
-        """Try the ladder; ``PROVED`` on success, the fact unchanged otherwise.
-
-        A statement the printer declines, or a Lean that cannot be driven, is
-        returned with the reason as ``lean_declined`` and as the standard
-        ``declined`` (see :func:`lanky.cli.decline_lines`). :meth:`can_establish`
-        asks the printer first, so a check reaches this only when the two are
-        called apart. So is a statement whose side conditions Lean cannot
-        prove (:meth:`_side_conditions`), which are tried before the ladder.
-
-        A proof records its tactic, the Lean version, and as ``lean_source``
-        the file that replays it: the side conditions' theorems first, if the
-        statement has any, then the statement's, after ``import Mathlib`` in
-        Mathlib mode. The propositions the side conditions proved are listed
-        as ``lean_side_conditions``.
-
-        A fact of :mod:`lanky.known` is not sent up the ladder: its proof is
-        the one the library's table keeps (:mod:`lanky.oracles.known`),
-        screened for raw text first, as a script :func:`use_tactic` pins is
-        tried alone. A table proof the screen refuses declines the fact, with
-        the reason.
-
-        Lean's answer to each attempt is kept in the :class:`ProofCache`, as
-        an obligation's are, and a claim every answer of which is kept is
-        read back without starting a session (#118): the ladder is Python's,
-        the same each time for the same statement, and the key is the Lean
-        version a session would run, known without one (:meth:`_cache_version`,
-        and a Mathlib project's toolchain and revision). A claim on which the
-        budget ran out, or an attempt timed out, keeps where it stopped as
-        well (:meth:`_stopping`), so that the check after it, given no more
-        time, reads the same row back without a session (#134).
-        """
-        # a text kept from an earlier proof of this claim is kept again only if it is proved again
+        """Prove ``fact`` via Lean (cache, core routing, tactic ladder, or obligation parts)."""
         self.proved_texts.forget(fact.id)
         declined = self.declines.get(fact.id)
         if declined is not None:
-            return fact.with_status(
-                fact.status, lean_declined=declined, declined=f"{self.name}: {declined}"
-            )
+            return self._decline(fact, declined)
         if callable(getattr(fact.term, "lean_obligation", None)):
             return self._establish_obligation(fact)
         session = self.session
@@ -2385,34 +1837,17 @@ class LeanOracle:
             proved = self._establish_claim(fact, core)
             if proved.status is Status.PROVED:
                 return proved
-            # not proved by core Lean: Mathlib's ladder, as it always was
             self.proved_texts.forget(fact.id)
         return self._establish_claim(fact, session)
 
     def _core_route(self, fact: Fact, session: LeanSession) -> LeanSession | None:
-        """The core session a claim is tried in first when Mathlib is set, or ``None``.
-
-        A claim of integer arithmetic, one core Lean states, was proved in a
-        Mathlib session when Mathlib was set, and elaborating it among
-        Mathlib's lemmas cost three times what core Lean takes. Such a claim
-        is tried in core Lean first, in core Lean's dialect, and its answers
-        are kept under core Lean's version, as on a machine without Mathlib;
-        one core Lean does not prove goes up Mathlib's ladder as before, so
-        nothing Mathlib proves is lost. Not routed: an oracle handed a
-        session (that Lean answers), a question whether a claim is vacuous
-        (almost always no, and asked of every claim), a claim given a script
-        (:func:`use_tactic`), a certificate hook, or a proof from
-        :mod:`lanky.known`, which are written for the dialect they name, and
-        a statement with side conditions. The ``as_cited`` text a core proof
-        keeps is core Lean's, which Mathlib reads the same: ``Int`` is ``ℤ``;
-        floor division and remainder by a positive literal print as ``/`` and
-        ``%`` (with ``: ℤ`` in Mathlib), which round down for a positive
-        divisor, and by anything else as ``Int.fdiv`` and ``Int.fmod`` in both.
-        """
         if session.mathlib is None or session is self._pinned or fact.kind in VACUITY_KINDS:
             return None
-        pinned = self.side_tactics.get(fact.id) or fact.id in self.certificates
-        if pinned or fact.id in self.tactics:
+        if (
+            self.side_tactics.get(fact.id)
+            or fact.id in self.certificates
+            or fact.id in self.tactics
+        ):
             return None
         try:
             if known_proof(fact) is not None:
@@ -2420,102 +1855,67 @@ class LeanOracle:
             statement = claim_statement(fact, False)
         except (UnsupportedTerm, ValueError):
             return None
-        if statement.side_conditions:
-            return None
-        return self._core_first()
+        return None if statement.side_conditions else self._core_first()
 
     def _establish_claim(self, fact: Fact, session: LeanSession) -> Fact:
-        """:meth:`establish` for a claim of lanky's own, in ``session``'s dialect."""
         mathlib = session.mathlib is not None
         try:
             statement = claim_statement(fact, mathlib)
         except UnsupportedTerm as exc:
-            return fact.with_status(
-                fact.status, lean_declined=str(exc), declined=f"{self.name}: {exc}"
-            )
+            return self._decline(fact, str(exc))
         available, reason = self.availability()
         if not available:
-            return fact.with_status(
-                fact.status, lean_declined=reason, declined=f"{self.name}: {reason}"
-            )
+            return self._decline(fact, reason)
         try:
             budget = self._budget(fact)
         except ValueError as exc:
-            return fact.with_status(
-                fact.status, lean_declined=str(exc), declined=f"{self.name}: {exc}"
-            )
+            return self._decline(fact, str(exc))
         until = None if budget is None else time.monotonic() + budget
-        if self.proofs is None:
-            self.proofs = ProofCache(default_proof_cache_dir())
-        # the ladder is Python's, and the same whether Lean is asked or the cache
+        self._ensure_cache()
         pins = self.side_tactics.get(fact.id, {})
         for index, script in pins.items():
             said = refused_account(script)
             if said is not None:
-                return fact.with_status(
-                    fact.status, lean_declined=said["reason"],
-                    declined=f"{self.name}: {said['reason']}", tactic_refused=said,
-                )
+                return self._decline(fact, said["reason"], tactic_refused=said)
             if index >= len(statement.side_conditions):
                 count = len(statement.side_conditions)
-                reason = f"pinned side condition {index} exceeds the statement's {count} conditions"
-                return fact.with_status(
-                    fact.status, lean_declined=reason, declined=f"{self.name}: {reason}"
+                return self._decline(
+                    fact,
+                    f"pinned side condition {index} exceeds the statement's {count} conditions",
                 )
         override = self.tactics.get(fact.id)
         library = False
         if override is None:
-            # a fact of lanky.known is proved by its proof in the table
             try:
                 override = known_proof(fact)
             except ValueError as exc:
-                return fact.with_status(
-                    fact.status, lean_declined=str(exc), declined=f"{self.name}: {exc}"
-                )
+                return self._decline(fact, str(exc))
             library = override is not None
         if override is not None:
             refused = refusal(override, library=library)
             if refused is not None:
-                why, fix = refused
+                why, _fix = refused
                 if library:
-                    reason = f"the library proof kept for it is not sent to Lean: {why}"
-                    return fact.with_status(
-                        fact.status, lean_declined=reason, declined=f"{self.name}: {reason}"
+                    return self._decline(
+                        fact, f"the library proof kept for it is not sent to Lean: {why}"
                     )
-                # a script use_tactic gave: lanky check names it, with the fix (report_refused)
                 said = refused_account(override)
                 assert said is not None
-                return fact.with_status(
-                    fact.status,
-                    lean_declined=said["reason"],
-                    declined=f"{self.name}: {said['reason']}",
-                    tactic_refused=said,
-                )
+                return self._decline(fact, said["reason"], tactic_refused=said)
             ladder = [override]
         else:
             try:
                 ladder = tactic_ladder(statement, self.certificates.get(fact.id), until)
             except ValueError as exc:
-                return fact.with_status(
-                    fact.status, lean_declined=str(exc), declined=f"{self.name}: {exc}"
-                )
-        if mathlib:
-            key = _mathlib_key(session.mathlib)
-        elif self._pinned is not None:
-            # a session handed to the oracle is the Lean that answers
-            key = session.version
-        else:
-            key = self._cache_version()
+                return self._decline(fact, str(exc))
+        key = self._cache_key(session)
         if key is not None:
             kept = self._claim_from_cache(fact, statement, ladder, key, budget)
             if kept is not None:
                 return kept
         if not session.ready():
             return fact.with_status(fact.status, lean_tried=0, lean_reason=session.error)
-        # the budget is Lean's, from now: starting the REPL, or importing
-        # Mathlib, does not count against it (LeanSession.ready)
         until = None if budget is None else time.monotonic() + budget
-        # the attempts that went unanswered for want of time (#134)
         short: list[str] = []
         proved: str | None = None
         outcome: dict[str, Any] | None
@@ -2578,33 +1978,15 @@ class LeanOracle:
         return self._proved_claim(fact, statement, proved, source, conditions, session.version)
 
     def written(self, source: str, fact: Fact | None = None) -> tuple[dict | None, str, bool]:
-        """What Lean says of a written proof's command: ``(record, reason, cached)``.
-
-        A theorem whose body is a proof is checked in one Lean command
-        (:mod:`lanky.proofs`), sent here through this oracle's session, in
-        the dialect it runs, under its budget for a claim (``fact`` gives
-        it, as for the ladder), and kept in the proof cache by its source
-        with every message and where it is (:meth:`ProofCache.said`), so a
-        warm check starts no Lean. ``record`` is what
-        :meth:`LeanSession.said` gives, and ``None`` when Lean did not
-        answer: Lean is not available here, the REPL could not start, or
-        the command ran past its time, which ``reason`` then says.
-        ``cached`` says whether the record was read back.
-        """
+        """Check compiled written proof ``source``; return ``(record, reason, cached)``."""
         available, reason = self.availability()
         if not available:
             return None, reason, False
         session = self.session
-        if self.proofs is None:
-            self.proofs = ProofCache(default_proof_cache_dir())
-        if session.mathlib is not None:
-            key = _mathlib_key(session.mathlib)
-        elif self._pinned is not None:
-            key = session.version
-        else:
-            key = self._cache_version()
+        cache = self._ensure_cache()
+        key = self._cache_key(session)
         if key is not None:
-            kept = self.proofs.said(key, source)
+            kept = cache.said(key, source)
             if kept is not None:
                 return kept, "", True
         if not session.ready():
@@ -2620,7 +2002,7 @@ class LeanOracle:
         if record is not None:
             answered = self._answer_key(session)
             if answered is not None:
-                self.proofs.keep_said(answered, source, record)
+                cache.keep_said(answered, source, record)
         return record, reason, False
 
     def _stopping(
@@ -2633,16 +2015,6 @@ class LeanOracle:
         short: list[str],
         outcome: dict | None,
     ) -> Fact:
-        """``fact`` with ``outcome``, kept as where the claim stopped when its time ran out.
-
-        ``short`` holds the attempts that went unanswered for want of time,
-        none when Lean answered every attempt it was asked, which the cache
-        holds. Otherwise the cache keeps ``outcome`` as what the claim came to
-        with this much time (:meth:`ProofCache.stop`), so that a check after
-        this one reads it back without Lean (:meth:`_claim_from_cache`).
-        ``None`` is a claim proved after an attempt that timed out: the proof
-        is a kept answer, and the record only says which attempts were not.
-        """
         if short and self.proofs is not None:
             key = self._answer_key(session)
             if key is not None:
@@ -2664,17 +2036,8 @@ class LeanOracle:
         conditions: list[str],
         version: str | None,
     ) -> Fact:
-        """``fact`` proved by ``tactic``, with the file that replays the proof.
-
-        A claim's command proved its ``as_cited`` text too
-        (:attr:`lanky.lean.LeanStatement.as_cited`), which is kept, for the
-        parts that cite the claim (:mod:`lanky.citations`), and recorded as
-        ``lean_as_cited``.
-        """
         extra: dict[str, Any] = {}
         if statement.citable and fact.term is not None:
-            # kept only as the text the command that closed states, which on a
-            # warm check is the command the proof cache kept the answer for
             kept = self.proved_texts.record(
                 Proved(
                     fact.id,
@@ -2693,14 +2056,11 @@ class LeanOracle:
                 condition.proposition for condition in statement.side_conditions
             ]
         if statement.mathlib:
-            # the file that replays it, which the REPL command, run in the
-            # environment the import left, could not spell
             source = f"import Mathlib\n\n{source}"
             directory = self.session.mathlib
             extra["lean_mathlib"] = self.session.mathlib_revision or (
                 mathlib_mode.revision(directory) if directory else None
             )
-        # the proof said back in the claim's terms, for lanky check --proofs and --steps
         extra["found_proof"] = found_proof(
             fact, statement, tactic, given=fact.id in self.tactics
         )
@@ -2721,22 +2081,6 @@ class LeanOracle:
         key: str,
         budget: float | None = None,
     ) -> Fact | None:
-        """``fact`` as the kept answers settle it, or ``None`` if Lean has to be asked (#118).
-
-        The side conditions and the ladder are walked as :meth:`establish`
-        walks them, each attempt's answer read from the cache under ``key``:
-        the first attempt that closed proves the claim, and every attempt
-        kept as failed leaves it as Lean left it. An attempt the cache does
-        not hold, or a side condition no kept attempt proved, sends the
-        claim to Lean.
-
-        Unless a check given as much time as this one, ``budget`` and the
-        session's timeout, ran out of it on this claim, and the cache keeps
-        where it stopped (:meth:`ProofCache.stopped`, #134): the attempts the
-        cache does not hold are then the ones that check left unanswered, and
-        are passed over, and a claim no kept answer proves is left as that
-        check left it, in its words.
-        """
         cache = self.proofs
         if cache is None:
             return None
@@ -2744,7 +2088,6 @@ class LeanOracle:
         stop: dict | None | bool = False
 
         def read(source: str) -> tuple[bool, str] | None:
-            """The kept answer; ``None`` for one the stop record passes over."""
             nonlocal stop
             kept = cache.get(key, source)
             if kept is not None:
@@ -2756,12 +2099,8 @@ class LeanOracle:
             return None
 
         def stopped() -> Fact | None:
-            """The claim as the check that stopped left it, if it was left open."""
             fields = stop.get("fields") if isinstance(stop, dict) else None
-            if not isinstance(fields, dict):
-                # it was proved by an answer the cache no longer holds
-                return None
-            return fact.with_status(fact.status, **fields)
+            return fact.with_status(fact.status, **fields) if isinstance(fields, dict) else None
 
         try:
             conditions: list[str] = []
@@ -2776,11 +2115,7 @@ class LeanOracle:
                 if closing is None:
                     if stop:
                         return stopped()
-                    # every attempt kept as failed: the decline Lean gave
-                    reason = _side_condition_reason(condition)
-                    return fact.with_status(
-                        fact.status, lean_declined=reason, declined=f"{self.name}: {reason}"
-                    )
+                    return self._decline(fact, _side_condition_reason(condition))
                 conditions.append(closing)
             last = ""
             for tactic in ladder:
@@ -2811,19 +2146,6 @@ class LeanOracle:
         until: float | None = None,
         short: list[str] | None = None,
     ) -> tuple[list[str], str | None]:
-        """Prove a statement's side conditions, before the statement itself is tried.
-
-        A side condition is what makes the printed statement mean in Lean what
-        the lanky one means in Python: that the argument of a complex logarithm
-        or square root is off its branch cut (see :mod:`lanky.lean`). Each is
-        tried with :data:`SIDE_CONDITION_TACTICS`. The sources that proved them
-        come back, to be kept with the proof, or, at the first one no attempt
-        closes, why the statement is declined: a proof of it would be a proof
-        of what Lean reads on the cut, which is not what Python computes there.
-        ``until`` is the end of the fact's budget, which they count against,
-        and an attempt that went unanswered for want of time is added to
-        ``short`` (see :meth:`_stopping`).
-        """
         session = self.session
         proved: list[str] = []
         for index, condition in enumerate(statement.side_conditions):
@@ -2849,47 +2171,9 @@ class LeanOracle:
     # {{{ obligations
 
     def _establish_obligation(self, fact: Fact) -> Fact:
-        """Check the claim a plugin states for Lean (:mod:`lanky.obligations`).
-
-        Every part is proved on its own, ``omega`` first and then with the
-        part's hints, the parts at once in a pool of sessions
-        (``LANKY_LEAN_JOBS``, up to four), each attempt within the oracle's
-        timeout and all of them within the fact's budget, as the ladder's
-        are. When every part is proved the fact is ``proved`` by ``lean``,
-        resting besides on what the obligation names as its hypotheses, and
-        its provenance has the file that replays the proof (``lean_source``),
-        a record of each part (``lean_parts``: how it was proved, in how many
-        seconds, and whether the answer was read from the
-        :class:`ProofCache`), and the solver that decided it and found the
-        hints (``lean_decider``). When a part is not, the fact is returned as
-        it was handed, with ``lean_reason`` naming the parts and why, and the
-        oracles after Lean decide it as they would have: a fact the plugin's
-        solver decides is ``decided`` with the reason Lean did not prove it.
-
-        A claim the solver refuted comes with its counterexample, and is not
-        offered to Lean as a claim: Lean proves the part false at the point
-        instead, and the fact keeps its status with ``lean_counterexample``
-        saying whether Lean confirmed it, and ``lean_refuted_by`` how, when it
-        did (see :meth:`_check_counterexample`).
-        A fact already ``refuted`` whose obligation has no counterexample is
-        not offered either, and keeps its status: Lean only ever checks a
-        refutation, and never turns one into a proof.
-
-        The :class:`ProofCache` is read first, and no session is started when
-        it answers for every part (#118): a file checked again sends the same
-        declarations, so a warm check reads every answer back, and starting
-        the REPL to ask nothing was most of what a warm check cost. The cache
-        is keyed by the Lean version as well as the source, and the version
-        is the one the session would run (:meth:`_cache_version`), read
-        without starting it; a part about reals is kept under the Mathlib
-        project's toolchain and revision, read from its files
-        (:func:`_mathlib_key`). A part with an attempt the cache does not hold
-        sends the whole obligation to the sessions, which read the cache in
-        their turn.
-        """
         try:
             obligation = obligation_of(fact.term)
-        except Exception as exc:  # noqa: BLE001 - a plugin's failure declines one fact
+        except Exception as exc:  # noqa: BLE001
             obligation = None
             reason = f"the claim could not be stated for Lean ({type(exc).__name__}: {exc})"
         else:
@@ -2897,12 +2181,8 @@ class LeanOracle:
         if obligation is not None and obligation.declined:
             reason = obligation.declined
         if obligation is None or obligation.declined or not obligation.parts:
-            return fact.with_status(
-                fact.status, lean_declined=reason, declined=f"{self.name}: {reason}"
-            )
+            return self._decline(fact, reason)
         if fact.status is Status.REFUTED and obligation.counterexample is None:
-            # a refuted claim is checked at its counterexample, never proved: a
-            # proof of its parts would read proved where the solver refuted it
             return fact.with_status(
                 fact.status,
                 lean_counterexample=(
@@ -2912,10 +2192,9 @@ class LeanOracle:
             )
         available, why = self.availability()
         if not available:
-            return fact.with_status(fact.status, lean_declined=why, declined=f"{self.name}: {why}")
+            return self._decline(fact, why)
         counter = obligation.counterexample
         if counter is not None:
-            # Only the part named by the counterexample is checked.
             refuted = next((p for p in obligation.parts if p.name == counter.part), None)
             reals = refuted is not None and bool(getattr(refuted, "mathlib", False))
         else:
@@ -2925,23 +2204,13 @@ class LeanOracle:
                 "the claim is about real numbers, which core Lean does not have; "
                 "where Mathlib is (LANKY_LEAN_MATHLIB), Lean checks it"
             )
-            return fact.with_status(
-                fact.status,
-                lean_declined=reason,
-                lean_needs_mathlib=True,
-                declined=f"{self.name}: {reason}",
-            )
+            return self._decline(fact, reason, lean_needs_mathlib=True)
         try:
             budget = self._budget(fact)
         except ValueError as exc:
-            return fact.with_status(
-                fact.status, lean_declined=str(exc), declined=f"{self.name}: {exc}"
-            )
-        if self.proofs is None:
-            self.proofs = ProofCache(default_proof_cache_dir())
+            return self._decline(fact, str(exc))
+        self._ensure_cache()
         owner = fact.owner or fact.id
-        # a part about reals is kept under the Mathlib project's key, the
-        # others under the core version, both known without a session
         directory = self.session.mathlib if reals else None
         version = self._cache_version()
         real_key = _mathlib_key(directory) if reals else None
@@ -2949,8 +2218,6 @@ class LeanOracle:
         pending = obligation.parts
         cached: list[dict | None] = [None] * len(pending)
         if counter is not None:
-            # every answer from the cache, or none: no session is started
-            # (#118); one about reals is kept under the Mathlib project's key
             key = real_key if reals else version
             if key is not None:
                 found = self._check_counterexample(fact, obligation, owner, None, key, budget)
@@ -2967,10 +2234,8 @@ class LeanOracle:
                 if reals:
                     version = mathlib_mode.toolchain(directory) if directory else None
         if records is None:
-            # the core pool only for a part of core Lean's, or a counterexample to one
             if counter is not None:
-                core = not reals
-                on_reals = reals
+                core, on_reals = not reals, reals
             else:
                 core = any(not getattr(part, "mathlib", False) for part in pending)
                 on_reals = any(getattr(part, "mathlib", False) for part in pending)
@@ -2984,7 +2249,6 @@ class LeanOracle:
                 else sum(bool(getattr(part, "mathlib", False)) for part in pending)
             )
             if on_reals and not self._ready_mathlib_workers(real_count):
-                # Mathlib is imported before the budget starts, not inside it
                 return fact.with_status(
                     fact.status, lean_tried=0, lean_reason=self.session.error
                 )
@@ -2993,7 +2257,7 @@ class LeanOracle:
                 checked = self._check_counterexample(
                     fact, obligation, owner, until, budget=budget
                 )
-                assert checked is not None  # a session answers or says why not
+                assert checked is not None
                 return checked
             fresh = iter(self._check_parts(pending, owner, until, budget))
             records = [next(fresh) if record is None else record for record in cached]
@@ -3001,10 +2265,7 @@ class LeanOracle:
                 version = self.session.version or mathlib_mode.toolchain(directory)
             else:
                 version = sessions[0].version
-        common: dict[str, Any] = {
-            "lean_parts": records,
-            "lean_version": version,
-        }
+        common: dict[str, Any] = {"lean_parts": records, "lean_version": version}
         printed = sorted(
             {
                 str(note.get("theorem"))
@@ -3014,7 +2275,6 @@ class LeanOracle:
             }
         )
         if printed:
-            # cited claims with no text Lean proved, restated as they always were
             common["lean_restated_by_printer"] = printed
         if obligation.decider:
             common["lean_decider"] = obligation.decider
@@ -3027,7 +2287,6 @@ class LeanOracle:
         if all(record.get("proved") for record in records):
             source = "\n".join(record["source"] for record in records)
             if reals:
-                # the file that replays it imports Mathlib first
                 source = f"import Mathlib\n\n{source}"
             result = fact.with_status(
                 Status.PROVED,
@@ -3042,17 +2301,16 @@ class LeanOracle:
                     rests_on=tuple(dict.fromkeys((*fact.rests_on, *obligation.rests_on))),
                 )
             return result
-        said = _missed_text(records)
-        return fact.with_status(fact.status, lean_tried=len(records), lean_reason=said, **common)
+        return fact.with_status(
+            fact.status, lean_tried=len(records), lean_reason=_missed_text(records), **common
+        )
 
     def _pool_error(self) -> str:
-        """Why the first session of the pool did not start."""
         if self._pool and self._pool[0].error:
             return self._pool[0].error
         return "no Lean session could be started"
 
     def _ready_mathlib_workers(self, count: int) -> bool:
-        """Import Mathlib before the proof budget starts, bounded by the job limit."""
         first = self.session
         if not first.ready():
             return False
@@ -3074,12 +2332,6 @@ class LeanOracle:
         return True
 
     def _part_sessions(self) -> list[LeanSession]:
-        """The pool's sessions, the first of them running; empty when it will not start.
-
-        The first is the oracle's own session when that is a core one, and
-        core Lean's session of the process when the oracle runs Mathlib
-        (:meth:`_core_first`).
-        """
         first = self._core_first()
         pool = _pool_of(first)
         if not first.ready():
@@ -3089,19 +2341,6 @@ class LeanOracle:
         return pool
 
     def _cache_version(self) -> str | None:
-        """The Lean version the parts' answers are kept under, known without a session.
-
-        The version of the pool's running session, once there is one; before
-        that, the version a session would start with: ``LANKY_LEAN_VERSION``
-        when it pins one, the version an earlier session of this process
-        settled on, or the version of the ``lean`` on the ``PATH``, which is
-        what :func:`candidate_versions` tries first (#118). ``None`` when
-        none of them names a version, and the cache is then read by the
-        sessions alone. An answer kept under a version is one that version of
-        Lean gave, whichever version this process ends up running, so
-        reading it back is sound even where a session would fall back on
-        another toolchain.
-        """
         if self._pool and self._pool[0].server is not None:
             return self._pool[0].version
         pinned = os.environ.get("LANKY_LEAN_VERSION")
@@ -3121,13 +2360,6 @@ class LeanOracle:
         real_key: str | None = None,
         budget: float | None = None,
     ) -> list[dict | None]:
-        """Each cached part's record, with a ``None`` for each part that needs Lean.
-
-        A part about reals is read under ``real_key``, the Mathlib project's
-        (:func:`_mathlib_key`), the others under ``version``. ``budget`` is
-        the obligation's, for a part the cache keeps where it stopped
-        (:meth:`_part_from_cache`).
-        """
         records = []
         for part in parts:
             mathlib = bool(getattr(part, "mathlib", False))
@@ -3143,21 +2375,6 @@ class LeanOracle:
     def _part_from_cache(
         self, part: Any, owner: str, key: str, budget: float | None, timeout: float
     ) -> dict | None:
-        """One part's record read from the cache under ``key``, or ``None`` if it needs Lean.
-
-        As for a claim (:meth:`_claim_from_cache`, #134): an attempt the cache
-        does not hold needs Lean, unless the cache keeps where a check with
-        no less time stopped on this part (:meth:`ProofCache.stopped`). The
-        attempts it left unanswered are then passed over, and a part no kept
-        answer proves gets the record that check gave it.
-
-        The record is looked for once the part's attempts are read, under
-        the attempts the check reached (:meth:`_check_part`): the attempts
-        its fallback adds are among them when the last of the part's own was
-        answered and failed, and then the check that stopped reached them
-        too, since it had the same answers. A plugin whose fallback now gives other hints
-        finds no record, and Lean is asked them (#155).
-        """
         cache = self.proofs
         if cache is None:
             return None
@@ -3168,7 +2385,6 @@ class LeanOracle:
             found = cache.get(key, source)
             if found is not None:
                 return found[0], found[1], True, True
-            # passed over for now; without a record, Lean has to be asked
             passed = True
             return False, _LEFT_OPEN, True, False
 
@@ -3183,17 +2399,10 @@ class LeanOracle:
             return record
         stored = stop.get("record")
         if not isinstance(stored, dict) or stored.get("proved"):
-            # it was proved by an answer the cache no longer holds
             return None
         return {**stored, "cached": True}
 
     def _part_timeout(self, mathlib: bool) -> float:
-        """The timeout of each attempt at a part, as the session that checks it has it.
-
-        A part about reals is checked in the oracle's Mathlib session, and the
-        others in the core pool (:meth:`_part_sessions`), whose first session
-        is the oracle's own when that is a core one.
-        """
         if mathlib:
             return self.session.timeout
         if self._pool:
@@ -3204,14 +2413,6 @@ class LeanOracle:
     def _check_parts(
         self, parts: Any, owner: str, until: float | None, budget: float | None = None
     ) -> list[dict]:
-        """Check every part, in a pool of sessions; one record per part, in order.
-
-        A part about reals (:attr:`lanky.obligations.Part.mathlib`) is
-        checked in a pool of sessions of the configured Mathlib project, and
-        the others in the core pool. The two batches share one deadline and
-        at most one batch runs at a time. ``budget`` is the obligation's,
-        which ``until`` ends, for a part whose time ran out (:meth:`_checked`).
-        """
         records: dict[int, dict] = {}
         for mathlib in (True, False):
             indices = [
@@ -3236,7 +2437,6 @@ class LeanOracle:
         self, sessions: list[LeanSession], parts: list, owner: str,
         until: float | None, budget: float | None,
     ) -> list[dict]:
-        """Check parts in one environment, with an exclusive session for each active worker."""
         jobs = min(len(parts), _jobs())
         while sessions[0].mathlib is None and len(sessions) < jobs:
             try:
@@ -3271,14 +2471,6 @@ class LeanOracle:
         until: float | None,
         budget: float | None = None,
     ) -> dict:
-        """:meth:`_check_part` in ``session``, the cache read first.
-
-        A part an attempt at which went unanswered for want of time, or whose
-        budget ran out before every attempt was asked, is kept as where it
-        stopped (:meth:`ProofCache.stop`), with its record, so that a check
-        after this one gives it the same record without Lean
-        (:meth:`_part_from_cache`, #134).
-        """
         short = False
 
         def ask(source: str) -> tuple[bool, str, bool, bool]:
@@ -3290,7 +2482,7 @@ class LeanOracle:
 
         questions: list[str] = []
         record = self._check_part(part, owner, until, ask, questions)
-        assert record is not None  # a session answers every attempt, or says why not
+        assert record is not None
         if record.get("timed_out") and _spent(until):
             short = True
         if short and session.error is None and self.proofs is not None:
@@ -3302,17 +2494,7 @@ class LeanOracle:
     def _ask(
         self, session: LeanSession, source: str, until: float | None
     ) -> tuple[bool, str, bool, bool]:
-        """``(closed, detail, cached, answered)`` for one declaration, the cache first.
-
-        A Mathlib session's answers are kept under its Lean version and the
-        Mathlib revision it imported, apart from core Lean's. An answer of a
-        session whose version is not known is not kept, nor read: the key
-        would say nothing of which Lean gave it. A command that declares a
-        theorem and has no axiom audit is not sent (:data:`UNAUDITED`).
-        """
-
         if declares(source) and not audited(source):
-            # every command the oracle sends audits what it declares (lanky.audit)
             return False, UNAUDITED, False, True
         cache = self.proofs
         version = self._answer_key(session)
@@ -3321,7 +2503,6 @@ class LeanOracle:
             kept = cache.get(version, source)
             if kept is not None:
                 return kept[0], kept[1], True, True
-            # a part another session is asking the same of: its answer, once it is kept
             asking = cache.key(version, source)
             while asking is not None:
                 with _ASKING_LOCK:
@@ -3330,7 +2511,6 @@ class LeanOracle:
                         _ASKING[asking] = threading.Event()
                         break
                 if not asked.wait(None if until is None else max(0.0, until - time.monotonic())):
-                    # this part's budget ran out first: the session says so, as for any part
                     asking = None
                     break
                 kept = cache.get(version, source)
@@ -3338,7 +2518,6 @@ class LeanOracle:
                     return kept[0], kept[1], True, True
         try:
             closed, detail, answered = session.answer(source, until)
-            # the session may have started for this answer, and only now know it
             version = self._answer_key(session)
             if answered and cache is not None and version is not None:
                 cache.put(version, source, closed, detail)
@@ -3350,12 +2529,10 @@ class LeanOracle:
 
     @staticmethod
     def _answer_key(session: LeanSession) -> str | None:
-        """The key ``session``'s answers are kept under in the cache (see :meth:`_ask`)."""
         if session.mathlib is not None:
             found = _mathlib_key(session.mathlib)
             if found is None and session.version and session.mathlib_revision:
                 found = f"{session.version}+mathlib@{session.mathlib_revision}"
-            # a Mathlib whose revision is not known keys nothing
             return found
         return session.version
 
@@ -3367,24 +2544,6 @@ class LeanOracle:
         ask: Any,
         questions: list[str] | None = None,
     ) -> dict | None:
-        """Prove one part: its record, with how it was proved or why it was not.
-
-        The record holds the part's ``name`` and ``label``, ``proved``, the
-        ``source`` of the declaration that proved it (the last one tried when
-        none did), ``how``, ``seconds`` and ``cached``, and otherwise
-        ``reason`` and, when Lean ran out of time rather than answering,
-        ``timed_out``.
-
-        ``ask`` answers one declaration's source as :meth:`_ask` does, or
-        gives ``None`` when it cannot; the part then has no record, and
-        ``None`` comes back.
-
-        ``questions``, when given, gets the declaration of every attempt the
-        check reached, in order: the part's own, and those its fallback adds
-        once it is asked for. A stop record of the part is kept under them
-        (:meth:`_checked`), and so the fallback is asked for no more often
-        than the check asks for it (#155).
-        """
         record: dict[str, Any] = {"name": part.name, "label": part.label, "proved": False}
         restated = restatements(part, self.proved_texts)
         if restated.notes:
@@ -3448,7 +2607,6 @@ class LeanOracle:
             record["reason"] = f"no script closed it; Lean said: {last}"
             record["short"] = "found no proof"
             if not tried and not asked and callable(getattr(part, "fallback", None)):
-                # what the solver finds only when asked: a case split, say
                 asked = True
                 tried = _fallback_attempts(part, statement)
                 if questions is not None:
@@ -3465,28 +2623,6 @@ class LeanOracle:
         version: str | None = None,
         budget: float | None = None,
     ) -> Fact | None:
-        """Prove the refuted part false at the solver's counterexample.
-
-        By ``decide``, which evaluates the instantiated statement in the
-        kernel, and then by ``omega``. The fact keeps its status: the plugin's
-        solver refutes it, and ``lean_counterexample`` says in plain words what
-        Lean made of the counterexample, ``lean_refuted_by`` by what it proved
-        the claim false, and ``lean_refutation`` holds the theorem. One Lean
-        cannot prove false there is no counterexample to the printed
-        statement, a disagreement between the solver and Lean that the
-        ledger names (``lean_disagrees``, with what Lean said in
-        ``lean_counterexample_detail``).
-
-        With ``version``, the answers are read from the cache alone, as they
-        were kept under that key, the Lean version or, for a part about
-        reals, the Mathlib project's (:func:`_mathlib_key`), and ``None``
-        comes back when one Lean has to be asked for is not there (#118);
-        without it, the session the part is checked in is asked, the cache
-        first. A check that ran out of time on it keeps where it stopped, as
-        a part does (:meth:`_checked`), and a check after it with no more
-        time, the obligation's ``budget`` and the session's timeout, reads
-        that back (#134), with Mathlib as without it (#155).
-        """
         counter = obligation.counterexample
         where = counter.text or ", ".join(
             f"{k}={v}" for k, v in (*counter.point.items(), *counter.tables.items())
@@ -3522,11 +2658,7 @@ class LeanOracle:
         short = False
         stop: dict | None | bool = False
         if version is None:
-            # a part about reals is the Mathlib session's, as _check_parts has it
-            if getattr(part, "mathlib", False):
-                session = self.session
-            else:
-                session = self._part_sessions()[0]
+            session = self.session if getattr(part, "mathlib", False) else self._part_sessions()[0]
             version = session.version
 
             def ask(source: str) -> tuple[bool, str, bool, bool] | None:
@@ -3536,13 +2668,11 @@ class LeanOracle:
                 if not answer[3] and _out_of_time(answer[1]):
                     short = True
                 return answer
-
         else:
             mathlib = bool(getattr(part, "mathlib", False))
             timeout = self._part_timeout(mathlib)
             key = version
             if mathlib:
-                # the key names the project's Mathlib too; the version is its toolchain's
                 project = self.session.mathlib
                 version = mathlib_mode.toolchain(project) if project else None
 
@@ -3578,11 +2708,9 @@ class LeanOracle:
                 )
             last = detail if answered else f"no answer in time ({detail})"
         if isinstance(stop, dict):
-            # left as the check that ran out of time left it
             fields = stop.get("fields")
             return fact.with_status(fact.status, **fields) if isinstance(fields, dict) else None
         if not heard:
-            # Lean gave no verdict, which is no disagreement (Codex)
             outcome: dict[str, Any] = {
                 "lean_counterexample": (
                     f"Lean did not check the counterexample at {where}: it ran out of time"
@@ -3613,44 +2741,7 @@ class LeanOracle:
 
 
 def use_tactic(claim: Any, script: str, *, side_condition: int | None = None) -> None:
-    """Pin the tactic script for one claim, bypassing the ladder.
-
-    Set ``side_condition`` to a zero-based index to pin that condition's
-    script. Every other condition and the main theorem use their own proofs.
-
-    The escape hatch for a statement the ladder cannot find a proof of. It takes
-    a :class:`~lanky.theory.Theorem`, a :class:`~lanky.ledger.Fact` or a fact id,
-    and applies to every Lean oracle in the registry, so a file can pin a script
-    next to the theorem it belongs to::
-
-        use_tactic(
-            scan_monotone,
-            "intro a ha0 ha b hb0 hb hab\n"
-            "obtain ⟨b, rfl⟩ := Int.eq_ofNat_of_zero_le hb0\n"
-            "induction b with ...",
-        )
-
-    The script proves the statement as it is printed, which is the integer
-    reading (see :mod:`lanky.lean`): a natural is an ``Int`` followed by its
-    ``0 ≤ b``, which is why the script above trades ``b`` for a ``Nat`` before
-    inducing. Its hypotheses have the names of the theorem's parameters. The
-    ledger still records which script closed the goal, so a pinned proof is
-    as visible as a found one.
-
-    The script is the proof that follows ``:= by``, and lanky writes every
-    command around it, the axiom audit that ends it among them
-    (:mod:`lanky.audit`). So a script with anything a proof never needs, a
-    ``#`` command such as ``#exit``, ``native_decide``, ``set_option``, a
-    ``namespace`` or a declaration, is never sent to Lean. Importing the file
-    still works, as ``python file.py`` must: ``lanky check`` reads the claim
-    as the other oracles leave it, names the script under the table with
-    what to write instead, and fails, as a broken written proof does::
-
-        REFUSED scan_monotone at gauss.py:39: the script use_tactic gives it is not
-        sent to Lean, since it has #exit, a Lean command.
-          Fix: take #exit out; lanky writes every command around the script, and
-          lanky check --show-lean prints them.
-    """
+    """Pin a Lean tactic script for ``claim`` (or one of its side conditions)."""
     if side_condition is not None and (type(side_condition) is not int or side_condition < 0):
         raise ValueError("side_condition must be a zero-based index")
     fact_id = _claim_id(claim)
@@ -3658,51 +2749,36 @@ def use_tactic(claim: Any, script: str, *, side_condition: int | None = None) ->
         if side_condition is not None:
             oracle.side_tactics.setdefault(fact_id, {})[side_condition] = script
             continue
-        # screened where it is used: lanky check says why in the ledger, and
-        # forgets a refused script after the check (refused_scripts)
         oracle.tactics[fact_id] = script
 
 
 def refused_account(script: str) -> dict[str, str] | None:
-    """Why the screen keeps a script ``use_tactic`` gave from Lean, and the fix; ``None`` if not.
-
-    ``{"reason": "the script use_tactic gives it is not sent to Lean, since it
-    has #exit, a Lean command", "fix": "take #exit out; ..."}``, as the
-    provenance keeps it (``tactic_refused``) and ``lanky check`` prints it
-    (:func:`lanky.cli.report_refused`).
-    """
+    """Return ``{"reason", "fix"}`` if ``script`` fails the audit screen, else ``None``."""
     refused = refusal(script)
     if refused is None:
         return None
     why, fix = refused
-    reason = f"the script use_tactic gives it is not sent to Lean, since {why}"
-    return {"reason": reason, "fix": fix}
+    return {
+        "reason": f"the script use_tactic gives it is not sent to Lean, since {why}",
+        "fix": fix,
+    }
 
 
 def refused_scripts() -> dict[str, dict[str, str]]:
-    """Each script ``use_tactic`` gave the registered Lean oracles that the screen refuses.
-
-    By fact id, as :func:`refused_account` says it. :func:`lanky.check.check_path`
-    reads them via the oracle lifecycle hook once the file is imported, records
-    each in its claim's row whether or not Lean is here to be asked, and then
-    forgets them (:func:`forget_scripts`), so that a script taken out of the
-    file, or corrected, is not still refused when the file is checked again in
-    the same process.
-    """
-    import lanky.oracles  # noqa: F401 - importing registers the built-in oracles
+    """Refused ``use_tactic`` scripts across registered Lean oracles, keyed by fact id."""
+    import lanky.oracles  # noqa: F401
     from lanky.plugins import registry
 
     found: dict[str, dict[str, str]] = {}
     for oracle in registry.oracles:
-        if not isinstance(oracle, LeanOracle):
-            continue
-        for fact_id, said in oracle.refused_scripts().items():
-            found.setdefault(fact_id, said)
+        if isinstance(oracle, LeanOracle):
+            for fact_id, said in oracle.refused_scripts().items():
+                found.setdefault(fact_id, said)
     return found
 
 
 def forget_scripts(fact_ids: Any) -> None:
-    """Take the scripts pinned for ``fact_ids`` off every registered Lean oracle."""
+    """Remove pinned scripts for ``fact_ids`` on every registered Lean oracle."""
     from lanky.plugins import registry
 
     for oracle in registry.oracles:
@@ -3711,38 +2787,14 @@ def forget_scripts(fact_ids: Any) -> None:
 
 
 def use_certificate(claim: Any, finder: Finder) -> None:
-    """Have the family induction ask ``finder`` for one claim's certificates.
-
-    The certificate hook (see :mod:`lanky.induction`). A claim about every
-    order is proved by :func:`family_induction_scripts`, whose cases are each
-    closed by a linear combination of the hypotheses, and lanky's search
-    (:func:`lanky.induction.find_certificate`) finds the combination where it
-    can. A plugin that knows it, the multipliers a PDE's coefficients give,
-    say, hands it over here: ``finder`` takes a :class:`~lanky.induction.Case`
-    and returns the :class:`~lanky.induction.Use` of each lemma, or ``None``.
-    Lean checks whatever it returns, so a wrong certificate costs an attempt
-    and never a wrong proof.
-
-    ``claim`` is named as for :func:`use_tactic`, and the finder applies to
-    every Lean oracle in the registry.
-    """
+    """Register a custom family-induction certificate ``finder`` for ``claim``."""
     fact_id = _claim_id(claim)
     for oracle in _lean_oracles():
         oracle.certificates[fact_id] = finder
 
 
 def decline(claim: Any, reason: str) -> None:
-    """Have the Lean oracle leave one claim to the oracles after it, saying why.
-
-    For a claim that is some other oracle's to settle, such as the row of a
-    demonstration that shows what a computer algebra system decides, where a
-    proof would take Lean minutes and be beside the point (#71). The fact is
-    returned with ``reason`` as its ``declined`` entry, as for one the printer
-    declines, and the oracles after Lean are asked as they always are.
-
-    ``claim`` is named as for :func:`use_tactic`, and the decline applies to
-    every Lean oracle in the registry.
-    """
+    """Have the Lean oracle decline ``claim`` with ``reason``, leaving it to later oracles."""
     if not isinstance(reason, str) or not reason.strip():
         raise TypeError("decline() needs the reason, which the ledger records")
     fact_id = _claim_id(claim)
@@ -3751,7 +2803,6 @@ def decline(claim: Any, reason: str) -> None:
 
 
 def _claim_id(claim: Any) -> str:
-    """The fact id a theorem, a fact or an id names."""
     fact_id = getattr(claim, "id", None)
     if fact_id is None and hasattr(claim, "fact"):
         fact_id = claim.fact().id
@@ -3759,8 +2810,7 @@ def _claim_id(claim: Any) -> str:
 
 
 def _lean_oracles() -> list[LeanOracle]:
-    """Every Lean oracle in the registry; ``LookupError`` when there is none."""
-    import lanky.oracles  # noqa: F401 - importing registers the built-in oracles
+    import lanky.oracles  # noqa: F401
     from lanky.plugins import registry
 
     oracles = [oracle for oracle in registry.oracles if isinstance(oracle, LeanOracle)]

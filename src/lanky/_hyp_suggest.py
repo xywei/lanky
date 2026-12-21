@@ -309,6 +309,14 @@ class _KnownFacts:
             if isinstance(entries, FinType):
                 self.bounded_families.add((name, render(entries.bound)))
 
+    def _record_lower(self, target: str, minimum: int) -> None:
+        self.lower_min[target] = max(self.lower_min.get(target, -10**9), minimum)
+        if minimum >= 0:
+            self.nonneg.add(target)
+        if minimum >= 1:
+            self.positive.add(target)
+            self.nonzero.add(target)
+
     def _absorb_prop(self, prop: Any) -> None:
         if isinstance(prop, Forall):
             self._absorb_prop(prop.body)
@@ -320,7 +328,6 @@ class _KnownFacts:
         if not isinstance(prop, prim.Comparison):
             return
         left, op, right = prop.left, prop.operator, prop.right
-        # Normalize > and >= into < and <=
         if op == ">":
             left, right, op = right, left, "<"
         elif op == ">=":
@@ -340,37 +347,20 @@ class _KnownFacts:
             if fam is not None:
                 self.bounded_families.add((fam, r_str))
             if _is_zero_lit(left):
-                self.positive.add(r_str)
-                self.nonneg.add(r_str)
-                self.nonzero.add(r_str)
-                self.lower_min[r_str] = max(self.lower_min.get(r_str, -10**9), 1)
+                self._record_lower(r_str, 1)
             elif _is_zero_lit(right):
                 self.nonzero.add(l_str)
-            elif _int_literal(left) is not None:
-                val = _int_literal(left)
-                assert val is not None
-                self.lower_min[r_str] = max(self.lower_min.get(r_str, -10**9), val + 1)
-                if val >= 0:
-                    self.positive.add(r_str)
-                    self.nonneg.add(r_str)
-                    self.nonzero.add(r_str)
+            elif (val := _int_literal(left)) is not None:
+                self._record_lower(r_str, val + 1)
         elif op == "<=":
             self.le_pairs.add((l_str, r_str))
             if _is_zero_lit(left):
-                self.nonneg.add(r_str)
-                self.lower_min[r_str] = max(self.lower_min.get(r_str, -10**9), 0)
+                self._record_lower(r_str, 0)
                 fam, _ = _application_spine(right)
                 if fam is not None:
                     self.nonneg_families.add(fam)
-            elif _int_literal(left) is not None:
-                val = _int_literal(left)
-                assert val is not None
-                self.lower_min[r_str] = max(self.lower_min.get(r_str, -10**9), val)
-                if val >= 1:
-                    self.positive.add(r_str)
-                    self.nonneg.add(r_str)
-                    self.nonzero.add(r_str)
-            # Detect x <= bound - 1  ==>  x < bound
+            elif (val := _int_literal(left)) is not None:
+                self._record_lower(r_str, val)
             base, offset = _var_plus_const(right)
             if base is not None and offset == -1:
                 self.upper_bounds.add((l_str, base))
@@ -614,23 +604,17 @@ def _suggest_family_access_bounds(
                 _emit_upper_bound(arg, bound, scope, add, array_name=fam_name)
 
 
-def _suggest_from_comparisons(
+def _collect_comparison_demands(
     goal: Any,
     scope: Mapping[str, Any],
     known: _KnownFacts,
-    counterexample: Mapping[str, Any] | None,
     add: Any,
-) -> None:
-    """Analyze comparison obligations in ``goal`` to synthesize missing guards."""
-    parts = list(conjuncts(goal))
-
-    # Track per-expression lower (0 <= e) and upper (e < m) bounds demanded by the goal
-    # so `0 <= idx[i]` + `idx[i] < m` combines into one crisp unbounded-index suggestion!
+) -> tuple[dict[str, Any], dict[str, tuple[Any, Any]], list[prim.Comparison]]:
     demanded_nonneg: dict[str, Any] = {}
-    demanded_upper: dict[str, tuple[Any, Any]] = {}  # expr_str -> (expr, bound)
+    demanded_upper: dict[str, tuple[Any, Any]] = {}
     other_comparisons: list[prim.Comparison] = []
 
-    for part in parts:
+    for part in conjuncts(goal):
         if not isinstance(part, prim.Comparison):
             continue
         left, op, right = part.left, part.operator, part.right
@@ -639,50 +623,40 @@ def _suggest_from_comparisons(
         elif op == ">=":
             left, right, op = right, left, "<="
 
-        # 0 <= e
         if op == "<=" and _is_zero_lit(left):
-            # Check for `0 <= n - k` (i.e. `n - k >= 0`) -> positivity / ordering!
             var_name, offset = _var_plus_const(right)
             if var_name is not None and offset < 0:
-                needed = -offset
-                if not known.is_le(needed, Var(var_name)):
+                if not known.is_le(-offset, Var(var_name)):
                     _emit_positivity(
                         Var(var_name),
                         scope,
                         add,
-                        min_value=needed,
+                        min_value=-offset,
                         context=f"for `{render(part)}`",
                     )
                 continue
-            # Check for `0 <= b - a` (i.e. `b - a >= 0`) -> ordering `a <= b`!
             diff = _difference_pair(right)
             if (
                 diff is not None
                 and _is_scalar_order_operand(diff[0])
                 and _is_scalar_order_operand(diff[1])
             ):
-                hi, lo = diff
-                if not known.is_le(lo, hi):
-                    _emit_range_ordering(lo, hi, strict=False, add=add)
+                if not known.is_le(diff[1], diff[0]):
+                    _emit_range_ordering(diff[1], diff[0], strict=False, add=add)
                 continue
             demanded_nonneg[render(right)] = right
             continue
 
-        # 0 < e  or  1 <= e
         if (op == "<" and _is_zero_lit(left)) or (op == "<=" and _int_literal(left) == 1):
             if not known.is_positive(right):
                 _emit_positivity(right, scope, add, context=f"for `{render(part)}`")
             continue
 
-        # k <= e for integer literal k >= 2
-        if op == "<=" and _int_literal(left) is not None and _int_literal(left) >= 2:
-            k = _int_literal(left)
-            assert k is not None
+        if op == "<=" and (k := _int_literal(left)) is not None and k >= 2:
             if not known.is_le(left, right):
                 _emit_positivity(right, scope, add, min_value=k, context=f"for `{render(part)}`")
             continue
 
-        # e < bound  (or e <= bound - 1)
         if op == "<":
             if not known.is_lt(left, right):
                 demanded_upper[render(left)] = (left, right)
@@ -709,13 +683,22 @@ def _suggest_from_comparisons(
                         message=f"Expression `{t_str}` is not guaranteed nonzero",
                         fix=(
                             f"Add hypothesis `h_nonzero: {t_str} != 0` to `@claim` "
-                            f"(or a `@condition` block)"
+                            "(or a `@condition` block)"
                         ),
                         variables=tuple(sorted(free_variables(target))),
                     )
                 )
+    return demanded_nonneg, demanded_upper, other_comparisons
 
-    # Emit combined unbounded-index / upper-bound suggestions.
+
+def _emit_demanded_bounds(
+    demanded_nonneg: Mapping[str, Any],
+    demanded_upper: Mapping[str, tuple[Any, Any]],
+    other_comparisons: Sequence[prim.Comparison],
+    scope: Mapping[str, Any],
+    known: _KnownFacts,
+    add: Any,
+) -> None:
     handled_nonneg: set[str] = set()
     for expr_str, (expr, bound) in demanded_upper.items():
         fam, _ = _application_spine(expr)
@@ -730,11 +713,9 @@ def _suggest_from_comparisons(
                 handled_nonneg.add(expr_str)
                 continue
             if isinstance(vsort, Sort) and vsort.name == "Nat":
-                # If bound is another parameter and `expr` looks like an index or bound
                 _emit_upper_bound(expr, bound, scope, add)
                 handled_nonneg.add(expr_str)
                 continue
-        # Otherwise check if it's a general ordering a < b between two variables
         if isinstance(expr, prim.Variable) and isinstance(bound, prim.Variable):
             _emit_range_ordering(expr, bound, strict=True, add=add)
         else:
@@ -783,8 +764,19 @@ def _suggest_from_comparisons(
             if _is_scalar_order_operand(comp.left) and _is_scalar_order_operand(comp.right):
                 _emit_range_ordering(comp.left, comp.right, strict=False, add=add)
 
-    # Counterexample-guided positivity hint (e.g. Nat parameter == 0 in counterexample
-    # and goal mentions `n - 1` or `Fin[n]` or similar).
+
+def _suggest_from_comparisons(
+    goal: Any,
+    scope: Mapping[str, Any],
+    known: _KnownFacts,
+    counterexample: Mapping[str, Any] | None,
+    add: Any,
+) -> None:
+    """Analyze comparison obligations in ``goal`` to synthesize missing guards."""
+    demanded_nonneg, demanded_upper, other_comparisons = _collect_comparison_demands(
+        goal, scope, known, add
+    )
+    _emit_demanded_bounds(demanded_nonneg, demanded_upper, other_comparisons, scope, known, add)
     if counterexample:
         for name, val in counterexample.items():
             if val == 0 and name in scope:
@@ -792,10 +784,7 @@ def _suggest_from_comparisons(
                 if isinstance(vsort, Sort) and vsort.name == "Nat":
                     if not known.is_positive(Var(name)) and _mentions_minus_one(goal, name):
                         _emit_positivity(
-                            Var(name),
-                            scope,
-                            add,
-                            context="counterexample fails at 0",
+                            Var(name), scope, add, context="counterexample fails at 0"
                         )
 
 
@@ -1060,10 +1049,10 @@ def _var_plus_const(expr: Any) -> tuple[str | None, int]:
         return expr.name, 0
     if isinstance(expr, prim.Sum) and len(expr.children) == 2:
         a, b = expr.children
-        if isinstance(a, prim.Variable) and _int_literal(b) is not None:
-            return a.name, int(_int_literal(b))  # type: ignore[arg-type]
-        if isinstance(b, prim.Variable) and _int_literal(a) is not None:
-            return b.name, int(_int_literal(a))  # type: ignore[arg-type]
+        if isinstance(a, prim.Variable) and (val := _int_literal(b)) is not None:
+            return a.name, val
+        if isinstance(b, prim.Variable) and (val := _int_literal(a)) is not None:
+            return b.name, val
     return None, 0
 
 

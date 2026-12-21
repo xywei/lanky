@@ -1,64 +1,8 @@
-"""What lanky knows: library facts with plain names, each proved once with Mathlib.
+"""Built-in library facts (``from lanky.known import ...``), each proved once with Mathlib.
 
-``from lanky.known import log_of_a_power`` reads "from what lanky knows".
-Each entry is an ordinary :func:`~lanky.theory.theorem`: a statement in
-Python, under a plain name, with a docstring that says the fact in words and
-cites the Mathlib lemma it is (``Mathlib: Real.log_pow``). The Mathlib names
-are book citations, and they never appear in a user's file: a proof cites the
-fact by its Python name, as it cites a hypothesis or a theorem of its own::
-
-    from lanky.known import log_of_a_power, modulus_squared
-
-
-    @claim
-    def log_of_the_modulus(alpha: Complex, nonzero: alpha != 0) -> (
-        log(abs(alpha)) == log(real(alpha * conj(alpha))) / 2
-    ):
-        \"\"\"log|alpha| with no square root: half the log of alpha times its conjugate.\"\"\"
-        assert log(abs(alpha)) == log(abs(alpha) ** 2) / 2, by(log_of_a_power)
-        return by(modulus_squared)
-
-Each fact's Lean proof is written once, against the statement as lanky
-prints it (the integer reading of :mod:`lanky.lean`: a natural is an ``Int``
-with ``0 ≤ n`` among its hypotheses), and kept in a table the Lean oracle
-reads, :mod:`lanky.oracles.known`. The table is screened for raw text before
-Lean sees it (:func:`lanky.audit.screen`), and a CI job with Mathlib
-proves every entry under the current printer, so a change to the printer
-fails that job rather than silently turning the library into ``tested``. So
-``lanky check`` on this file reads ``proved`` for every row where Mathlib is
-installed, and ``tested`` without it, as any file does.
-
-Importing this module builds the theorems below and nothing more: it pins no
-tactic and reads no proof. The Lean oracle reads the table when it is asked
-about one of these facts, under ``lanky check``, and only then does Lean
-start. ``python file.py`` behaves exactly as it did before the import.
-
-The sums are stated over the reals, and apply to sums of integers as they
-are. ``one_more_term`` cited at ``sum(i**3 for i in Fin[n + 1])``, a sum of
-naturals, has its family at ``i ↦ i**3``, whose values are integers; the
-fact at that point is stated over the integers, as the step reads it, and
-Lean shows it from the fact over the reals through the cast, which is
-injective. So ``examples/nicomachus.py``'s proof cites it as it stands::
-
-    assert (
-        sum(i**3 for i in Fin[n + 1])
-        == sum(i**3 for i in Fin[n]) + n**3
-        == sum(i for i in Fin[n]) ** 2 + n**3
-        == (sum(i for i in Fin[n]) + n) ** 2
-        == sum(i for i in Fin[n + 1]) ** 2
-    ), by(one_more_term, nicomachus.conclusion[n - 1], gauss(n - 1))
-
-A fact here has no hypothesis it does not need. ``log_of_a_power`` holds for
-every real ``x``, ``0`` and the negative numbers included, because Lean's
-logarithm is total; Python's ``math.log`` has no value there, and where it
-has one the two agree (see :mod:`lanky.semantics`). A theorem that cites it
-keeps its own ``nonzero`` to say where ``log`` means what its reader thinks.
-
-When Lean cannot prove a claim alone, ``lanky check`` names the facts of
-this module whose shape occurs in it, which side of each fits and at what
-values (:mod:`lanky.suggest`)::
-
-    modulus_squared rewrites real(z*conj(z)); here real(alpha*conj(alpha)), at z = alpha
+Each entry is a :func:`~lanky.theory.claim` citing its Mathlib lemma; proofs live in
+:mod:`lanky.oracles.known` and are loaded lazily by the Lean oracle. Unproved claims receive
+shape-matched suggestions from this module via :mod:`lanky.suggest`.
 """
 
 from __future__ import annotations

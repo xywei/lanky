@@ -1,32 +1,8 @@
 """Reverse-mapped proof-failure diagnostics, missing-hypothesis synthesis, and ``lanky explain``.
 
-The design idea. When a claim is refuted, stays open (``assumed`` / ``tested`` /
-``decided`` without a proof), or fails a Lean / written-proof step, raw oracle
-status or Lean binder names (``h0``, ``h1``, ``Int`` erasures of ``Fin[n]``) are
-rarely enough to see *why* the obligation did not close or *what hypothesis is
-missing*.
-
-This module builds a structured :class:`FactExplanation` for any :class:`~lanky.ledger.Fact`
-(or :class:`~lanky.theory.Claim`):
-
-- **Reverse mapping**: maps Lean/symbolic binders and hypotheses back to their
-  Python parameter names, declared sorts (``Int``, ``Nat``, ``Fin[n]``,
-  ``Fn[Fin[n], Real]``, ...), and source ``file:line`` + snippet.
-- **Hypothesis provenance**: classifies each hypothesis in scope as one of
-  ``parameter type``, ``precondition``, ``branch / if-guard``,
-  ``known lemma``, or ``assumption`` (with plugin extensibility via
-  :meth:`lanky.plugins.Registry.register_provenance_classifier`).
-- **Counterexample localization**: when a counterexample or witness is recorded,
-  evaluates sub-expressions of the goal to display the concrete assignment next
-  to the violated sub-expression.
-- **Lean / tactic stop point**: captures why Lean stopped, any unproved plugin
-  parts, written-proof failures, and reverse-maps residual goals back to Python
-  names.
-- **Missing-hypothesis synthesis** (:func:`suggest_missing_hypotheses`): analyzes
-  common bound and domain obligations (unbounded indices ``Int`` -> ``Fin[m]``,
-  missing positivity ``n > 0`` / ``m >= 1``, missing nonzero divisors ``d != 0``,
-  missing upper bounds ``i < n``, range ordering ``a <= b``, real domain guards)
-  and generates concrete, copy-pasteable Python fix suggestions.
+Builds a structured :class:`FactExplanation` for any :class:`~lanky.ledger.Fact` or
+:class:`~lanky.theory.Claim`: reverse-mapped Python parameters and hypotheses, provenance
+classification, counterexample localization, Lean/tactic stop info, and missing-hypothesis fixes.
 """
 
 from __future__ import annotations
@@ -96,6 +72,13 @@ _MAX_SNIPPET_LINES = 8
 # {{{ structured diagnostic dataclasses
 
 
+def _opt_dict(base: dict[str, Any], **optional: Any) -> dict[str, Any]:
+    for key, value in optional.items():
+        if value is not None:
+            base[key] = value
+    return base
+
+
 @dataclass(frozen=True)
 class ParameterInfo:
     """A Python parameter of a claim, with its declared sort and Lean mapping."""
@@ -107,13 +90,11 @@ class ParameterInfo:
     raw_sort: Any = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to a JSON-ready dictionary."""
-        out: dict[str, Any] = {"name": self.name, "sort": self.sort}
-        if self.lean_name is not None:
-            out["lean_name"] = self.lean_name
-        if self.lean_type is not None:
-            out["lean_type"] = self.lean_type
-        return out
+        return _opt_dict(
+            {"name": self.name, "sort": self.sort},
+            lean_name=self.lean_name,
+            lean_type=self.lean_type,
+        )
 
 
 @dataclass(frozen=True)
@@ -127,17 +108,11 @@ class HypothesisInfo:
     source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to a JSON-ready dictionary."""
-        out: dict[str, Any] = {
-            "name": self.name,
-            "proposition": self.proposition,
-            "provenance": self.provenance,
-        }
-        if self.lean_name is not None:
-            out["lean_name"] = self.lean_name
-        if self.source is not None:
-            out["source"] = self.source
-        return out
+        return _opt_dict(
+            {"name": self.name, "proposition": self.proposition, "provenance": self.provenance},
+            lean_name=self.lean_name,
+            source=self.source,
+        )
 
 
 @dataclass(frozen=True)
@@ -151,17 +126,13 @@ class CounterexampleInfo:
     lean_confirmed: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to a JSON-ready dictionary."""
-        out: dict[str, Any] = {"assignments": _json_safe(self.assignments)}
-        if self.violated is not None:
-            out["violated"] = self.violated
-        if self.detail is not None:
-            out["detail"] = self.detail
-        if self.witness is not None:
-            out["witness"] = _json_safe(self.witness)
-        if self.lean_confirmed is not None:
-            out["lean_confirmed"] = self.lean_confirmed
-        return out
+        return _opt_dict(
+            {"assignments": _json_safe(self.assignments)},
+            violated=self.violated,
+            detail=self.detail,
+            witness=None if self.witness is None else _json_safe(self.witness),
+            lean_confirmed=self.lean_confirmed,
+        )
 
 
 @dataclass(frozen=True)
@@ -176,14 +147,12 @@ class LeanStopInfo:
     proof_failures: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        """Serialize to a JSON-ready dictionary."""
-        out: dict[str, Any] = {"status": self.status}
-        if self.reason is not None:
-            out["reason"] = self.reason
-        if self.tactic is not None:
-            out["tactic"] = self.tactic
-        if self.residual_goal is not None:
-            out["residual_goal"] = self.residual_goal
+        out = _opt_dict(
+            {"status": self.status},
+            reason=self.reason,
+            tactic=self.tactic,
+            residual_goal=self.residual_goal,
+        )
         if self.failed_parts:
             out["failed_parts"] = [_json_safe(part) for part in self.failed_parts]
         if self.proof_failures:
@@ -491,47 +460,18 @@ def _domain_constraints(name: str, sort: Any) -> list[tuple[str, str]]:
     return out
 
 
-def _extract_parameters_and_hypotheses(
-    fact: Fact,
-    ledger: Ledger | None,
-    lean_stmt: Any | None,
-) -> tuple[tuple[ParameterInfo, ...], tuple[HypothesisInfo, ...], dict[str, str]]:
-    """Extract reverse-mapped parameters, classified hypotheses, and Lean->Python binder map."""
-    provenance = fact.provenance if isinstance(fact.provenance, dict) else {}
-    term = fact.term
-    sequent = provenance.get("sequent") if isinstance(provenance.get("sequent"), dict) else {}
-    under_label = sequent.get("under") if isinstance(sequent, dict) else None
-    own_hyps = (
-        {entry[0] for entry in sequent.get("own", {}).get("hypotheses", ())}
-        if isinstance(sequent.get("own"), dict)
-        else None
-    )
-
-    lean_binders: dict[str, tuple[str, str]] = {}
-    if lean_stmt is not None:
-        for py_name, (lean_name, lean_type) in zip(
-            lean_stmt.variables, lean_stmt.binders, strict=False
-        ):
-            lean_binders[py_name] = (lean_name, lean_type)
-
+def _extract_parameters(
+    term: Any,
+    sequent: Mapping[str, Any],
+    lean_binders: Mapping[str, tuple[str, str]],
+) -> tuple[list[ParameterInfo], dict[str, str]]:
     params: list[ParameterInfo] = []
     binder_map: dict[str, str] = {}
-    hypotheses: list[HypothesisInfo] = []
-
-    # 1. Parameters from Forall binders (or fallback to sequent["variables"]).
     if isinstance(term, Forall) and term.binders:
         for var, sort in term.binders:
             formatted = _format_sort(sort)
             ln, lt = lean_binders.get(var.name, (None, None))
-            params.append(
-                ParameterInfo(
-                    name=var.name,
-                    sort=formatted,
-                    lean_name=ln,
-                    lean_type=lt,
-                    raw_sort=sort,
-                )
-            )
+            params.append(ParameterInfo(var.name, formatted, ln, lt, raw_sort=sort))
             if ln:
                 binder_map[ln] = f"{var.name} : {formatted}"
     elif isinstance(sequent.get("variables"), str) and sequent["variables"].strip():
@@ -540,72 +480,77 @@ def _extract_parameters_and_hypotheses(
                 pname, psort = chunk.split(":", 1)
                 pname, psort = pname.strip(), _normalize_python_sort(psort.strip())
                 ln, lt = lean_binders.get(pname, (None, None))
-                params.append(ParameterInfo(name=pname, sort=psort, lean_name=ln, lean_type=lt))
+                params.append(ParameterInfo(pname, psort, ln, lt))
                 if ln:
                     binder_map[ln] = f"{pname} : {psort}"
+    return params, binder_map
 
-    # Match Lean domain-guard hypotheses (where hypothesis_terms[i] is None) to parameters.
+
+def _partition_lean_hypotheses(
+    lean_stmt: Any | None,
+) -> tuple[dict[str, list[tuple[str, str]]], list[tuple[str, str]]]:
     lean_domain_hyps: dict[str, list[tuple[str, str]]] = {}
     lean_guard_hyps: list[tuple[str, str]] = []
-    if lean_stmt is not None:
-        anchors = lean_stmt.anchors or (len(lean_stmt.binders),) * len(lean_stmt.hypotheses)
-        codomain_by_hyp = {hname: fname for fname, hname in lean_stmt.codomain_bounds}
-        terms = lean_stmt.hypothesis_terms or (None,) * len(lean_stmt.hypotheses)
-        for idx, ((hname, hprop), hterm) in enumerate(
-            zip(lean_stmt.hypotheses, terms, strict=False)
-        ):
-            if hterm is None:
-                if hname in codomain_by_hyp:
-                    owner_var = codomain_by_hyp[hname]
-                else:
-                    anchor = anchors[idx] if idx < len(anchors) else len(lean_stmt.variables)
-                    owner_var = (
-                        lean_stmt.variables[anchor - 1]
-                        if 0 < anchor <= len(lean_stmt.variables)
-                        else ""
-                    )
-                lean_domain_hyps.setdefault(owner_var, []).append((hname, hprop))
+    if lean_stmt is None:
+        return lean_domain_hyps, lean_guard_hyps
+    anchors = lean_stmt.anchors or (len(lean_stmt.binders),) * len(lean_stmt.hypotheses)
+    codomain_by_hyp = {hname: fname for fname, hname in lean_stmt.codomain_bounds}
+    terms = lean_stmt.hypothesis_terms or (None,) * len(lean_stmt.hypotheses)
+    for idx, ((hname, hprop), hterm) in enumerate(zip(lean_stmt.hypotheses, terms, strict=False)):
+        if hterm is None:
+            if hname in codomain_by_hyp:
+                owner_var = codomain_by_hyp[hname]
             else:
-                lean_guard_hyps.append((hname, hprop))
+                anchor = anchors[idx] if idx < len(anchors) else len(lean_stmt.variables)
+                owner_var = (
+                    lean_stmt.variables[anchor - 1]
+                    if 0 < anchor <= len(lean_stmt.variables)
+                    else ""
+                )
+            lean_domain_hyps.setdefault(owner_var, []).append((hname, hprop))
+        else:
+            lean_guard_hyps.append((hname, hprop))
+    return lean_domain_hyps, lean_guard_hyps
 
-    # 2. Parameter-type hypotheses.
+
+def _extract_parameter_hypotheses(
+    params: Sequence[ParameterInfo],
+    lean_domain_hyps: Mapping[str, list[tuple[str, str]]],
+    binder_map: dict[str, str],
+) -> list[HypothesisInfo]:
+    out: list[HypothesisInfo] = []
     for param in params:
         lean_for_param = list(lean_domain_hyps.get(param.name, ()))
+        label = f"{param.name} : {param.sort}"
         if param.raw_sort is not None:
-            constraints = _domain_constraints(param.name, param.raw_sort)
-            for idx, (prop_text, src) in enumerate(constraints):
+            for idx, (prop_text, src) in enumerate(_domain_constraints(param.name, param.raw_sort)):
                 ln = lean_for_param[idx][0] if idx < len(lean_for_param) else None
                 if ln:
-                    binder_map[ln] = f"{param.name} : {param.sort} ({prop_text})"
-                hypotheses.append(
-                    HypothesisInfo(
-                        name=f"{param.name} : {param.sort}",
-                        proposition=prop_text,
-                        provenance=PROVENANCE_PARAMETER_TYPE,
-                        lean_name=ln,
-                        source=src,
-                    )
-                )
+                    binder_map[ln] = f"{label} ({prop_text})"
+                out.append(HypothesisInfo(label, prop_text, PROVENANCE_PARAMETER_TYPE, ln, src))
         elif lean_for_param:
             for ln, lprop in lean_for_param:
                 py_prop = _lean_prop_to_python(lprop)
-                binder_map[ln] = f"{param.name} : {param.sort} ({py_prop})"
-                hypotheses.append(
+                binder_map[ln] = f"{label} ({py_prop})"
+                out.append(
                     HypothesisInfo(
-                        name=f"{param.name} : {param.sort}",
-                        proposition=py_prop,
-                        provenance=PROVENANCE_PARAMETER_TYPE,
-                        lean_name=ln,
-                        source=f"from parameter {param.name} : {param.sort}",
+                        label, py_prop, PROVENANCE_PARAMETER_TYPE, ln, f"from parameter {label}"
                     )
                 )
+    return out
 
-    # 3. Explicit preconditions / requires (claim hypotheses & @condition hypotheses).
+
+def _extract_preconditions(
+    term: Any,
+    sequent: Mapping[str, Any],
+    provenance: Mapping[str, Any],
+    own_hyps: set[str] | None,
+    under_label: Any,
+    lean_guard_hyps: Sequence[tuple[str, str]],
+    binder_map: dict[str, str],
+) -> list[HypothesisInfo]:
+    out: list[HypothesisInfo] = []
     seq_hyps = sequent.get("hypotheses") if isinstance(sequent.get("hypotheses"), list) else []
-    hyp_names = provenance.get("hypothesis_names")
-    guard_conjuncts = (
-        list(conjuncts(term.guard)) if isinstance(term, Forall) and term.guard is not None else []
-    )
     if seq_hyps:
         raw_top_guards: list[Any] = []
         if isinstance(term, Forall) and term.guard is not None:
@@ -621,122 +566,86 @@ def _extract_parameters_and_hypotheses(
                 continue
             hname, htext = str(entry[0]), str(entry[1])
             step = len(conjuncts(raw_top_guards[idx])) if idx < len(raw_top_guards) else 1
-            mapped_lean = [
+            mapped = [
                 lean_guard_hyps[pos][0]
                 for pos in range(lean_cursor, min(lean_cursor + step, len(lean_guard_hyps)))
             ]
             lean_cursor += step
-            ln = ", ".join(mapped_lean) if mapped_lean else None
-            for one_ln in mapped_lean:
+            ln = ", ".join(mapped) if mapped else None
+            for one_ln in mapped:
                 binder_map[one_ln] = f"{hname}: {htext}"
-            if own_hyps is not None and hname not in own_hyps and under_label:
-                src = f"from @condition {under_label}"
-            else:
-                src = f"parameter {hname}"
-            hypotheses.append(
-                HypothesisInfo(
-                    name=hname,
-                    proposition=htext,
-                    provenance=PROVENANCE_PRECONDITION,
-                    lean_name=ln,
-                    source=src,
-                )
+            src = (
+                f"from @condition {under_label}"
+                if own_hyps is not None and hname not in own_hyps and under_label
+                else f"parameter {hname}"
             )
-    elif guard_conjuncts:
-        for idx, prop in enumerate(guard_conjuncts):
-            hname = (
-                str(hyp_names[idx])
-                if isinstance(hyp_names, list | tuple) and idx < len(hyp_names)
-                else f"h{idx}"
-            )
-            htext = render(prop)
-            ln = lean_guard_hyps[idx][0] if idx < len(lean_guard_hyps) else None
-            if ln:
-                binder_map[ln] = f"{hname}: {htext}"
-            hypotheses.append(
-                HypothesisInfo(
-                    name=hname,
-                    proposition=htext,
-                    provenance=PROVENANCE_PRECONDITION,
-                    lean_name=ln,
-                    source="claim guard",
-                )
-            )
+            out.append(HypothesisInfo(hname, htext, PROVENANCE_PRECONDITION, ln, src))
+        return out
+    guard_conjuncts = (
+        list(conjuncts(term.guard)) if isinstance(term, Forall) and term.guard is not None else []
+    )
+    hyp_names = provenance.get("hypothesis_names")
+    for idx, prop in enumerate(guard_conjuncts):
+        hname = (
+            str(hyp_names[idx])
+            if isinstance(hyp_names, list | tuple) and idx < len(hyp_names)
+            else f"h{idx}"
+        )
+        htext = render(prop)
+        ln = lean_guard_hyps[idx][0] if idx < len(lean_guard_hyps) else None
+        if ln:
+            binder_map[ln] = f"{hname}: {htext}"
+        out.append(HypothesisInfo(hname, htext, PROVENANCE_PRECONDITION, ln, "claim guard"))
+    return out
 
-    # 4. Branch / if-guards from quantified goal guards and written-proof case splits.
-    goal = term.body if isinstance(term, Forall) else term
-    _collect_goal_if_guards(goal, hypotheses)
-    proof_info = provenance.get("proof")
-    if isinstance(proof_info, dict):
-        for failure in proof_info.get("failures") or ():
-            if not isinstance(failure, dict):
-                continue
-            branch = failure.get("branch")
-            if branch:
-                loc = failure.get("branch_location")
-                hypotheses.append(
-                    HypothesisInfo(
-                        name="branch",
-                        proposition=str(branch),
-                        provenance=PROVENANCE_BRANCH,
-                        source=f"proof branch at {loc}" if loc else "proof branch",
-                    )
-                )
 
-    # 5. Known lemmas and external/plugin assumptions from rests_on / provenance.
-    seen_rests: set[str] = set()
-    for dep_id in fact.rests_on:
-        if dep_id in seen_rests:
-            continue
-        seen_rests.add(dep_id)
+def _extract_dependencies(
+    fact: Fact, ledger: Ledger | None, provenance: Mapping[str, Any]
+) -> list[HypothesisInfo]:
+    out: list[HypothesisInfo] = []
+    for dep_id in dict.fromkeys(fact.rests_on):
         dep_fact = ledger[dep_id] if ledger is not None and dep_id in ledger else None
         if dep_fact is not None and dep_fact.is_reading:
             continue
         if dep_fact is not None:
             dep_prov = dep_fact.provenance if isinstance(dep_fact.provenance, dict) else {}
-            dep_label = dep_prov.get("label")
             classified = _classify_dependency_provenance(dep_fact)
-            hypotheses.append(
+            name = (
+                str(dep_prov.get("label") or dep_fact.owner or dep_fact.id)
+                if classified != PROVENANCE_KNOWN_LEMMA
+                else (dep_fact.owner or dep_fact.id)
+            )
+            out.append(
                 HypothesisInfo(
-                    name=str(dep_label or dep_fact.owner or dep_fact.id)
-                    if classified != PROVENANCE_KNOWN_LEMMA
-                    else (dep_fact.owner or dep_fact.id),
-                    proposition=dep_fact.statement,
-                    provenance=classified,
+                    name,
+                    dep_fact.statement,
+                    classified,
                     source=f"from {dep_fact.id} ({dep_fact.status.value})",
                 )
             )
         elif dep_id.startswith("claim:"):
             short = dep_id.split(":", 1)[1].split("@", 1)[0]
-            hypotheses.append(
+            out.append(
                 HypothesisInfo(
-                    name=short,
-                    proposition=dep_id,
-                    provenance=PROVENANCE_KNOWN_LEMMA,
-                    source="external / unresolved lemma",
+                    short, dep_id, PROVENANCE_KNOWN_LEMMA, source="external / unresolved lemma"
                 )
             )
         else:
-            hypotheses.append(
-                HypothesisInfo(
-                    name=dep_id,
-                    proposition=dep_id,
-                    provenance=PROVENANCE_ASSUMPTION,
-                    source="external assumption",
-                )
+            out.append(
+                HypothesisInfo(dep_id, dep_id, PROVENANCE_ASSUMPTION, source="external assumption")
             )
 
-    extra_assumptions = provenance.get("assumptions")
-    if isinstance(extra_assumptions, str):
-        extra_assumptions = [extra_assumptions]
-    if isinstance(extra_assumptions, list | tuple):
-        for idx, item in enumerate(extra_assumptions):
+    extra = provenance.get("assumptions")
+    if isinstance(extra, str):
+        extra = [extra]
+    if isinstance(extra, list | tuple):
+        for idx, item in enumerate(extra):
             text = render(item) if isinstance(item, prim.ExpressionNode) else str(item)
-            hypotheses.append(
+            out.append(
                 HypothesisInfo(
-                    name=f"assume_{idx}",
-                    proposition=text,
-                    provenance=PROVENANCE_ASSUMPTION,
+                    f"assume_{idx}",
+                    text,
+                    PROVENANCE_ASSUMPTION,
                     source="from provenance['assumptions']",
                 )
             )
@@ -749,15 +658,64 @@ def _extract_parameters_and_hypotheses(
             text = (
                 render(prop_item) if isinstance(prop_item, prim.ExpressionNode) else str(prop_item)
             )
-            hypotheses.append(
+            out.append(
                 HypothesisInfo(
-                    name=str(hname),
-                    proposition=text,
-                    provenance=str(prov_label),
+                    str(hname),
+                    text,
+                    str(prov_label),
                     source=str(hsource) if hsource is not None else None,
                 )
             )
+    return out
 
+
+def _extract_parameters_and_hypotheses(
+    fact: Fact,
+    ledger: Ledger | None,
+    lean_stmt: Any | None,
+) -> tuple[tuple[ParameterInfo, ...], tuple[HypothesisInfo, ...], dict[str, str]]:
+    """Extract reverse-mapped parameters, classified hypotheses, and Lean->Python binder map."""
+    provenance = fact.provenance if isinstance(fact.provenance, dict) else {}
+    term = fact.term
+    sequent = provenance.get("sequent") if isinstance(provenance.get("sequent"), dict) else {}
+    under_label = sequent.get("under") if isinstance(sequent, dict) else None
+    own_hyps = (
+        {entry[0] for entry in sequent.get("own", {}).get("hypotheses", ())}
+        if isinstance(sequent.get("own"), dict)
+        else None
+    )
+    lean_binders = (
+        dict(zip(lean_stmt.variables, lean_stmt.binders, strict=False))
+        if lean_stmt is not None
+        else {}
+    )
+    params, binder_map = _extract_parameters(term, sequent, lean_binders)
+    lean_domain_hyps, lean_guard_hyps = _partition_lean_hypotheses(lean_stmt)
+
+    hypotheses = _extract_parameter_hypotheses(params, lean_domain_hyps, binder_map)
+    hypotheses.extend(
+        _extract_preconditions(
+            term, sequent, provenance, own_hyps, under_label, lean_guard_hyps, binder_map
+        )
+    )
+
+    goal = term.body if isinstance(term, Forall) else term
+    _collect_goal_if_guards(goal, hypotheses)
+    proof_info = provenance.get("proof")
+    if isinstance(proof_info, dict):
+        for failure in proof_info.get("failures") or ():
+            if isinstance(failure, dict) and failure.get("branch"):
+                loc = failure.get("branch_location")
+                hypotheses.append(
+                    HypothesisInfo(
+                        "branch",
+                        str(failure["branch"]),
+                        PROVENANCE_BRANCH,
+                        source=f"proof branch at {loc}" if loc else "proof branch",
+                    )
+                )
+
+    hypotheses.extend(_extract_dependencies(fact, ledger, provenance))
     return tuple(params), tuple(hypotheses), binder_map
 
 
@@ -1223,19 +1181,13 @@ def _collect_oracle_notes(fact: Fact, ledger: Ledger | None) -> tuple[str, ...]:
     for sem in provenance.get("semantics") or ():
         notes.append(f"semantics: {sem}")
 
-    declined = provenance.get("declined")
-    if declined:
-        items = declined if isinstance(declined, list | tuple) else [declined]
-        for item in items:
-            if str(item).strip():
-                notes.append(f"declined: {item}")
-
-    raised = provenance.get("raised")
-    if raised:
-        items = raised if isinstance(raised, list | tuple) else [raised]
-        for item in items:
-            if str(item).strip():
-                notes.append(f"oracle raised: {item}")
+    for key, prefix in (("declined", "declined"), ("raised", "oracle raised")):
+        raw = provenance.get(key)
+        if raw:
+            items = raw if isinstance(raw, list | tuple) else [raw]
+            for item in items:
+                if str(item).strip():
+                    notes.append(f"{prefix}: {item}")
 
     if ledger is not None:
         unresolved = [entry for entry in dict.fromkeys(fact.rests_on) if entry not in ledger]

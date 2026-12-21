@@ -1,63 +1,9 @@
-"""Matching: the point at which a fact left uncalled supports a step.
+"""Matching: finding the point at which an uncalled fact supports a proof step.
 
-The design idea. A proof writes a point only where it carries the argument,
-``compressed_taylor.conclusion[a - 2, b + 2]``, and leaves it out where the
-step already shows it:
-``assert R[a, b] == -R[a - 2, b + 2], by(recurrence)``. lanky finds the point the same
-way a reader does, by lining the fact up with the step. ``recurrence`` says
-``R[x + 2, y] == -R[x, y + 2]``; the step is about ``R[a, b]`` and ``R[a - 2,
-b + 2]``; solving ``x + 2 = a`` and ``y = b`` gives the point ``(a - 2, b)``,
-and the fact there is about exactly the step's two cells.
-
-Three rules line a fact up with a term, and they are the same rules for every
-fact, a hypothesis, a theorem or a library fact.
-
-*First order.* A value of the fact binds a subterm of the step of its type:
-``log_of_a_power``'s ``log(x ** n)`` against ``log(abs(alpha) ** 2)`` binds
-``x`` to ``abs(alpha)`` and ``n`` to ``2``. An integer value (``Nat``,
-``Int``, a point of ``Fin``) binds only an integer, a real one a real or an
-integer, a complex one any number (:func:`kind_fits`).
-
-*Offsets.* An index of a family is solved, not bound: ``R[x + 2, y]`` against
-``R[a, b]`` gives ``x = a - 2``, as an affine equation over the integers,
-with an integer solution (:func:`solve_index`).
-
-*Higher order.* A family among the fact's own values, applied to distinct
-variables that a sum or a quantifier of the fact binds, binds to a function
-of them (:class:`FamilyValue`): ``one_more_term``'s ``sum(f[k] for k in Fin[n
-+ 1])`` against ``sum(r ** k for k in Fin[n])`` binds ``f`` to ``k ↦ r ** k``
-and ``n`` to ``n - 1``. This is the rule for facts with family parameters,
-and loopty's matcher uses it too, for a rewrite whose theorem's family stands
-for a product (:func:`higher_order_value`).
-
-Which point. A fact is lined up with every subterm of the step at every
-place it could fit: the subterms of its own that apply a family, and each of
-its two sides. That gives candidate points (:func:`candidate_points`). Of
-those, the point is the one at which the fact is about the step and nothing
-else: every application of a family in the fact, at that point, is one the
-step has, or one side of the fact is a subterm of the step (:func:`fits`).
-Two sums are the same up to the names of their binders (:func:`same`):
-``one_more_term``'s ``sum(f[k] for k in Fin[n])`` at ``f = i ↦ i ** 3`` is
-the step's ``sum(i ** 3 for i in Fin[n])``. Where several points fit, a
-candidate whose integer conditions do not follow from what the case knows is
-dropped (``x >= 0`` where ``x = a - 4`` and the case knows only ``a >= 2``;
-:func:`implied`), and of those left, the ones at which both sides of the fact
-are the step's are preferred, so that the link from ``sum(i ** 3 for i in
-Fin[n + 1])`` to ``sum(i ** 3 for i in Fin[n]) + n ** 3`` takes
-``one_more_term`` at ``n``, not at ``n - 1``, where only its left side is.
-Where no point fits, the point is the one at which one of the fact's
-applications is one of the step's (:func:`touches`): a case's claim ``R[i, a,
-b] == D[i, a, b]`` given by ``return copies, stored``, where ``copies`` says
-``R[i, a, b] == C[i, a, b]`` and lines up with the claim's left side alone.
-Exactly one point is the answer (:func:`single_point`); none, or more than
-one, asks the proof to write the point, naming them. This is the one matcher
-of the facts a proof cites: a written proof's uncalled facts, its links and
-its returns, and the fixes its report offers (:func:`candidate_points`) all
-line facts up by these rules.
-
-Nothing here is trusted. A point is printed into the Lean the step compiles
-to, and Lean checks the fact there, its conditions and all; a wrong point
-costs a failed step and never a wrong proof.
+Lining a fact up with a step uses three rules: first-order typed binding (:func:`kind_fits`),
+affine index-offset solving (:func:`solve_index`), and higher-order family binding
+(:class:`FamilyValue`, :func:`higher_order_value`). :func:`single_point` selects the unique
+fitting (or touching) point, checked against what the case knows (:func:`implied`).
 """
 
 from __future__ import annotations
@@ -71,6 +17,9 @@ from typing import Any
 import pymbolic.primitives as prim
 
 from lanky._term_ops import (
+    CONSTANT_KEY as _CONSTANT,
+)
+from lanky._term_ops import (
     affine_rational as _affine,
 )
 from lanky._term_ops import (
@@ -81,6 +30,9 @@ from lanky._term_ops import (
 )
 from lanky._term_ops import (
     fresh_name,
+)
+from lanky._term_ops import (
+    unrefined as _base_sort,
 )
 from lanky.induction import Lemma, substitute, substitute_domain
 from lanky.prelude import FinType, FnType, Refined, Sort
@@ -114,21 +66,13 @@ __all__ = [
     "touches",
 ]
 
-#: The key an affine form keeps its constant under; no variable is named "".
-_CONSTANT = ""
-
 #: How many orders of the operands of a sum or a product are tried, at most.
 _ORDERS = 24
+_ONE: dict[str, Fraction] = {_CONSTANT: Fraction(1)}
 
 
 class NoSinglePoint(LookupError):
-    """No point of a fact fits a step, or several do; the message says which and the fix.
-
-    Attributes:
-        candidates: The points that fit, or that were tried; each a tuple of
-            values, one per binder of the fact.
-        several: Whether several points fit, rather than none.
-    """
+    """Raised when zero or multiple points of a fact fit a step."""
 
     def __init__(
         self, message: str, candidates: Sequence[tuple[Any, ...]] = (), several: bool = False
@@ -143,17 +87,7 @@ class NoSinglePoint(LookupError):
 
 @dataclass(frozen=True, eq=False)
 class FamilyValue:
-    """A family bound to a function of its arguments: ``k ↦ r ** k``.
-
-    What the higher-order rule binds a family of a fact to. Applying it puts
-    the arguments for its parameters in its body, which is how a fact at this
-    value reads: ``f[n]`` at ``f = k ↦ r ** k`` is ``r ** n``.
-
-    Attributes:
-        parameters: The variables of the function, in the order of the
-            family's arguments.
-        body: The term they give.
-    """
+    """A family bound to a function of its arguments: ``k ↦ r ** k``."""
 
     parameters: tuple[Var, ...]
     body: Any
@@ -194,16 +128,7 @@ class FamilyValue:
 def higher_order_value(
     arguments: Sequence[Any], target: Any, bound: Mapping[str, str]
 ) -> FamilyValue | None:
-    """The function a family applied to ``arguments`` binds to, at ``target``; or ``None``.
-
-    The higher-order rule: the arguments have to be distinct variables that
-    a binder of the pattern binds (``bound`` maps each such pattern variable
-    to the target's variable it was lined up with), and the value is the
-    target as a function of the target's variables they stand for. A target
-    that mentions another of the target's bound variables, one that is no
-    argument, would let it escape its binder, and is refused. This is the
-    rule loopty's matcher shares (``loopty.hypotheses._Matcher``).
-    """
+    """Bind a family applied to distinct bound variables ``arguments`` to ``target``."""
     names: list[str] = []
     for argument in arguments:
         if not isinstance(argument, prim.Variable) or argument.name not in bound:
@@ -236,11 +161,7 @@ def _clean(form: Mapping[str, Fraction]) -> dict[str, Fraction]:
 
 
 def _term(form: Mapping[str, Fraction]) -> Any:
-    """An affine form as the lanky term a reader writes: ``a - 2``, ``2*i + 1``, ``b``.
-
-    The variables in sorted order, the constant last, so ``x = a - 2`` reads
-    as the subtraction it is.
-    """
+    """Render an affine form as a lanky term with variables sorted and constant last."""
     parts: list[Any] = []
     for name in sorted(name for name in form if name != _CONSTANT):
         coefficient = form[name]
@@ -260,16 +181,7 @@ def _term(form: Mapping[str, Fraction]) -> Any:
 def solve_index(
     pattern: Any, target: Any, unknowns: Mapping[str, Any], sigma: Mapping[str, Any]
 ) -> dict[str, Any] | None:
-    """The values of ``unknowns`` that make the index ``pattern`` the index ``target``.
-
-    ``sigma`` holds values found already. The pattern is affine in the
-    unknowns, with integer coefficients; after the known ones are put in, one
-    unknown is left at most, with the coefficient ``1`` or ``-1``, and its
-    value is the target less the rest, an integer term. With none left the
-    two have to be equal, as affine forms (``a - 2 + 2`` is ``a``) or as
-    terms. ``None`` where the pattern is not affine, two unknowns are left,
-    or the two cannot be equal.
-    """
+    """Solve affine integer index ``pattern == target`` for a single remaining unknown."""
     known = {name: value for name, value in sigma.items() if name in unknowns}
     pattern = substitute(pattern, known)
     form = _affine(pattern)
@@ -308,12 +220,8 @@ def _zero(form: Mapping[str, Fraction]) -> bool:
 
 
 def same(left: Any, right: Any) -> bool:
-    """Whether two terms are the same: as trees, or as affine forms, or applied at such indices.
-
-    ``R[a - 2 + 2, b]`` is ``R[a, b]``, and ``a - 2 + 2`` is ``a``: an index
-    the instance of a fact computes is compared as the integer it is.
-    """
-    if structurally_equal(left, right):
+    """Whether two terms match structurally, as affine forms, or up to binder renaming."""
+    if left is right or structurally_equal(left, right):
         return True
     first, second = _affine(left), _affine(right)
     if first is not None and second is not None:
@@ -337,17 +245,7 @@ def same(left: Any, right: Any) -> bool:
 
 
 def _same_binding(left: Forall | Exists | Sum, right: Forall | Exists | Sum) -> bool:
-    """Whether two sums, or two quantifiers, are the same up to the names of their binders.
-
-    ``sum(k**3 for k in Fin(n + 1))`` is ``sum(i**3 for i in Fin(n + 1))``: a
-    binder's name is the reader's choice, and a fact stated with ``k`` is
-    about the step's sum written with ``i``. Binder by binder, the domains
-    have to be the same, a ``Fin``'s bound as the integer it is; then the
-    bodies and the guards, each binder of the two read as one fresh name
-    that neither term mentions, so that no name is captured. A domain
-    refined by its own binder, ``Nat & (k > 0)``, reads it as that name too,
-    and is the same as ``Nat & (i > 0)``.
-    """
+    """Whether two binders (quantifiers or sums) agree up to alpha-renaming."""
     if len(left.binders) != len(right.binders):
         return False
     if (left.guard is None) != (right.guard is None):
@@ -396,12 +294,7 @@ def _fresh(stem: str, taken: set[str]) -> str:
 
 
 def same_function(left: FamilyValue, right: FamilyValue) -> bool:
-    """Whether two values of a family are the same function: ``k ↦ k**3`` is ``i ↦ i**3``.
-
-    Their parameters are names the matcher took from the terms it lined up,
-    so two matches of one fact can name them differently; each is applied
-    to the same fresh variables, and the bodies compared.
-    """
+    """Whether two :class:`FamilyValue` functions agree up to parameter renaming."""
     if len(left.parameters) != len(right.parameters):
         return False
     taken = _names(left.body) | _names(right.body)
@@ -451,13 +344,6 @@ def _names(expr: Any) -> set[str]:
     return found
 
 
-def _base_sort(sort: Any) -> Any:
-    """A sort with its refinements taken off."""
-    while isinstance(sort, Refined):
-        sort = sort.base
-    return sort
-
-
 def _integer_sort(sort: Any) -> bool:
     """Whether a value of the sort is an integer: ``Nat``, ``Int`` or a point of ``Fin``."""
     base = _base_sort(sort)
@@ -465,16 +351,7 @@ def _integer_sort(sort: Any) -> bool:
 
 
 def kind_fits(sort: Any, term: Any, types: Mapping[str, Any]) -> bool:
-    """Whether ``term`` may be the value of a fact's variable of ``sort``.
-
-    An integer variable takes an integer, a real one a real number or an
-    integer, a complex one any number. A family takes a family of the scope,
-    by its name, or a function the higher-order rule bound, whose values
-    have to fit the family's as a number does: a family of reals takes
-    ``i ↦ i**3`` over the integers, which Lean reads through the cast into
-    the reals, and not ``k ↦ z**k`` over the complex numbers. A sort this
-    cannot read takes anything, and Lean judges.
-    """
+    """Whether ``term`` may bind a fact variable of ``sort`` under ``types``."""
     from lanky.lean import number_type
 
     base = _base_sort(sort)
@@ -499,12 +376,7 @@ def kind_fits(sort: Any, term: Any, types: Mapping[str, Any]) -> bool:
 def family_scope(
     sort: Any, value: FamilyValue, types: Mapping[str, Any]
 ) -> tuple[dict[str, Any], Any]:
-    """The scope a family's value is read in, and the sort of what it gives.
-
-    Each parameter of the value has the type of the family's argument in its
-    place, so that ``i ↦ i**3`` for an ``f: Fn[Nat, Real]`` reads ``i`` as a
-    natural; the second is the family's codomain, ``Real`` there.
-    """
+    """Scope with ``value``'s parameters typed by ``sort``, and the remaining codomain."""
     inner = dict(types)
     current = _base_sort(sort)
     for var in value.parameters:
@@ -524,17 +396,7 @@ def match(
     bound: Mapping[str, str] | None = None,
     local: frozenset[str] = frozenset(),
 ) -> Iterator[dict[str, Any]]:
-    """Every way ``pattern`` is ``target`` with values for ``unknowns``, extending ``sigma``.
-
-    ``unknowns`` maps each variable of the fact to its sort, ``types`` the
-    names of the scope to theirs. ``bound`` maps a variable a binder of the
-    pattern binds to the target's variable lined up with it, and ``local``
-    holds the target's variables bound around ``target``: a value never
-    mentions one of those, which would take it out of its binder.
-
-    A sum or a product is matched operand by operand, in each order of its
-    operands up to :data:`_ORDERS`; an equation either way round.
-    """
+    """Yield every assignment extending ``sigma`` that matches ``pattern`` to ``target``."""
     bound = bound or {}
     if isinstance(pattern, prim.Variable) and pattern.name in bound:
         if isinstance(target, prim.Variable) and target.name == bound[pattern.name]:
@@ -622,14 +484,7 @@ def _match_application(
     bound: Mapping[str, str],
     local: frozenset[str],
 ) -> Iterator[dict[str, Any]]:
-    """A family applied, against a target: by its value, by name, or by the higher-order rule.
-
-    A family of the fact bound already is applied, and has to give the
-    target. One still unbound is bound to a family of the scope where the
-    target applies one at matching indices, and to a function of the
-    arguments by the higher-order rule only where it does not: ``f[k]``
-    against ``x[k]`` binds ``f`` to ``x``, not to ``k ↦ x[k]``.
-    """
+    """Match a family application against ``target`` (bound, by name, or higher-order)."""
     head, arguments = spine
     renaming = {key: Var(item) for key, item in bound.items()}
     if head in unknowns:
@@ -672,13 +527,7 @@ def _match_indices(
     bound: Mapping[str, str],
     local: frozenset[str],
 ) -> Iterator[dict[str, Any]]:
-    """The indices of a family, each solved as an offset where it is affine.
-
-    An index that is a bare unknown or a variable a pattern binder binds is
-    matched as a term; any other is solved (:func:`solve_index`), the
-    pattern's bound variables read as the target's. An index the solve
-    leaves with two unknowns is tried again once the others are known.
-    """
+    """Match family indices, solving affine offsets and retrying deferred multi-unknown indices."""
     states: list[dict[str, Any]] = [dict(sigma)]
     pending = list(zip(arguments, values, strict=True))
     for _ in range(len(pending) + 1):
@@ -789,13 +638,7 @@ def _match_binding(
     bound: Mapping[str, str],
     local: frozenset[str],
 ) -> Iterator[dict[str, Any]]:
-    """A quantifier or a sum against one of the same kind, binder by binder.
-
-    Each binder's domain is matched first, a ``Fin``'s bound solved as an
-    index, and then the body and the guard, with the pattern's binder read
-    as the target's and the target's binder local, so no value takes it out
-    of its binder.
-    """
+    """Match a quantifier or sum binder by binder, then body and guard."""
     if type(pattern) is not type(target) or len(pattern.binders) != len(target.binders):
         return
     states: list[dict[str, Any]] = [dict(sigma)]
@@ -883,21 +726,20 @@ def _match_domain(
 
 
 def instantiate(term: Any, values: Mapping[str, Any]) -> Any:
-    """``term`` with each variable ``values`` names put in, a family's value applied.
-
-    As :func:`lanky.induction.substitute`, but a family bound to a function
-    (:class:`FamilyValue`) is applied where the term applies it: ``f[n]`` at
-    ``f = k ↦ r ** k`` is ``r ** n``.
-    """
+    """Substitute ``values`` into ``term``, beta-reducing any :class:`FamilyValue` applications."""
+    if not values:
+        return term
+    if not any(isinstance(value, FamilyValue) for value in values.values()):
+        return substitute(term, values)
     families = {name: value for name, value in values.items() if isinstance(value, FamilyValue)}
     plain = {name: value for name, value in values.items() if name not in families}
-    if not families:
-        return substitute(term, plain)
-    return _apply_families(substitute(term, plain), families)
+    return _apply_families(substitute(term, plain) if plain else term, families)
 
 
 def _apply_families(term: Any, families: Mapping[str, FamilyValue]) -> Any:
-    """``term`` with every application of a family in ``families`` replaced by its value there."""
+    """Replace applications of families in ``families`` with their applied bodies."""
+    if not families:
+        return term
     spine = _spine(term)
     if spine is not None and spine[0] in families:
         arguments = tuple(_apply_families(argument, families) for argument in spine[1])
@@ -906,13 +748,22 @@ def _apply_families(term: Any, families: Mapping[str, FamilyValue]) -> Any:
         inner = {name: value for name, value in families.items()}
         for var, _ in term.binders:
             inner.pop(var.name, None)
-        binders = tuple((var, substitute_domain(domain, {})) for var, domain in term.binders)
+        if not inner:
+            return term
         guard = None if term.guard is None else _apply_families(term.guard, inner)
-        return type(term)(binders, _apply_families(term.body, inner), guard)
+        body = _apply_families(term.body, inner)
+        if guard is term.guard and body is term.body:
+            return term
+        return type(term)(term.binders, body, guard)
     if isinstance(term, prim.ExpressionNode):
-        return type(term)(*(_apply_families(argument, families) for argument in init_args(term)))
+        args = init_args(term)
+        new_args = tuple(_apply_families(argument, families) for argument in args)
+        if all(a is b for a, b in zip(args, new_args, strict=True)):
+            return term
+        return type(term)(*new_args)
     if isinstance(term, tuple):
-        return tuple(_apply_families(item, families) for item in term)
+        out = tuple(_apply_families(item, families) for item in term)
+        return term if all(a is b for a, b in zip(term, out, strict=True)) else out
     return term
 
 
@@ -959,14 +810,7 @@ def _patterns(lemma: Lemma, types: Mapping[str, Any]) -> list[Any]:
 def candidate_points(
     lemma: Lemma, terms: Sequence[Any], types: Mapping[str, Any]
 ) -> list[tuple[Any, ...]]:
-    """The points of ``lemma`` at which some part of it is a subterm of ``terms``.
-
-    Each part a fact is lined up by (:func:`_patterns`) is matched against
-    each subterm of each term; the values it fixes are joined with those
-    another part fixes where one part leaves some open. A point gives every
-    binder of the lemma a value, in the lemma's order. Sorted, so the same
-    step gives the same points every time.
-    """
+    """Sorted points of ``lemma`` at which some part of it matches a subterm of ``terms``."""
     unknowns = {var.name: domain for var, domain in lemma.binders}
     if not unknowns:
         return [()]
@@ -1024,12 +868,7 @@ def _key(value: Any) -> str:
 def fits(
     lemma: Lemma, point: tuple[Any, ...], terms: Sequence[Any], types: Mapping[str, Any]
 ) -> bool:
-    """Whether the fact at ``point`` is about the step's terms and nothing else.
-
-    Every application of a family of the scope in the fact, at the point, is
-    one of the step's (``R[a - 2 + 2, b]`` is ``R[a, b]``); for a fact that
-    applies none, one of its sides at the point is a subterm of the step.
-    """
+    """Whether every family call (or a side) of ``lemma`` at ``point`` occurs in ``terms``."""
     values = dict(zip((var.name for var, _ in lemma.binders), point, strict=True))
     instance = instantiate(lemma.equation, values)
     families = _families(types)
@@ -1047,12 +886,7 @@ def fits(
 def touches(
     lemma: Lemma, point: tuple[Any, ...], terms: Sequence[Any], types: Mapping[str, Any]
 ) -> bool:
-    """Whether one application of a family of the scope in the fact, at ``point``, is the step's.
-
-    The second rule of :func:`single_point`, for a fact that gives one side of
-    the step: ``copies``, ``R[i, a, b] == C[i, a, b]``, against the claim
-    ``R[i, a, b] == D[i, a, b]``, touches it at ``(i, a, b)``.
-    """
+    """Whether at least one family application of ``lemma`` at ``point`` occurs in ``terms``."""
     values = dict(zip((var.name for var, _ in lemma.binders), point, strict=True))
     instance = instantiate(lemma.equation, values)
     present = [subterm for subterm, _ in _subterms_of(terms)]
@@ -1095,20 +929,7 @@ def single_point(
     facts: Sequence[Any] = (),
     name: str = "the fact",
 ) -> tuple[Any, ...]:
-    """The one point at which a fact left uncalled supports a step (see the module docstring).
-
-    ``terms`` are what the step is about: a link's two sides, or a case's
-    claim. The point is one at which the fact is about the step alone
-    (:func:`fits`), or, where there is none, one at which it gives one of
-    the step's terms (:func:`touches`). ``facts`` are what the case knows,
-    propositions over the scope's names, which with the bounds the types
-    give are what a candidate's integer conditions have to follow from
-    where several fit (:func:`implied`).
-
-    Raises:
-        NoSinglePoint: If no candidate fits, or several do, naming the fix:
-            write the point, as ``by(pde(a - 2, b))``.
-    """
+    """Return the unique point of ``lemma`` fitting (or touching) ``terms``, or raise."""
     candidates = candidate_points(lemma, terms, types)
     fitting = [point for point in candidates if fits(lemma, point, terms, types)]
     if len(fitting) > 1:
@@ -1195,24 +1016,22 @@ def _bounds(types: Mapping[str, Any]) -> list[dict[str, Fraction]]:
             out.append({_CONSTANT: Fraction(0), name: Fraction(1)})
             bound = _affine(base.bound)
             if bound is not None:
-                upper = {key: value for key, value in bound.items()}
+                upper = dict(bound)
                 upper[name] = upper.get(name, Fraction(0)) - 1
                 upper[_CONSTANT] = upper.get(_CONSTANT, Fraction(0)) - 1
                 out.append(upper)
         if isinstance(sort, Refined):
             for prop in sort.props:
-                out.extend(_nonnegative(prop, name))
+                out.extend(_nonnegative(prop))
     return out
 
 
-def _nonnegative(prop: Any, name: str | None = None) -> list[dict[str, Fraction]]:
-    """A proposition as affine forms that are at least ``0`` where it holds, if it is one.
+def _negate(form: Mapping[str, Fraction]) -> dict[str, Fraction]:
+    return {key: -value for key, value in form.items()}
 
-    ``a >= 2`` is ``a - 2``; ``a < 2`` between integers is ``1 - a``; an
-    equation gives two; a negated comparison is the comparison the other
-    way. Anything else gives none.
-    """
-    del name
+
+def _nonnegative(prop: Any) -> list[dict[str, Fraction]]:
+    """Convert an integer comparison or conjunction into affine forms ``>= 0``."""
     if isinstance(prop, prim.LogicalNot) and isinstance(prop.child, prim.Comparison):
         flipped = _NEGATED.get(prop.child.operator)
         if flipped is None:
@@ -1225,19 +1044,16 @@ def _nonnegative(prop: Any, name: str | None = None) -> list[dict[str, Fraction]
     left, right = _affine(prop.left), _affine(prop.right)
     if left is None or right is None:
         return []
-    difference = dict(left)
-    for key, value in right.items():
-        difference[key] = difference.get(key, Fraction(0)) - value
-    negative = {key: -value for key, value in difference.items()}
-    one = {_CONSTANT: Fraction(1)}
+    difference = _minus(left, right)
+    negative = _negate(difference)
     if prop.operator == ">=":
         return [difference]
     if prop.operator == "<=":
         return [negative]
     if prop.operator == ">":
-        return [_minus(difference, one)]
+        return [_minus(difference, _ONE)]
     if prop.operator == "<":
-        return [_minus(negative, one)]
+        return [_minus(negative, _ONE)]
     if prop.operator == "==":
         return [difference, negative]
     return []
@@ -1248,7 +1064,6 @@ _NEGATED = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
 
 
 def _minus(form: Mapping[str, Fraction], other: Mapping[str, Fraction]) -> dict[str, Fraction]:
-    """``form - other``."""
     out = dict(form)
     for key, value in other.items():
         out[key] = out.get(key, Fraction(0)) - value
@@ -1256,14 +1071,7 @@ def _minus(form: Mapping[str, Fraction], other: Mapping[str, Fraction]) -> dict[
 
 
 def _shown_by(form: Mapping[str, Fraction], known: Sequence[Mapping[str, Fraction]]) -> bool:
-    """Whether ``form >= 0`` follows from the known forms, each at least ``0``.
-
-    ``form`` less a sum of up to three known forms has to leave a number
-    that is not negative, with no variable left: a nonnegative combination
-    of what is known with unit weights, which is as far as an index argument
-    needs to go (``a - 2 >= 0`` from ``a >= 2``; ``n - 2 >= 0`` from ``n >= 1``
-    and ``n != 1`` is beyond it, and is left to Lean).
-    """
+    """Whether ``form >= 0`` follows from summing at most three ``known`` nonnegative forms."""
     for count in range(min(3, len(known)) + 1):
         for chosen in itertools.combinations(known, count):
             rest = dict(form)
@@ -1275,13 +1083,7 @@ def _shown_by(form: Mapping[str, Fraction], known: Sequence[Mapping[str, Fractio
 
 
 def implied(guard: Any, facts: Sequence[Any], types: Mapping[str, Any]) -> bool | None:
-    """Whether ``guard`` follows from the case's facts and the bounds of its types.
-
-    ``True`` where it follows as integer arithmetic (:func:`_shown_by`) or is
-    one of the facts as it stands; ``False`` where it is integer arithmetic
-    and does not follow that way; ``None`` for a guard this cannot read, a
-    condition over the reals, say, which Lean's closers are left to show.
-    """
+    """Whether ``guard`` follows from ``facts`` and ``types`` (``None`` if unread)."""
     if guard is True:
         return True
     for fact in facts:
@@ -1302,9 +1104,8 @@ def implied(guard: Any, facts: Sequence[Any], types: Mapping[str, Any]) -> bool 
     known = _known(facts, types)
     if guard.operator == "!=":
         difference = _minus(left, right)
-        one = {_CONSTANT: Fraction(1)}
-        negative = {key: -value for key, value in difference.items()}
-        if _shown_by(_minus(difference, one), known) or _shown_by(_minus(negative, one), known):
+        negative = _negate(difference)
+        if _shown_by(_minus(difference, _ONE), known) or _shown_by(_minus(negative, _ONE), known):
             return True
         for fact in facts:
             found = _disequality(fact)
@@ -1318,13 +1119,7 @@ def implied(guard: Any, facts: Sequence[Any], types: Mapping[str, Any]) -> bool 
 
 
 def _known(facts: Sequence[Any], types: Mapping[str, Any]) -> list[dict[str, Fraction]]:
-    """What the case knows as forms that are at least ``0``: the bounds, the facts, and their edges.
-
-    An integer that is at least ``c`` and is not ``c`` is at least ``c + 1``:
-    ``n >= 1`` and ``n != 1``, which is the case ``if n == 1:`` leaves, give
-    ``n >= 2``. So each disequality among the facts moves the bound it sits
-    on by one, where the bound follows.
-    """
+    """Nonnegative affine forms from type bounds, facts, and sharpened disequalities."""
     known = _bounds(types)
     for fact in facts:
         known.extend(_nonnegative(fact))
@@ -1332,12 +1127,11 @@ def _known(facts: Sequence[Any], types: Mapping[str, Any]) -> list[dict[str, Fra
         difference = _disequality(fact)
         if difference is None:
             continue
-        one = {_CONSTANT: Fraction(1)}
-        negative = {key: -value for key, value in difference.items()}
+        negative = _negate(difference)
         if _shown_by(difference, known):
-            known.append(_minus(difference, one))
+            known.append(_minus(difference, _ONE))
         elif _shown_by(negative, known):
-            known.append(_minus(negative, one))
+            known.append(_minus(negative, _ONE))
     return known
 
 

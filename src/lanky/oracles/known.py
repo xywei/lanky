@@ -1,30 +1,4 @@
-"""The Lean proofs of :mod:`lanky.known`, one per fact, written once.
-
-The design idea. :mod:`lanky.known` states each library fact in Python and
-cites the Mathlib lemma it is, and nothing in it is Lean: a user who reads it
-reads Python. The proofs live here, in a table keyed by each fact's Python
-name, and the Lean oracle reads the table for a fact of that module where it
-would otherwise build its ladder (:func:`proof_of`). A user never writes or
-sees this text; ``--show-lean`` shows it.
-
-Each proof is the tactic block after ``:= by`` in the theorem lanky prints
-for the fact, so it is written against the integer reading of
-:mod:`lanky.lean`: a ``Nat`` is an ``Int`` with ``0 ≤ n`` among the
-hypotheses, a family over ``Nat`` is a function from ``Int``, and a sum over
-``Fin[n]`` is over ``Finset.Ico (0 : ℤ) n``. A proof names no hypothesis:
-the names the printer gives them are its own to change, so a proof reaches
-one by its statement (``‹0 ≤ n›``) or through a tactic that looks
-(``assumption``, ``omega``, ``simp_all``). Nor does it rely on the order of
-the parameters beyond what the statement fixes.
-
-Every proof is screened before it is sent (:func:`lanky.audit.screen`,
-as a library proof), so the table cannot end a file early, set an option
-other than a step's heartbeats, declare anything, or leave a hole. And CI
-proves every entry with Mathlib under the current printer
-(``tests/test_known.py``), so a change to the printer that a proof does not
-survive fails CI, rather than turning the library into ``tested`` without a
-word.
-"""
+"""Pre-proved Lean tactic proofs for :mod:`lanky.known` and registered lemma libraries."""
 
 from __future__ import annotations
 
@@ -324,13 +298,7 @@ def register_lemma_library(
 
 
 def entry_name(fact: Any) -> str | None:
-    """The Python name of the :mod:`lanky.known` fact ``fact`` is the claim of; ``None`` otherwise.
-
-    A claim's fact id is ``claim:<module>.<name>@<line>``, with the module
-    its file's path gives it (:func:`lanky.check.module_name`), so a claim
-    of a user's own named like an entry, ``log_of_a_power`` in ``mine.py``,
-    is not one, and gets the ladder.
-    """
+    """The Python name of a :mod:`lanky.known` fact, or ``None``."""
     return _BUILTIN_LIBRARY.entry_name(fact)
 
 

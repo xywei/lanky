@@ -1,52 +1,8 @@
-"""The proof lanky found, said back in Python: ``lanky check --proofs`` and ``--steps``.
+"""Render proofs found by lanky back into Python bodies (``--proofs``) and outlines (``--steps``).
 
-The design idea. When lanky proves a claim alone, the proof is a Lean script
-that the user never sees, and the search behind it found things the user
-would want to know: which facts the step of an induction combines, at which
-points, and in which order the sums of an identity are exchanged. Where that
-can be said in Python, in the surface a written proof uses (see the decision
-of 2026-10-16 on proofs in lanky), it is said so, in the claim's own names:
-its variables, the names of its hypotheses, and points written as the user
-writes them, ``a - 2`` where the search worked with a fresh ``k``. Where it
-cannot, the rung of the ladder that closed the claim is named in words.
-
-Two views read the same record. ``--proofs`` prints a body, ready to paste
-under the claim's docstring::
-
-    for a, b in ct.conclusion.domain:
-        if a < 2:
-            yield by(stored)
-        else:
-            yield by(recurrence[a - 2, b], ct.conclusion[a - 2, b + 2], pde[a - 2, b])
-
-It prints a loop only where the loop's order fits the proof it found: the
-conclusion at an earlier point comes earlier in the loop, lexicographic in
-the conclusion's ``for`` (design 3.5). Where the induction is on a variable
-that is not the first, and an earlier one changes, no loop over the
-conclusion's points as written fits, and the strategy is said in words,
-with the order of the ``for`` that would fit.
-
-and ``--steps`` prints its outline in lanky's notation, a chain of equations
-for each case, with the point and the reason of every link. Nothing is read
-back from Lean: the Lean oracle hands each script of its ladder over as a
-:class:`Script`, a string that also carries the rung it belongs to and the
-plan Python found for it (a :class:`FamilyPlan` for an induction over
-families, a :class:`SumPlan` for an exchange of sums), and when a script
-closes a claim, :func:`found_proof` turns the plan into the record kept in the
-fact's provenance as ``found_proof``.
-
-The record is a view, and untrusted like every other output of the search: a
-mistake here can print a body that does not say what Lean checked, never a
-claim Lean did not check. Building it never costs a proof, since a record
-that cannot be built is left with the rung's name alone.
-
-Points. A fact is cited at a point (``pde[a - 2, b]``) unless the point is
-the only one at which the fact fits the case's claim, matched as a written
-proof's uncalled fact is matched: each application of a family in the fact
-against each in the claim, solving offsets such as ``x + 2 == a``. Then the
-fact is cited by its name alone (``yield by(stored)``). The conclusion at an
-earlier point is always cited at its point, ``name.conclusion[a - 2, b +
-2]``, because that point is the induction.
+The Lean oracle attaches a :class:`FamilyPlan` or :class:`SumPlan` to a :class:`Script`; when it
+closes a claim, :func:`found_proof` builds an untrusted provenance record formatted by
+:func:`proof_lines` and :func:`step_lines`.
 """
 
 from __future__ import annotations
@@ -71,6 +27,9 @@ from lanky._term_ops import (
 )
 from lanky._term_ops import (
     negated_product as _negated,
+)
+from lanky._term_ops import (
+    parens as _wrap,
 )
 from lanky.induction import substitute
 from lanky.prelude import FinType, Refined, Sort
@@ -102,27 +61,12 @@ __all__ = [
 
 
 class Script(str):
-    """A script of the Lean oracle's ladder, with its rung and what Python found for it.
-
-    It is the script's text, and is used as one everywhere a script is: sent
-    to Lean, kept in the proof cache, recorded as the proof's ``tactic``.
-    What it adds is read only when the script closes a claim
-    (:func:`found_proof`).
-
-    Attributes:
-        rung: The rung of the ladder the script belongs to, in words that
-            follow the claim's name: ``by induction on n, taking the last
-            term off the sum``. Empty for a script whose words are read off
-            its text (:func:`_rung_of_text`).
-        plan: What the search found, where it can be said in Python: a
-            :class:`FamilyPlan` or a :class:`SumPlan`, or ``None``.
-    """
+    """A Lean tactic script carrying its ladder ``rung`` label and optional search ``plan``."""
 
     rung: str
     plan: Any
 
     def __new__(cls, text: str, rung: str = "", plan: Any = None) -> Script:
-        """The script ``text``, with its rung and plan."""
         script = super().__new__(cls, text)
         script.rung = rung
         script.plan = plan
@@ -131,34 +75,7 @@ class Script(str):
 
 @dataclass(frozen=True, eq=False)
 class FamilyPlan:
-    """An induction over families as the search found it: its order, its step and its cases.
-
-    The terms of each case are the case's own, as :mod:`lanky.induction`
-    reads them: the order of the step is ``successor + step``, a variable
-    named for the script, and :func:`found_proof` writes them back in the
-    claim's names.
-
-    Attributes:
-        goal: The claim, the statement's goal: its binders are the claim's
-            variables, its guard their conditions, its body the equation.
-        target: The variable induced on, as the claim names it.
-        order: The name the cases give it where it is still a variable.
-        step: How far apart the orders of the step are.
-        lowest: The lowest order the goal's guard admits (``1`` for ``n >=
-            1``).
-        successor: The name of the variable the step's order is
-            ``successor + step`` of.
-        hypothesis: The name of the induction hypothesis among each case's
-            lemmas.
-        renaming: The claim's variables the cases name otherwise, by the
-            claim's name.
-        base: The base, as ``(value, case, uses)``: one entry with value
-            ``None`` when one certificate closes every order below the step,
-            else one per order there that the goal's guard admits.
-        inductive: The step, as ``(case, uses)``.
-        split_sum: When the base has a zero and a positive piece, the sum
-            of natural indices that distinguishes them.
-    """
+    """Family-induction plan recorded by the search for :func:`found_proof`."""
 
     goal: Forall
     target: Var
@@ -175,15 +92,7 @@ class FamilyPlan:
 
 @dataclass(frozen=True, eq=False)
 class SumPlan:
-    """An exchange of finite sums as the search found it (see :mod:`lanky.sums`).
-
-    Attributes:
-        goal: The statement's goal: the equation, or a universal of one.
-        left: The left side, its products distributed into its sums (a
-            :class:`lanky.sums.Spread`).
-        order: For each sum of the right side, from the outermost, which sum
-            of the left side it is.
-    """
+    """Finite-sum exchange plan recorded by :mod:`lanky.sums`."""
 
     goal: Any
     left: Any
@@ -241,16 +150,7 @@ def _rung_of_text(text: str) -> str:
 def found_proof(
     fact: Any, statement: Any, tactic: str, *, given: bool = False
 ) -> dict[str, Any]:
-    """The record of the proof lanky found, kept as ``found_proof`` in the fact's provenance.
-
-    ``tactic`` is the script that closed the claim, a :class:`Script` where
-    the ladder made it; ``given`` says it was given with ``use_tactic``.
-    The record holds ``how``, the rung in words, and where Python can say the
-    proof, ``body``, the lines of a Python body at the indentation of a
-    function's body less one level, and ``steps``, its outline (see
-    :func:`step_lines`). Everything is text, so the record is the same in
-    ``--json`` and in a check run in a child process.
-    """
+    """Build the ``found_proof`` provenance record (``how``, optional ``body`` and ``steps``)."""
     if given:
         return {"how": "by the Lean script use_tactic gives it"}
     plan = getattr(tactic, "plan", None)
@@ -268,15 +168,7 @@ def found_proof(
 
 
 def hypothesis_names(fact: Any, statement: Any) -> dict[str, str]:
-    """The Python name of each hypothesis the Lean statement names, by its Lean name.
-
-    The Lean statement names the conjuncts of the claim's guard in order
-    (``h0``, ``h1``, ...), and the theorem names its hypotheses, the
-    parameters annotated with propositions, in the ``sequent`` of its fact's
-    provenance (:meth:`lanky.theory.Theorem.fact`). A hypothesis written ``p
-    & q`` is two conjuncts, and both answer to its name. Empty where the two
-    cannot be paired, and a name then reads as Lean's.
-    """
+    """Map each Lean guard-hypothesis name in ``statement`` back to its Python parameter name."""
     sequent = getattr(fact, "provenance", {}).get("sequent")
     entries = sequent.get("hypotheses") if isinstance(sequent, dict) else None
     guard = getattr(getattr(fact, "term", None), "guard", None)
@@ -720,21 +612,25 @@ def _from_sympy(sympy: Any, expr: Any) -> Any:
 
 
 def _coefficients_first(term: Any) -> Any:
-    """``term`` with the factors of each product in the order a hand writes them.
-
-    sympy sorts the factors of a product its own way, which puts ``R[a - 2,
-    b]`` before ``k**2``; a coefficient reads first: numbers, then the other
-    factors, then the applications of families, each kept in its order.
-    """
+    """Order product factors as numbers, then general factors, then family applications."""
     if isinstance(term, tuple):
-        return tuple(_coefficients_first(item) for item in term)
+        out = tuple(_coefficients_first(item) for item in term)
+        return term if all(a is b for a, b in zip(term, out, strict=True)) else out
     if not isinstance(term, prim.ExpressionNode) or isinstance(term, Forall | Exists | Sum):
         return term
     if isinstance(term, Elementary):
-        return Elementary(term.function, _coefficients_first(term.argument))
+        arg = _coefficients_first(term.argument)
+        return term if arg is term.argument else Elementary(term.function, arg)
     if isinstance(term, Abs):
-        return Abs(_coefficients_first(term.operand))
-    rebuilt = type(term)(*(_coefficients_first(argument) for argument in init_args(term)))
+        op = _coefficients_first(term.operand)
+        return term if op is term.operand else Abs(op)
+    args = init_args(term)
+    new_args = tuple(_coefficients_first(argument) for argument in args)
+    rebuilt = (
+        term
+        if all(a is b for a, b in zip(args, new_args, strict=True))
+        else type(term)(*new_args)
+    )
     if isinstance(rebuilt, prim.Product):
 
         def rank(child: Any) -> int:
@@ -742,7 +638,9 @@ def _coefficients_first(term: Any) -> Any:
                 return 0
             return 2 if _spine(child) is not None else 1
 
-        rebuilt = type(rebuilt)(tuple(sorted(rebuilt.children, key=rank)))
+        children = tuple(sorted(rebuilt.children, key=rank))
+        if children != rebuilt.children:
+            rebuilt = type(rebuilt)(children)
     return rebuilt
 
 
@@ -875,16 +773,16 @@ def _from_affine(form: Mapping[str, int], order: list[str] | None = None) -> Any
 
 
 def _tidy(expr: Any) -> Any:
-    """``expr`` with each integer combination of variables in it normalized: ``a - 2 + 2`` is ``a``.
-
-    The variables keep the order they first appear in, and the constant comes
-    last, as a hypothesis is written: ``b + 2``, ``a - 2``.
-    """
+    """Normalize integer affine combinations and trivial ``** 1``, ``/ 1``, ``0 / x``."""
     if isinstance(expr, tuple):
-        return tuple(_tidy(item) for item in expr)
+        out = tuple(_tidy(item) for item in expr)
+        return expr if all(a is b for a, b in zip(expr, out, strict=True)) else out
     if isinstance(expr, Forall | Exists | Sum):
         guard = None if expr.guard is None else _tidy(expr.guard)
-        return type(expr)(expr.binders, _tidy(expr.body), guard)
+        body = _tidy(expr.body)
+        return expr if guard is expr.guard and body is expr.body else type(expr)(
+            expr.binders, body, guard
+        )
     if not isinstance(expr, prim.ExpressionNode):
         return expr
     if isinstance(expr, prim.Sum | prim.Product):
@@ -892,11 +790,18 @@ def _tidy(expr: Any) -> Any:
         if form is not None:
             return _from_affine(form, _first_seen(expr))
     if isinstance(expr, Elementary):
-        return Elementary(expr.function, _tidy(expr.argument))
+        arg = _tidy(expr.argument)
+        return expr if arg is expr.argument else Elementary(expr.function, arg)
     if isinstance(expr, Abs):
-        return Abs(_tidy(expr.operand))
-    rebuilt = type(expr)(*(_tidy(argument) for argument in init_args(expr)))
-    # what a case pins leaves x ** 1 and x / 1, as in the claim at n == 1
+        op = _tidy(expr.operand)
+        return expr if op is expr.operand else Abs(op)
+    args = init_args(expr)
+    new_args = tuple(_tidy(argument) for argument in args)
+    rebuilt = (
+        expr
+        if all(a is b for a, b in zip(args, new_args, strict=True))
+        else type(expr)(*new_args)
+    )
     if isinstance(rebuilt, prim.Power) and _is_integer(rebuilt.exponent, 1):
         return rebuilt.base
     if isinstance(rebuilt, prim.Quotient) and _is_integer(rebuilt.denominator, 1):
@@ -1039,10 +944,6 @@ def python_source(expr: Any, outer: int = 0) -> str:
     return str(expr)
 
 
-def _wrap(text: str, level: int, outer: int) -> str:
-    return f"({text})" if level < outer else text
-
-
 def _negative_number(value: Any) -> bool:
     return (
         isinstance(value, numbers.Real) and not isinstance(value, bool) and value < 0
@@ -1125,23 +1026,7 @@ def step_lines(fact: Any) -> list[str]:
 
 
 def written_step_lines(fact: Any) -> list[str]:
-    """The outline of a written proof, as ``lanky check --steps`` prints it.
-
-    A row per step, at its Python line: the case it is in, the step in
-    lanky's notation, and the facts it follows from, at the points lanky
-    found. The links of a chain are rows one under the other, each later
-    one starting at the term the one before reached::
-
-        STEPS compressed_taylor at l2p.py:130, as its proof says them:
-          the claim at (a, b), by induction on a, 2 cases, 4 steps
-          l2p.py:145  if a < 2:   R[a, b] == D[a, b]           by stored, at (a, b)
-          l2p.py:148  otherwise:  R[a, b] == -R[a - 2, b + 2]  by recurrence, at (a - 2, b)
-          l2p.py:149                      == -D[a - 2, b + 2]  by the claim at (a - 2, b + 2)
-          l2p.py:150                      == D[a, b]           by pde, at (a - 2, b)
-
-    lanky builds it from the proof as it compiled it; nothing is read back
-    from Lean.
-    """
+    """Render the aligned step outline of a written proof for ``lanky check --steps``."""
     import os
 
     proof = fact.provenance.get("proof") or {}
