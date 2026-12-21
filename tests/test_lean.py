@@ -4073,4 +4073,32 @@ def test_the_statement_the_oracle_sends_is_the_one_it_records(
     assert "theorem Lanky.scan_monotone.as_cited :" in proved.provenance["lean_source"]
 
 
+def test_lean_printer_and_sort_inference_accept_add_product_sum_subclasses() -> None:
+    """Plugin subclasses of Add, Product, and Sum print and infer numeric kinds in Lean."""
+    from lanky.lean import number_type
+    from lanky.terms import Add, Product, Sum
+
+    class _Difference(Add):
+        pass
+
+    class _ExplicitProduct(Product):
+        pass
+
+    class _CustomSum(Sum):
+        pass
+
+    n, i, z, w = Var("n"), Var("i"), Var("z"), Var("w")
+    diff_int = _Difference((_Difference((n, -1)), _ExplicitProduct((-1, i))))
+    prop = Forall(((n, Nat), (i, Fin[n])), diff_int >= 0)
+    printed = print_lean(prop)
+    assert "n - 1 - i" in printed
+
+    diff_complex = _Difference((z, _ExplicitProduct((-1, w))))
+    assert number_type(diff_complex, {"z": Complex, "w": Complex}, mathlib=True) == "ℂ"
+    assert number_type(diff_complex, {"z": Real, "w": Real}, mathlib=True) == "ℝ"
+
+    custom_sum = _CustomSum(((i, Fin[n]),), z)
+    assert number_type(custom_sum, {"n": Nat, "z": Real}, mathlib=True) == "ℝ"
+
+
 # }}}

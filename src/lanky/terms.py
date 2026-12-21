@@ -2529,11 +2529,81 @@ def _ord_cmp(op_fn: Callable[[Any, Any], Any], left: Any, right: Any) -> Any:
         raise
 
 
+_CANONICAL_EXPR_TYPES: dict[type, type] = {
+    int: int,
+    bool: bool,
+    float: float,
+    complex: complex,
+    Fraction: Fraction,
+    str: str,
+    tuple: tuple,
+    list: list,
+    dict: dict,
+    type(None): type(None),
+    Var: Var,
+    prim.Variable: prim.Variable,
+    Add: Add,
+    prim.Sum: prim.Sum,
+    Product: Product,
+    prim.Product: prim.Product,
+    Comparison: Comparison,
+    prim.Comparison: prim.Comparison,
+    Subscript: Subscript,
+    prim.Subscript: prim.Subscript,
+    Call: Call,
+    prim.Call: prim.Call,
+    FloorDiv: FloorDiv,
+    prim.FloorDiv: prim.FloorDiv,
+    Remainder: Remainder,
+    prim.Remainder: prim.Remainder,
+    Quotient: Quotient,
+    prim.Quotient: prim.Quotient,
+    Power: Power,
+    prim.Power: prim.Power,
+    LogicalAnd: LogicalAnd,
+    prim.LogicalAnd: prim.LogicalAnd,
+    LogicalOr: LogicalOr,
+    prim.LogicalOr: prim.LogicalOr,
+    LogicalNot: LogicalNot,
+    prim.LogicalNot: prim.LogicalNot,
+    LeftShift: LeftShift,
+    prim.LeftShift: prim.LeftShift,
+    RightShift: RightShift,
+    prim.RightShift: prim.RightShift,
+    BitwiseXor: BitwiseXor,
+    prim.BitwiseXor: prim.BitwiseXor,
+    Forall: Forall,
+    Exists: Exists,
+    Sum: Sum,
+    Abs: Abs,
+    Elementary: Elementary,
+    Extremum: Extremum,
+    OpaqueCall: OpaqueCall,
+    MixedPartial: MixedPartial,
+    HasSum: HasSum,
+}
+
+
+def _canonical_expr_type(expr: Any) -> type:
+    """Canonical lanky/pymbolic node class for ``expr``, caching plugin subclasses."""
+    cls = type(expr)
+    known = _CANONICAL_EXPR_TYPES.get(cls)
+    if known is not None:
+        return known
+    for base in cls.__mro__[1:]:
+        known = _CANONICAL_EXPR_TYPES.get(base)
+        if known is not None:
+            _CANONICAL_EXPR_TYPES[cls] = known
+            return known
+    _CANONICAL_EXPR_TYPES[cls] = cls
+    return cls
+
+
 def _eval_direct(
     expr: Any, context: dict[str, Any], sampler: Any, polarity: Polarity, exact: bool
 ) -> Any:
     """Direct ``type(node)`` dispatch evaluator without pymbolic mapper overhead."""
-    cls = type(expr)
+    cls = _canonical_expr_type(expr)
     if cls is int or cls is bool or cls is Fraction:
         return expr
     if cls is Var or cls is prim.Variable:
@@ -3051,7 +3121,7 @@ def _compile_expr_body(
         return name
 
     def emit(node: Any, pol: Polarity) -> str:
-        nc = type(node)
+        nc = _canonical_expr_type(node)
         if nc is int:
             return repr(node) if -10**9 < node < 10**9 else bind(node)
         if nc is bool:
@@ -3169,7 +3239,7 @@ def compile_eval(
     if cached is not None:
         return cached
 
-    cls = type(expr)
+    cls = _canonical_expr_type(expr)
     if cls is LogicalAnd or cls is prim.LogicalAnd:
         fn = _compile_logical(expr.children, False, exact, polarity)
     elif cls is LogicalOr or cls is prim.LogicalOr:
@@ -3531,7 +3601,7 @@ def _number_text(value: numbers.Number, outer: int) -> str:
 
 
 def _render(expr: Any, outer: int) -> str:
-    cls = type(expr)
+    cls = _canonical_expr_type(expr)
     if cls is Var or cls is prim.Variable:
         return expr.name
     if cls is int:
