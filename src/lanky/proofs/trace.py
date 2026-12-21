@@ -1,68 +1,9 @@
-"""Tracing a written proof: the body run on symbolic values, once per path.
-
-The design idea. A theorem's body is ordinary Python, and running it on the
-symbolic terms its annotations were read with records the proof: which steps
-each ``assert`` states and why, which facts each ``yield`` or ``return``
-gives, at which points, and under which case. Nothing is read from the body's
-syntax but whether there is a proof at all (:func:`written_lines`), which line
-an ``assert`` is on, and that no form of lanky 0.5 is left in it. The body
-runs only under ``lanky check``, after every native run and every draw of the
-check, never when the file is imported or run, in a namespace built at check
-time (:func:`namespace`): the module's live globals, the snapshot's copies of
-what the annotations read laid over them, and lanky's ``all``, ``any``,
-``sum`` and ``abs``.
-
-While a body is traced:
-
-- Its parameters are symbolic values: a variable is the :class:`~lanky.terms.Var`
-  of its name, and a condition a :class:`Given`, a fact the body cites by
-  name, ``by(stored)``, or at a point of its domain, ``by(pde[i, a - 2,
-  b])``. A name of the statement the function does not take as a
-  parameter, one bound outside the claim, is given its symbolic value in
-  the namespace instead (:func:`body_arguments`).
-- An ``if`` in the body's own code is a case split. The truth value of its
-  proposition is scheduled (:meth:`_Tracer.ask`): the body runs once per path,
-  each branch with its condition as a fact, and a proposition asked twice on
-  one path gets the same answer. A condition the path's facts already decide
-  (a condition on the bounds of naturals, say) is answered so, and makes no
-  split. Asked anywhere else, by pymbolic, by ``in``, by a sort, the
-  question raises as it does outside a trace, so that no silent case split
-  is made.
-- An ``assert`` is a step. Python reads its message, ``by(...)``, only when
-  the step fails, so the first time a path reaches an ``assert`` its
-  question is answered "false", the reason is read from the
-  ``AssertionError``, and the body runs again with the step answered "true"
-  (:meth:`_Tracer._assertion`). This is the per-path re-run an ``if`` already
-  makes, one more run per ``assert``. An assert is told from an ``if`` by the
-  bytecode, as :func:`_branches_on` tells an ``if`` from other questions: its
-  failing branch is ``LOAD_ASSERTION_ERROR`` (:func:`_assert_answer`). Python's
-  chained comparison, ``x == y == z``, asks a question per link, and the
-  links are one chain. A step is known for the rest of its case.
-- The claim's own name is the decorated claim, which Python resolves in the
-  module's globals, and its parts are addressed through its tree
-  (:mod:`lanky.surface`). ``for n in name.conclusion.domain:`` gives one
-  symbolic point, the variables of the conclusion's ``for``, with its guard
-  known (:class:`_Dom`), and a nested ``for`` its own loop over
-  ``name.conclusion[i].domain``. A body with ``yield`` is a generator,
-  driven here: ``yield by(...)`` closes the conclusion at the point of the
-  innermost loop over a domain.
-- ``name.conclusion[p]`` is the conclusion at an earlier point of the loops,
-  which is the induction; it is refused here when the loops have not
-  filled it in (:func:`_earlier`). A claim that calls itself is refused,
-  and so is every form of lanky 0.5's proofs.
-- Every case ends with a closing line, ``yield by(...)`` or ``return
-  by(...)``: a bare ``return``, ``continue``, a bare ``yield`` or a path
-  that ends is refused, at its line (:meth:`_Tracer._unclosed`).
-
-The result is a :class:`Proof`: the claim's definition, if the proof uses
-one, and a tree of cases whose leaves are what each path gives, with the
-steps asserted on the way. What it means in Lean is
-:mod:`lanky.proofs.compile`'s business.
-"""
+"""Symbolic per-path tracing of written proof bodies into a case tree (:class:`Proof`)."""
 
 from __future__ import annotations
 
 import ast
+import dis
 import functools
 import inspect
 import linecache
@@ -76,7 +17,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from lanky._term_ops import code_instructions as _instructions
 from lanky.citations import Citation
 from lanky.proofs.cases import decide, negated, offset_of, shape_of
 from lanky.surface import By, FormError, reason_text
@@ -113,74 +53,69 @@ __all__ = [
     "written_lines",
 ]
 
-#: How many paths a body may take, its cases, before it is refused.
 MAX_PATHS = 64
-
-#: How many truth values one run of a body may ask for, a guard against a
-#: ``while`` over a symbolic condition, which asks the same question for ever.
 MAX_QUESTIONS = 256
-
-#: How many times a body may be run in all: once per path, and once more per
-#: ``assert`` on it.
 MAX_RUNS = 1024
 
 
 # {{{ whether there is a proof
 
 
-def written_lines(fn: Any) -> tuple[int, int] | None:
-    """The lines of ``fn``'s body that hold a proof, first and last; ``None`` for no proof.
-
-    A body that holds only a docstring, ``...`` or ``pass`` is no proof, and
-    lanky's search runs as it always has: ``def every_box(...) -> ...: ...``
-    keeps that meaning. Read off the source, which is the only way that is
-    the same on every Python: the bytecode of a docstring and of ``...``
-    differs between versions. A function whose source cannot be read has no
-    written proof, as far as lanky can tell.
-    """
+@functools.lru_cache(maxsize=256)
+def _written_lines_for(code: Any, stamp: tuple[int, int]) -> tuple[int, int] | None:
+    del stamp
     try:
-        lines, start = inspect.getsourcelines(fn)
-    except (OSError, TypeError):
-        return None
-    try:
+        lines, start = inspect.getsourcelines(code)
         tree = ast.parse(textwrap.dedent("".join(lines)))
-    except SyntaxError:
+    except (OSError, TypeError, SyntaxError):
         return None
-    function = next(
-        (node for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)),
-        None,
+    fn = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)), None
     )
-    if function is None:
+    if fn is None:
         return None
-    body = list(function.body)
-    if body and _is_docstring(body[0]):
+    body = list(fn.body)
+    if body and _is_placeholder(body[0], allow_pass=False, allow_ellipsis=False):
         body = body[1:]
-    meaningful = [statement for statement in body if not _is_placeholder(statement)]
+    meaningful = [stmt for stmt in body if not _is_placeholder(stmt)]
     if not meaningful:
         return None
-    first = meaningful[0].lineno + start - 1
-    last = (function.end_lineno or meaningful[-1].lineno) + start - 1
-    return first, last
+    return meaningful[0].lineno + start - 1, (fn.end_lineno or meaningful[-1].lineno) + start - 1
 
 
-def _is_docstring(statement: ast.stmt) -> bool:
-    """Whether a statement is a string standing alone, a docstring."""
-    return (
-        isinstance(statement, ast.Expr)
-        and isinstance(statement.value, ast.Constant)
-        and isinstance(statement.value.value, str)
+def written_lines(fn: Any) -> tuple[int, int] | None:
+    """First and last source line of ``fn``'s proof body, or ``None`` if placeholder-only."""
+    code = getattr(fn, "__code__", None)
+    if code is not None:
+        return _written_lines_for(code, _stamp(code.co_filename))
+    try:
+        lines, start = inspect.getsourcelines(fn)
+        tree = ast.parse(textwrap.dedent("".join(lines)))
+    except (OSError, TypeError, SyntaxError):
+        return None
+    node = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)), None
     )
+    if node is None:
+        return None
+    body = list(node.body)
+    if body and _is_placeholder(body[0], allow_pass=False, allow_ellipsis=False):
+        body = body[1:]
+    meaningful = [stmt for stmt in body if not _is_placeholder(stmt)]
+    if not meaningful:
+        return None
+    return meaningful[0].lineno + start - 1, (node.end_lineno or meaningful[-1].lineno) + start - 1
 
 
-def _is_placeholder(statement: ast.stmt) -> bool:
-    """Whether a statement says nothing: ``pass``, ``...``, or a string standing alone."""
-    if isinstance(statement, ast.Pass):
+def _is_placeholder(
+    statement: ast.stmt, *, allow_pass: bool = True, allow_ellipsis: bool = True
+) -> bool:
+    if allow_pass and isinstance(statement, ast.Pass):
         return True
-    return (
-        isinstance(statement, ast.Expr)
-        and isinstance(statement.value, ast.Constant)
-        and (statement.value.value is Ellipsis or isinstance(statement.value.value, str))
-    )
+    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant):
+        val = statement.value.value
+        return isinstance(val, str) or (allow_ellipsis and val is Ellipsis)
+    return False
 
 
 # }}}
@@ -190,17 +125,7 @@ def _is_placeholder(statement: ast.stmt) -> bool:
 
 
 class ProofError(Exception):
-    """A written proof lanky refuses before Lean is asked, at a line of the body.
-
-    Attributes:
-        kind: What went wrong, one word: ``self-reference``, ``removed``,
-            ``later``, ``no-point``, ``measure``, ``negative``, ``claim``,
-            ``return``, ``loop-return``, ``mixed``, ``yield``, ``assert``,
-            ``false``, ``question``, ``raised``, ``paths``.
-        message: What to say, in lanky's notation.
-        line: The line of the body it is about, when there is one.
-        fix: What to write instead, when there is a fix to name.
-    """
+    """Written-proof refusal raised before Lean is invoked."""
 
     def __init__(
         self, kind: str, message: str, line: int | None = None, fix: str | None = None
@@ -213,15 +138,7 @@ class ProofError(Exception):
 
 
 class Given:
-    """A condition of the claim, as its proof cites it: a fact with a name.
-
-    Written alone, ``by(stored)``, it is cited at the point lanky finds by
-    matching it against the step it supports; at a point of its domain,
-    ``pde[i, a - 2, b]``, it is cited there, its variables outermost first.
-    A condition written ``p & q`` is cited as both parts. Brackets give a
-    point; lanky 0.5's ``pde(i, a - 2, b)`` is refused with the bracket
-    written.
-    """
+    """A claim hypothesis as cited inside a written proof body."""
 
     def __init__(self, name: str, prop: Any, tracer: _Tracer | None) -> None:
         self.name = name
@@ -230,67 +147,44 @@ class Given:
 
     @property
     def parts(self) -> tuple[Any, ...]:
-        """The parts of a condition written as a conjunction; the condition itself otherwise."""
+        """Conjuncts of a compound condition, or ``(self.prop,)``."""
         return conjuncts(self.prop) or (self.prop,)
 
     def written(self, values: tuple[Any, ...], bracket: bool = True) -> str:
-        """The condition at a point, as a proof writes it: ``pde[i, a - 2, b]``."""
+        """Format the condition applied at ``values`` in bracket notation."""
         del bracket
-        return f"{self.name}[{', '.join(shown(value) for value in values)}]"
+        return f"{self.name}[{', '.join(shown(v) for v in values)}]"
 
     def __getitem__(self, point: Any) -> Citation:
-        """The condition at a point of its domain: a citation."""
         assert self._tracer is not None
         values = point if isinstance(point, tuple) else (point,)
         return self._tracer.cite(self, values, {}, sys._getframe(1))
 
     def __call__(self, *values: Any, **named: Any) -> Citation:
-        """Refused: a point is given in brackets, ``pde[i, a - 2, b]``."""
-        given = [shown(value) for value in values]
-        given += [f"{key}={shown(value)}" for key, value in named.items()]
-        if named:
-            fix = f"{self.name}[...], its values in the order of its for, outermost first"
-        else:
-            fix = f"{self.name}[{', '.join(given)}]"
+        given = [shown(v) for v in values] + [f"{k}={shown(v)}" for k, v in named.items()]
+        fix = (
+            f"{self.name}[...], its values in the order of its for, outermost first"
+            if named
+            else f"{self.name}[{', '.join(given)}]"
+        )
         raise FormError(
             f"brackets give a point of a condition's domain, not {self.name}({', '.join(given)})",
             fix,
         )
 
     def __bool__(self) -> bool:
-        """Refused: a fact has no truth value to ask for."""
         raise SymbolicBoolError(
             f"{self.name} is a fact, and a fact has no truth value to ask for; cite it "
             f"as the reason for a step, as by({self.name})"
         )
 
     def __repr__(self) -> str:
-        """The hypothesis's name."""
         return self.name
 
 
 @dataclass(frozen=True, eq=False)
 class ClaimDef:
-    """The claim's conclusion at the points of its domain, which its proof loops over and cites.
-
-    Lean has it as a theorem of its own, ``Lanky.<name>.claim``, recursive,
-    with the theorem's variables and the conclusion's as its parameters; a
-    citation of ``name.conclusion[p]`` inside the proof is a recursive call.
-
-    Attributes:
-        name: How a proof writes it, ``line_taylor.conclusion``.
-        params: The parameters a citation of it gives values for: the
-            variables of the conclusion's ``for``, those of each nested
-            ``for`` the proof loops over after them.
-        domains: The sort each parameter ranges over.
-        generalized: Kept empty: a claim never calls itself for other
-            inputs, so none of its parameters is generalized.
-        line: The line of the loop over the conclusion's domain, or of the
-            first citation of it.
-        levels: How many of ``params`` each nested ``for`` has, outermost first.
-        directions: For each parameter, ``1`` where the loop over its domain
-            walks it in increasing order, ``-1`` where it walks it reversed.
-    """
+    """The conclusion domain looped over and recursively cited by a written proof."""
 
     name: str
     params: tuple[str, ...]
@@ -301,27 +195,21 @@ class ClaimDef:
     directions: tuple[int, ...] = ()
 
     def written(self, values: tuple[Any, ...], bracket: bool = True) -> str:
-        """A citation of the claim, as written: ``every_box.conclusion[i][a - 2, b + 2]``."""
+        """Format a citation of the conclusion at ``values``."""
         del bracket
         sizes = self.levels or (len(self.params),)
-        out = self.name
-        start = 0
+        out, start = self.name, 0
         for size in sizes:
             part = values[start : start + size]
             start += size
-            if all(value is None for value in part):
+            if all(v is None for v in part):
                 break
-            out += f"[{', '.join(shown(value) for value in part)}]"
+            out += f"[{', '.join(shown(v) for v in part)}]"
         return out
 
 
 def shown(value: Any) -> str:
-    """A value as lanky writes it in a citation or a report.
-
-    A family's value is the ``lambda`` a proof writes for it, ``lambda i:
-    i**3``, so that a point lanky found reads as the citation that would
-    give it.
-    """
+    """Format a citation value in lanky's surface notation."""
     from lanky.matching import FamilyValue
 
     if isinstance(value, FamilyValue):
@@ -332,14 +220,7 @@ def shown(value: Any) -> str:
 
 
 def family_value(value: Any) -> Any:
-    """A function written at a family's place in a citation, as the family's value it gives.
-
-    ``one_more_term(lambda i: i**3, n)`` cites the fact with its family
-    ``f`` at ``i ↦ i**3``: the function is called once, at a variable per
-    parameter named as it names them, and what it returns is the body of
-    the value (:class:`lanky.matching.FamilyValue`). Anything else is
-    returned as it is.
-    """
+    """Convert a Python function in a citation into a :class:`~lanky.matching.FamilyValue`."""
     from lanky.matching import FamilyValue
 
     if not isinstance(value, pytypes.FunctionType):
@@ -348,26 +229,18 @@ def family_value(value: Any) -> Any:
         signature = inspect.signature(value)
     except (TypeError, ValueError):
         return value
-    parameters = list(signature.parameters.values())
-    if not parameters or any(
-        parameter.kind not in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
-        for parameter in parameters
+    params = list(signature.parameters.values())
+    if not params or any(
+        p.kind not in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in params
     ):
         return value
-    variables = tuple(Var(parameter.name) for parameter in parameters)
+    variables = tuple(Var(p.name) for p in params)
     return FamilyValue(variables, lift(value(*variables)))
 
 
 @dataclass(frozen=True, eq=False)
 class Question:
-    """A case split: the condition an ``if`` asked, where, and the answer on this path.
-
-    Attributes:
-        prop: The proposition the ``if`` asked the truth value of.
-        line: The line of the ``if``.
-        answer: Its truth value on this path.
-        forced: Whether the path's facts decided it, so that it splits nothing.
-    """
+    """A case split: proposition, source line, path answer, and whether decided by path facts."""
 
     prop: Any
     line: int
@@ -376,23 +249,12 @@ class Question:
 
     @property
     def condition(self) -> Any:
-        """What holds on this path: the proposition, or its negation."""
         return self.prop if self.answer else negated(self.prop)
 
 
 @dataclass(frozen=True, eq=False)
 class LinkStep:
-    """One link of an asserted chain: the relation, the term it reaches, and its reasons.
-
-    Attributes:
-        relation: ``"=="``, ``"<="``, ``"<"``, ``">="`` or ``">"``.
-        term: The term the link reaches.
-        facts: The reasons of its ``assert``, each a :class:`Citation`;
-            empty for algebra alone. Every link of one ``assert`` has the
-            same, and lanky finds which serve which.
-        hole: Whether the step was written ``by(...)``, left open.
-        line: The line the link's term is written on.
-    """
+    """One comparison link inside an asserted chain."""
 
     relation: str
     term: Any
@@ -403,14 +265,7 @@ class LinkStep:
 
 @dataclass(frozen=True, eq=False)
 class TracedChain:
-    """A chain of comparisons an ``assert`` states, ``x == y <= z``, one link per comparison.
-
-    Attributes:
-        start: The term it starts at.
-        links: Its links, in order.
-        name: Kept for the outline; ``None``.
-        line: The line of the ``assert``.
-    """
+    """A chained comparison asserted in a proof body."""
 
     start: Any
     links: tuple[LinkStep, ...]
@@ -419,25 +274,21 @@ class TracedChain:
 
     @property
     def end(self) -> Any:
-        """The term the chain ends at."""
         return self.links[-1].term
 
     @property
     def relation(self) -> str:
-        """The relation the chain states between its ends."""
         from lanky.chains import combined_relation
 
         return combined_relation(link.relation for link in self.links)
 
     @property
     def claim(self) -> Any:
-        """What the chain shows: its start, its relation, its end."""
         from lanky.terms import Comparison
 
         return Comparison(self.start, self.relation, self.end)
 
     def steps(self) -> Iterator[tuple[Any, LinkStep]]:
-        """Each link with the term it starts from, in order."""
         left = self.start
         for link in self.links:
             yield left, link
@@ -445,24 +296,12 @@ class TracedChain:
 
     @property
     def holes(self) -> tuple[int | None, ...]:
-        """The lines of the links left open."""
         return tuple(link.line for link in self.links if link.hole)
 
 
 @dataclass(frozen=True, eq=False)
 class Asserted:
-    """A step of a proof, ``assert x == y, by(f, g)``: what it states, why, and where.
-
-    Attributes:
-        line: The line of the ``assert``.
-        parts: What it states: a :class:`TracedChain` for a comparison or a
-            chain of them, or a proposition for anything else. An ``assert p
-            and q`` states two parts.
-        facts: The facts ``by(...)`` gave, each a :class:`Citation`; empty
-            for algebra alone and for a step left open.
-        hole: Whether the step was left open, ``by(...)``.
-        depth: How many case splits came before it on its path.
-    """
+    """One ``assert`` step recorded during tracing."""
 
     line: int
     parts: tuple[Any, ...]
@@ -472,35 +311,20 @@ class Asserted:
 
     @property
     def name(self) -> str:
-        """How a report names it, as a fact a later step uses: ``the step at line 30``."""
         return f"the step at line {self.line}"
 
     @property
     def chains(self) -> tuple[TracedChain, ...]:
-        """The chains among its parts."""
         return tuple(part for part in self.parts if isinstance(part, TracedChain))
 
     @property
     def props(self) -> tuple[Any, ...]:
-        """What it shows, as propositions: a chain's ends, and the parts that are no chain."""
         return tuple(part.claim if isinstance(part, TracedChain) else part for part in self.parts)
 
 
 @dataclass(frozen=True, eq=False)
 class Leaf:
-    """One path of a proof: the cases on the way, the steps asserted, and what it ends with.
-
-    Attributes:
-        questions: The case splits on the way, in order, each with its answer.
-        facts: The facts the path's ``yield by(...)`` or ``return by(...)``
-            gives; ``None`` for a case closed with ``by()``, which lanky
-            finishes from the steps asserted for it.
-        line: The line of that ``yield`` or ``return``.
-        order: The questions and the steps (:class:`Asserted`) of the path,
-            in the order the body reached them.
-        hole: Whether its ``by(...)`` left it open.
-        point: Whether it closes a point of the conclusion's domain, with ``yield``.
-    """
+    """One completed symbolic execution path through a written proof."""
 
     questions: tuple[Question, ...]
     facts: tuple[Citation, ...] | None
@@ -511,17 +335,14 @@ class Leaf:
 
     @property
     def conditions(self) -> list[tuple[Any, int]]:
-        """What holds in this case, each with the line of its ``if``."""
-        return [(question.condition, question.line) for question in self.questions]
+        return [(q.condition, q.line) for q in self.questions]
 
     @property
     def steps(self) -> tuple[Asserted, ...]:
-        """The steps asserted on the path, in order."""
         return tuple(item for item in self.order if isinstance(item, Asserted))
 
     @property
     def citations(self) -> list[Citation]:
-        """Every citation of the case: the steps', and what it ends with."""
         out: list[Citation] = []
         for step in self.steps:
             out.extend(step.facts)
@@ -530,7 +351,6 @@ class Leaf:
 
     @property
     def holes(self) -> tuple[int | None, ...]:
-        """The lines of the steps left open, ``by(...)``."""
         lines = [step.line for step in self.steps if step.hole]
         if self.hole:
             lines.append(self.line)
@@ -539,12 +359,7 @@ class Leaf:
 
 @dataclass(eq=False)
 class Node:
-    """A node of the case tree: the steps before its split, then the split, or a leaf.
-
-    ``items`` are what the body reached at this node before its split or its
-    end: the steps asserted, and the questions the path's facts decided,
-    which split nothing.
-    """
+    """Case-tree node holding pre-split items and either a branch split or a leaf."""
 
     question: Question | None = None
     then: Node | None = None
@@ -555,22 +370,7 @@ class Node:
 
 @dataclass(eq=False)
 class Proof:
-    """A written proof, traced: what Lean is asked to check, and where each part was written.
-
-    Attributes:
-        theorem: The :class:`~lanky.theory.Theorem` it proves.
-        claim: The claim's conclusion at the points of its domain, which the
-            proof loops over (``for n in name.conclusion.domain:``) and cites
-            (``name.conclusion[n - 1]``); ``None`` for a proof with no loop.
-        root: The tree of cases.
-        leaves: The paths, in the order they were traced.
-        lines: The body's lines, first and last.
-        path: The file it is written in.
-        goal: The conclusion as the proof closes it: the theorem's goal, with
-            the nested ``for`` levels the proof loops over taken as one
-            (``all(... for i in A for a in B)`` for a loop over ``i`` and
-            one over ``every_box.conclusion[i].domain``).
-    """
+    """Traced written proof ready for compilation and reporting."""
 
     theorem: Any
     claim: ClaimDef | None
@@ -582,42 +382,39 @@ class Proof:
 
     @property
     def conclusion(self) -> Any:
-        """The conclusion as the proof closes it: :attr:`goal`, or the theorem's own."""
         return self.goal if self.goal is not None else self.theorem.goal
 
     @property
     def calls(self) -> list[Citation]:
-        """Every citation of the claim, in the order they were traced, each once."""
         out: list[Citation] = []
+        seen: set[int] = set()
         for leaf in self.leaves:
             for citation in leaf.citations:
-                if citation.is_claim and all(citation is not seen for seen in out):
+                if citation.is_claim and id(citation) not in seen:
+                    seen.add(id(citation))
                     out.append(citation)
         return out
 
     @property
     def cited(self) -> list[Any]:
-        """The theorems the proof cites, each once, in order."""
         out: list[Any] = []
+        seen: set[int] = set()
         for leaf in self.leaves:
             for citation in leaf.citations:
                 source = citation.source
-                if not isinstance(source, Given | ClaimDef) and all(
-                    source is not seen for seen in out
-                ):
+                if not isinstance(source, Given | ClaimDef) and id(source) not in seen:
+                    seen.add(id(source))
                     out.append(source)
         return out
 
     @property
     def holes(self) -> list[int]:
-        """The lines of the steps left open, ``by(...)``, each once, in order."""
         return list(
             dict.fromkeys(line for leaf in self.leaves for line in leaf.holes if line is not None)
         )
 
     @property
     def where(self) -> str:
-        """``file.py:41-48``: where the proof is written."""
         first, last = self.lines
         span = f"{first}-{last}" if last != first else f"{first}"
         return f"{os.path.basename(self.path)}:{span}"
@@ -629,23 +426,17 @@ class Proof:
 # {{{ the namespace and the values a body runs with
 
 
-#: The trace in progress, which a theorem called inside it cites rather than evaluates.
 _ACTIVE: ContextVar[Any] = ContextVar("lanky_proof_trace", default=None)
 
 
 def active() -> Any:
-    """The trace of a written proof in progress, or the native run of one, or ``None``.
-
-    :meth:`lanky.theory.Theorem.__call__` asks: inside a trace, calling a
-    theorem is citing it, whatever its arguments are, and outside one it
-    evaluates the claim at concrete values, as it always has.
-    """
+    """Current proof tracer or native runner, or ``None``."""
     return _ACTIVE.get()
 
 
 @contextmanager
 def running(runner: Any) -> Iterator[None]:
-    """Have ``runner`` answer :func:`active` while the block runs."""
+    """Bind ``runner`` as :func:`active` for the duration of the block."""
     token = _ACTIVE.set(runner)
     try:
         yield
@@ -654,14 +445,7 @@ def running(runner: Any) -> Iterator[None]:
 
 
 def namespace(theorem: Any) -> dict[str, Any]:
-    """The globals a theorem's body runs in when it is traced.
-
-    The module's live globals, so that a theorem defined later in the file
-    can be cited; then the snapshot's copies of what the annotations read
-    (:attr:`lanky.theory.Theorem.snapshot`), so that a name the module
-    rebound after the claim was read means in the proof what it meant in the
-    claim; then lanky's ``all``, ``any``, ``sum`` and ``abs``.
-    """
+    """Build the globals dict a theorem's proof body executes in."""
     fn = theorem.fn
     out = dict(getattr(fn, "__globals__", {}))
     snapshot = getattr(theorem, "snapshot", None)
@@ -678,28 +462,13 @@ def namespace(theorem: Any) -> dict[str, Any]:
 def body_arguments(
     fn: Any, values: Mapping[str, Any]
 ) -> tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]:
-    """How a body takes the statement's values: by position, by name, and in its namespace.
-
-    ``values`` holds a value for each variable and hypothesis of the
-    statement: symbolic ones in a trace, drawn ones in a native run. A name
-    the function takes as a parameter is passed to it, its positional-only
-    parameters by position; a name it does not take, a variable or a
-    condition the statement has from outside the function (a name bound by
-    ``with segment as (alpha, beta, nonzero):``, say), is the third answer,
-    which the caller lays over the namespace the body runs in, so that the
-    body reads it there at the same value. That is the one hook such a
-    statement needs: its theorem lists the outside names among its variables
-    and hypotheses, and the body sees them as it sees its own.
-    """
+    """Split ``values`` into ``(positional, keyword, outer_globals)`` for ``fn``."""
     code = fn.__code__
-    taken = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
+    taken = set(code.co_varnames[: code.co_argcount + code.co_kwonlyargcount])
     named: dict[str, Any] = {}
     outer: dict[str, Any] = {}
     for name, value in values.items():
-        if name in taken:
-            named[name] = value
-        else:
-            outer[name] = value
+        (named if name in taken else outer)[name] = value
     positional: list[Any] = []
     for name in code.co_varnames[: code.co_posonlyargcount]:
         if name not in named:
@@ -709,12 +478,11 @@ def body_arguments(
 
 
 def is_generator(fn: Any) -> bool:
-    """Whether the body yields: a generator function, driven point by point."""
+    """Whether ``fn`` is a generator function."""
     return bool(getattr(fn, "__code__", None) and fn.__code__.co_flags & inspect.CO_GENERATOR)
 
 
 def _own_codes(code: Any) -> frozenset[Any]:
-    """``code`` and every code object compiled inside it: the body, its helpers, generators."""
     found = {code}
     stack = [code]
     while stack:
@@ -732,102 +500,66 @@ def _own_codes(code: Any) -> frozenset[Any]:
 # {{{ reading the bytecode: an if, an assert
 
 
-@functools.lru_cache(maxsize=64)
-def _branches_on(frame: Any) -> bool:
-    """Whether the truth value ``frame`` asks for is a conditional jump's: an ``if``.
-
-    CPython 3.12 asks at the jump itself, ``POP_JUMP_IF_FALSE``; 3.13 and
-    later at a ``TO_BOOL``, or a comparison told to answer a bool, right
-    before it. An ``and`` or an ``or`` used as a value copies its operand
-    first (``COPY``), and ``not`` used as a value negates it, and neither is
-    a case split.
-    """
-    listing, index_of = _instructions(frame.f_code)
-    position = index_of.get(frame.f_lasti)
-    if position is None:
-        return False
-    current = listing[position]
-    if current.opname.startswith("POP_JUMP_IF"):
-        pass
-    elif current.opname == "TO_BOOL" or (
-        current.opname == "COMPARE_OP" and str(current.argrepr).startswith("bool(")
-    ):
-        following = position + 1
-        if following >= len(listing) or not listing[following].opname.startswith("POP_JUMP_IF"):
-            return False
-    else:
-        return False
-    previous = listing[position - 1] if position else None
-    return previous is None or previous.opname != "COPY"
+@functools.lru_cache(maxsize=1024)
+def _code_instructions(code: Any) -> tuple[tuple[Any, ...], dict[int, int]]:
+    listing = tuple(dis.get_instructions(code))
+    return listing, {inst.offset: idx for idx, inst in enumerate(listing)}
 
 
-def _the_jump(frame: Any) -> tuple[int, Any] | None:
-    """The conditional jump the truth value ``frame`` asks for decides: ``(index, instruction)``."""
-    listing, index_of = _instructions(frame.f_code)
-    position = index_of.get(frame.f_lasti)
-    if position is None:
-        return None
-    current = listing[position]
-    if current.opname.startswith("POP_JUMP_IF"):
-        return position, current
-    if current.opname == "TO_BOOL" or (
-        current.opname == "COMPARE_OP" and str(current.argrepr).startswith("bool(")
-    ):
-        following = position + 1
-        if following < len(listing) and listing[following].opname.startswith("POP_JUMP_IF"):
-            return following, listing[following]
-    return None
-
-
-def _lands_on_the_assertion(code: Any, index: int | None) -> bool:
-    """Whether the instructions from ``index`` raise an assert's error before anything else."""
-    listing, index_of = _instructions(code)
+def _lands_on_the_assertion(
+    listing: tuple[Any, ...], index_of: dict[int, int], index: int | None
+) -> bool:
     for _ in range(8):
         if index is None or index >= len(listing):
             return False
-        instruction = listing[index]
-        if instruction.opname == "LOAD_ASSERTION_ERROR":
+        inst = listing[index]
+        if inst.opname == "LOAD_ASSERTION_ERROR":
             return True
-        if instruction.opname in ("NOP", "POP_TOP", "NOT_TAKEN", "EXTENDED_ARG", "CACHE"):
+        if inst.opname in ("NOP", "POP_TOP", "NOT_TAKEN", "EXTENDED_ARG", "CACHE"):
             index += 1
-        elif instruction.opname in ("JUMP_FORWARD", "JUMP", "JUMP_NO_INTERRUPT"):
-            index = index_of.get(instruction.argval)
+        elif inst.opname in ("JUMP_FORWARD", "JUMP", "JUMP_NO_INTERRUPT"):
+            index = index_of.get(inst.argval)
         else:
             return False
     return False
 
 
-def _assert_answer(frame: Any) -> bool | None:
-    """The answer that fails the ``assert`` whose question ``frame`` asks; ``None`` for no assert.
+@functools.lru_cache(maxsize=2048)
+def _site_info(code: Any, lasti: int) -> tuple[bool | None, bool, Any]:
+    """Return ``(assert_failing_answer, branches_on_if, positions)`` for ``(code, lasti)``."""
+    listing, index_of = _code_instructions(code)
+    pos = index_of.get(lasti)
+    if pos is None:
+        return None, False, None
+    current = listing[pos]
+    if current.opname.startswith("POP_JUMP_IF"):
+        jump_idx, jump = pos, current
+    elif current.opname == "TO_BOOL" or (
+        current.opname == "COMPARE_OP" and str(current.argrepr).startswith("bool(")
+    ):
+        following = pos + 1
+        if following >= len(listing) or not listing[following].opname.startswith("POP_JUMP_IF"):
+            return None, False, current.positions
+        jump_idx, jump = following, listing[following]
+    else:
+        return None, False, current.positions
+    prev = listing[pos - 1] if pos else None
+    branches = prev is None or prev.opname != "COPY"
+    failing: bool | None = None
+    if jump.opname in ("POP_JUMP_IF_TRUE", "POP_JUMP_IF_FALSE"):
+        taken = index_of.get(jump.argval)
+        fall = jump_idx + 1
+        on_true, on_false = (taken, fall) if jump.opname == "POP_JUMP_IF_TRUE" else (fall, taken)
+        if _lands_on_the_assertion(listing, index_of, on_false):
+            failing = False
+        elif _lands_on_the_assertion(listing, index_of, on_true):
+            failing = True
+    return failing, branches, current.positions
 
-    An ``assert``'s test jumps past it when it holds and falls, or jumps,
-    to ``LOAD_ASSERTION_ERROR`` when it does not; each link of a chained
-    comparison, and each operand of an ``and``, is such a jump of its own.
-    So the answer that lands on the assertion error is the one that fails the
-    step: ``False`` for a comparison, ``True`` for ``assert not ...``.
-    """
-    found = _the_jump(frame)
-    if found is None:
-        return None
-    index, jump = found
-    if jump.opname not in ("POP_JUMP_IF_TRUE", "POP_JUMP_IF_FALSE"):
-        return None
-    code = frame.f_code
-    _listing, index_of = _instructions(code)
-    taken = index_of.get(jump.argval)
-    fall = index + 1
-    on_true, on_false = (taken, fall) if jump.opname == "POP_JUMP_IF_TRUE" else (fall, taken)
-    if _lands_on_the_assertion(code, on_false):
-        return False
-    if _lands_on_the_assertion(code, on_true):
-        return True
-    return None
 
-
-@functools.lru_cache(maxsize=32)
+@functools.lru_cache(maxsize=128)
 def _module_tree(path: str, stamp: tuple[int, int]) -> ast.Module | None:
-    """The parsed source of ``path``, or ``None`` where it cannot be read."""
-    del stamp  # in the key alone, so that an edited file is read again
+    del stamp
     lines = linecache.getlines(path)
     if not lines:
         return None
@@ -838,7 +570,6 @@ def _module_tree(path: str, stamp: tuple[int, int]) -> ast.Module | None:
 
 
 def _stamp(path: str) -> tuple[int, int]:
-    """What tells one version of a file from another: its time and size."""
     try:
         status = os.stat(path)
     except OSError:
@@ -846,37 +577,48 @@ def _stamp(path: str) -> tuple[int, int]:
     return (status.st_mtime_ns, status.st_size)
 
 
-@functools.lru_cache(maxsize=32)
+@functools.lru_cache(maxsize=128)
 def _asserts_of(path: str, stamp: tuple[int, int]) -> tuple[ast.Assert, ...]:
-    """The ``assert`` statements of the file at ``path``, in this version of it."""
     tree = _module_tree(path, stamp)
     if tree is None:
         return ()
-    return tuple(node for node in ast.walk(tree) if isinstance(node, ast.Assert))
+    found: list[ast.Assert] = []
+    stack: list[list[ast.stmt]] = [tree.body]
+    while stack:
+        for stmt in stack.pop():
+            if isinstance(stmt, ast.Assert):
+                found.append(stmt)
+                continue
+            for attr in ("body", "orelse", "finalbody"):
+                child = getattr(stmt, attr, None)
+                if child:
+                    stack.append(child)
+            for handler in getattr(stmt, "handlers", ()) or ():
+                if handler.body:
+                    stack.append(handler.body)
+            for case in getattr(stmt, "cases", ()) or ():
+                if case.body:
+                    stack.append(case.body)
+    return tuple(found)
 
 
 def _asserts_in(code: Any) -> tuple[ast.Assert, ...]:
-    """The ``assert`` statements of the file ``code`` was compiled from."""
     return _asserts_of(code.co_filename, _stamp(code.co_filename))
 
 
-def _assert_at(frame: Any) -> ast.Assert | None:
-    """The ``assert`` whose test the instruction ``frame`` runs is in, read off the source."""
-    listing, index_of = _instructions(frame.f_code)
-    position = index_of.get(frame.f_lasti)
-    where = listing[position].positions if position is not None else None
-    line = frame.f_lineno
+def _find_assert_at(
+    asserts: tuple[ast.Assert, ...], where: Any, line: int
+) -> ast.Assert | None:
     best: ast.Assert | None = None
-    for node in _asserts_in(frame.f_code):
+    has_pos = where is not None and where.lineno is not None
+    if has_pos:
+        start = (where.lineno, where.col_offset or 0)
+        end = (where.end_lineno or where.lineno, where.end_col_offset or 0)
+    for node in asserts:
         test = node.test
         first, last = test.lineno, test.end_lineno or test.lineno
-        if where is not None and where.lineno is not None:
-            start = (where.lineno, where.col_offset or 0)
-            end = (where.end_lineno or where.lineno, where.end_col_offset or 0)
-            inside = (first, test.col_offset) <= start and end <= (
-                last,
-                test.end_col_offset or 0,
-            )
+        if has_pos:
+            inside = (first, test.col_offset) <= start and end <= (last, test.end_col_offset or 0)
         else:
             inside = first <= line <= last
         if inside and (best is None or node.lineno >= best.lineno):
@@ -885,7 +627,6 @@ def _assert_at(frame: Any) -> ast.Assert | None:
 
 
 def _assert_at_line(code: Any, line: int) -> ast.Assert | None:
-    """The ``assert`` of ``code``'s file whose statement spans ``line``, the innermost."""
     best: ast.Assert | None = None
     for node in _asserts_in(code):
         if node.lineno <= line <= (node.end_lineno or node.lineno) and (
@@ -896,7 +637,6 @@ def _assert_at_line(code: Any, line: int) -> ast.Assert | None:
 
 
 def _link_line(node: ast.Assert | None, index: int, fallback: int) -> int:
-    """The line of the ``index``-th question of an ``assert``: the term its link reaches."""
     if node is None:
         return fallback
     test = node.test
@@ -915,20 +655,16 @@ def _link_line(node: ast.Assert | None, index: int, fallback: int) -> int:
 
 @dataclass(frozen=True, eq=False)
 class _Reasons:
-    """What an ``assert``'s ``by(...)`` gave, as citations, learned from its failing run."""
-
     facts: tuple[Citation, ...]
     hole: bool
 
 
-class _Stopped(Exception):  # noqa: N818 - not an error: a run stopped to learn a reason
-    """A run stopped at an ``assert`` answered "false", once its reason is read."""
+class _Stopped(Exception):  # noqa: N818 - internal signal stopping a run after learning by(...)
+    pass
 
 
 @dataclass(eq=False)
 class _Open:
-    """An ``assert`` being run: its questions so far, each with what holds when it passes."""
-
     index: int
     code: Any
     node: ast.Assert | None
@@ -940,17 +676,6 @@ class _Open:
 
 @dataclass(eq=False)
 class _Loop:
-    """A loop over a domain of the conclusion, open on a path.
-
-    Attributes:
-        level: Which nested ``for`` of the conclusion it walks, ``0`` the outermost.
-        names: The variables of its point.
-        reverse: Whether it walks the domain from the top down, ``reversed(...)``.
-        line: The line of the ``for``.
-        inner: Whether a loop over the next level ran at its point, which
-            closes the point.
-    """
-
     level: int
     names: tuple[str, ...]
     reverse: bool
@@ -960,8 +685,6 @@ class _Loop:
 
 @dataclass(eq=False)
 class _Path:
-    """One run of the body: the answers it was given, and what it asked, asserted and cited."""
-
     schedule: list[bool]
     reasons: list[_Reasons]
     facts: list[Any] = field(default_factory=list)
@@ -991,47 +714,27 @@ class _Path:
 
 
 def _takes(name: str, names: list[str], given: int) -> str:
-    """``h takes 1 value, its variable k, and is given 3``."""
     plural = "" if len(names) == 1 else "s"
     variables = f"its variable{plural} {', '.join(names)}" if names else "no variables"
     return f"{name} takes {len(names)} value{plural}, {variables}, and is given {given}"
 
 
 class _ClaimRef:
-    """What a citation of the claim's own conclusion cites while the body is traced.
-
-    The claim's parameters are known only once every path is traced (how
-    many nested ``for`` levels the proof loops over), so a citation of
-    ``name.conclusion[p]`` cites this, and :meth:`_Tracer.define_claim`
-    puts the :class:`ClaimDef` in its place.
-    """
-
     def __init__(self, name: str) -> None:
         self.__name__ = name
         self.name = name
 
     def written(self, values: tuple[Any, ...], bracket: bool = True) -> str:
-        """``line_taylor.conclusion[n - 1]``, the values as given."""
         del bracket
-        return f"{self.name}[{', '.join(shown(value) for value in values)}]"
+        return f"{self.name}[{', '.join(shown(v) for v in values)}]"
 
 
 @dataclass(frozen=True, eq=False)
 class _Called(Citation):
-    """A claim called for inputs in a proof, ``gauss(n - 1)``: a citation, and a tree to go on in.
-
-    ``other(x, y).conclusion[p]`` is the conclusion at ``p`` for those inputs.
-
-    Attributes:
-        inputs: How many of :attr:`values` are the claim's inputs; the rest
-            are its conclusion's point, ``None`` until lanky finds it.
-    """
-
     inputs: int = 0
 
     @property
     def conclusion(self) -> Any:
-        """The conclusion for the inputs this call gave."""
         from lanky.surface import Conclusion
 
         assert self.values is not None
@@ -1039,8 +742,6 @@ class _Called(Citation):
 
 
 class _Dom:
-    """A loop over a domain of the conclusion in a trace: one symbolic point, the guard known."""
-
     def __init__(self, tracer: _Tracer, level: int, reverse: bool, line: int | None) -> None:
         self.tracer = tracer
         self.level = level
@@ -1049,11 +750,9 @@ class _Dom:
         self.started = False
 
     def __iter__(self) -> _Dom:
-        """A loop over it takes it as its own iterator."""
         return self
 
     def __next__(self) -> Any:
-        """The one point, the first time; then the loop is done."""
         if not self.started:
             self.started = True
             return self.tracer.enter(self)
@@ -1061,12 +760,11 @@ class _Dom:
         raise StopIteration
 
     def __repr__(self) -> str:
-        """``<the loop over line_taylor.conclusion.domain>``."""
         return f"<the loop over {self.tracer.name}.conclusion.domain at level {self.level}>"
 
 
 class _Tracer:
-    """The trace of one theorem's body: its runs, one per path and per assert, and their record."""
+    """Symbolic multi-path executor for one theorem's proof body."""
 
     def __init__(self, theorem: Any) -> None:
         from lanky.surface import levels
@@ -1079,49 +777,58 @@ class _Tracer:
         self.variables: dict[str, Any] = dict(theorem.variables)
         self.hypotheses: dict[str, Any] = dict(theorem.hypotheses)
         self.goal = theorem.goal
-        #: The nested ``for`` levels of the conclusion, ``(binders, guard)`` each.
         self.levels = levels(self.goal)
         self.path: _Path | None = None
         self.claim_ref = _ClaimRef(f"{self.name}.conclusion")
         self.loop_line: int | None = None
         self.claim_line: int | None = None
-        #: How many levels deep a ``yield`` closes the conclusion, the same on every path.
         self.point_depth: int | None = None
-        #: The line of the first ``yield`` at that depth.
         self.point_line: int | None = None
-        #: Whether each level's loop runs reversed, the same on every path.
         self.reversed: dict[int, bool] = {}
         self.deepest = 0
+        # Cached invariants across runs of this trace
+        self._binders = [b for binders, _ in self.levels for b in binders]
+        self._types = dict(self.variables)
+        for var, domain in self._binders:
+            self._types.setdefault(var.name, domain)
+        self._base_facts = tuple(
+            part for prop in self.hypotheses.values() for part in conjuncts(prop)
+        )
+        values: dict[str, Any] = {name: Var(name) for name in self.variables}
+        values.update({name: Given(name, prop, self) for name, prop in self.hypotheses.items()})
+        self._positional, self._named, outer = body_arguments(self.fn, values)
+        self._run_globals = {**self.namespace, **outer}
+        self._is_gen = is_generator(self.fn)
+        self._asserts_by_file: dict[str, tuple[ast.Assert, ...]] = {}
+        self._assert_site_cache: dict[tuple[Any, int, int], ast.Assert | None] = {}
+        self._render_cache: dict[int, tuple[Any, str]] = {}
 
-    # {{{ what the body sees
+    def _render(self, term: Any) -> str:
+        key = id(term)
+        cached = self._render_cache.get(key)
+        if cached is not None and cached[0] is term:
+            return cached[1]
+        text = render(term)
+        self._render_cache[key] = (term, text)
+        return text
 
-    @property
-    def binders(self) -> list[tuple[Var, Any]]:
-        """The variables of every level of the conclusion, outermost first."""
-        return [binder for binders, _ in self.levels for binder in binders]
-
-    def types(self) -> dict[str, Any]:
-        """The sort of every name the proof's terms mention: the theorem's and the conclusion's."""
-        types = dict(self.variables)
-        for var, domain in self.binders:
-            types.setdefault(var.name, domain)
-        return types
-
-    def _base_facts(self) -> list[Any]:
-        """What holds on every path before any split: the theorem's hypotheses."""
-        return [part for _name, prop in self.hypotheses.items() for part in conjuncts(prop)]
+    def _assert_at(self, code: Any, lasti: int, lineno: int, where: Any) -> ast.Assert | None:
+        key = (code, lasti, lineno)
+        if key in self._assert_site_cache:
+            return self._assert_site_cache[key]
+        filename = code.co_filename
+        asserts = self._asserts_by_file.get(filename)
+        if asserts is None:
+            asserts = _asserts_of(filename, _stamp(filename))
+            self._asserts_by_file[filename] = asserts
+        node = _find_assert_at(asserts, where, lineno)
+        self._assert_site_cache[key] = node
+        return node
 
     def ask(self, prop: Any, frame: Any) -> bool:
-        """The truth value of a question the body's own ``if`` or ``assert`` asks (see the module).
-
-        Raises:
-            SymbolicBoolError: If the question does not come from an ``if``
-                or an ``assert`` in the body's own code.
-            ProofError: If one run asks more than :data:`MAX_QUESTIONS`.
-        """
         if frame is None or frame.f_code not in self.codes:
             raise SymbolicBoolError(
-                f"the truth value of {render(prop)} was asked for outside the proof's own "
+                f"the truth value of {self._render(prop)} was asked for outside the proof's own "
                 "code, by a function it calls, by an `in` test or by sorting: in a proof only "
                 "an if of the proof's own is a case split, and an assert a step"
             )
@@ -1131,33 +838,34 @@ class _Tracer:
         if path.asked > MAX_QUESTIONS:
             raise ProofError(
                 "question",
-                f"the proof asks the truth value of {render(prop)} again and again: a while "
+                f"the proof asks the truth value of {self._render(prop)} again and again: a while "
                 "loop over a symbolic condition never ends; split the case with if",
                 frame.f_lineno,
             )
-        failing = _assert_answer(frame)
-        node = _assert_at(frame)
+        code = frame.f_code
+        failing, branches, where = _site_info(code, frame.f_lasti)
+        node = self._assert_at(code, frame.f_lasti, frame.f_lineno, where)
         if failing is not None:
             return self._assert_question(prop, frame, node, failing)
         if node is not None:
             raise ProofError(
                 "assert",
-                f"the assert at line {node.lineno} asks for the truth value of {render(prop)} "
-                "in a way that is no step: an assert states a comparison, a chain of them, "
-                "or several joined by and",
+                f"the assert at line {node.lineno} asks for the truth value of "
+                f"{self._render(prop)} in a way that is no step: an assert states a comparison, "
+                "a chain of them, or several joined by and",
                 node.lineno,
             )
-        if not _branches_on(frame):
+        if not branches:
             raise SymbolicBoolError(
-                f"the truth value of {render(prop)} was asked for by the proof, but not by "
+                f"the truth value of {self._render(prop)} was asked for by the proof, but not by "
                 "an if: and, or and not used as values, and a comparison of tuples, would "
                 "keep one side of the question; split the case with if"
             )
         self._close(path)
-        key = render(prop)
+        key = self._render(prop)
         if key in path.memo:
             return path.memo[key]
-        decided = decide(prop, path.facts, self.types())
+        decided = decide(prop, path.facts, self._types)
         if decided is None:
             if path.closed is not None:
                 raise ProofError(
@@ -1184,7 +892,6 @@ class _Tracer:
         return answer
 
     def _assert_question(self, prop: Any, frame: Any, node: Any, failing: bool) -> bool:
-        """A question of an ``assert``: "false" the first time, "true" once its reason is read."""
         path = self.path
         assert path is not None
         offset = frame.f_lasti
@@ -1196,27 +903,26 @@ class _Tracer:
             or offset <= current.offset
         ):
             self._close(path)
+            line = node.lineno if node is not None else frame.f_lineno
             if path.state == "after":
                 raise ProofError(
                     "assert",
                     f"this step comes after the loop over {self.name}.conclusion.domain, and "
                     "belongs to no point; move it into the loop",
-                    node.lineno if node is not None else frame.f_lineno,
+                    line,
                 )
             if path.closed is not None:
                 raise ProofError(
                     "assert",
                     f"the point was closed at line {path.closed}; a step after it is for "
                     "nothing: assert it before the yield",
-                    node.lineno if node is not None else frame.f_lineno,
+                    line,
                 )
-            line = node.lineno if node is not None else frame.f_lineno
             current = _Open(path.asserts, frame.f_code, node, line, offset, len(path.branches))
             path.asserts += 1
             path.open = current
         current.offset = offset
         if current.index >= len(path.reasons):
-            # the first time on this path: fail it, so that Python reads its by(...)
             path.failing = current
             return failing
         holds = prop if not failing else negated(prop)
@@ -1225,7 +931,6 @@ class _Tracer:
         return not failing
 
     def _close(self, path: _Path) -> None:
-        """Record the ``assert`` being run as a step of the path, once its questions are asked."""
         current = path.open
         if current is None:
             return
@@ -1236,33 +941,29 @@ class _Tracer:
         path.events.append(("assert", str(current.line)))
 
     def number(self, term: Any, frame: Any) -> None:
-        """Refuse a number's truth value to the body's own code: compare it instead."""
         if frame is not None and frame.f_code in self.codes:
+            text = self._render(term)
             raise SymbolicBoolError(
-                f"the truth value of {render(term)} was asked for by the proof, and a number "
-                f"is no truth value; compare it, as in if {render(term)} != 0:"
+                f"the truth value of {text} was asked for by the proof, and a number "
+                f"is no truth value; compare it, as in if {text} != 0:"
             )
 
     def cite(self, source: Any, values: tuple, named: Mapping[str, Any], frame: Any) -> Citation:
-        """A condition at a point, ``pde[i, a - 2, b]``, written at the line ``frame`` runs."""
         line = self._line(frame)
         names = self._binder_names(source)
         called = Citation(source).name
         if len(values) != len(names):
             example = f"{called}[{', '.join(names)}]" if names else None
+            suffix = (
+                "; it is cited whole, by its name alone"
+                if not names
+                else f", one per variable of its for, as {example}"
+            )
             raise ProofError(
-                "cite",
-                _takes(called, names, len(values))
-                + (
-                    "; it is cited whole, by its name alone"
-                    if not names
-                    else f", one per variable of its for, as {example}"
-                ),
-                line,
-                fix=example if names else called,
+                "cite", _takes(called, names, len(values)) + suffix, line, fix=example or called
             )
         citation = Citation(
-            source, tuple(family_value(value) for value in values), line, bracket=True
+            source, tuple(family_value(v) for v in values), line, bracket=True
         )
         if self.path is not None:
             self.path.events.append(("cite", citation.text()))
@@ -1271,14 +972,6 @@ class _Tracer:
     def cite_theorem(
         self, theorem: Any, values: tuple, named: Mapping[str, Any], frame: Any
     ) -> Citation:
-        """Another claim called for inputs, ``gauss(n - 1)``: a citation; the claim itself refused.
-
-        The values are the claim's inputs, its parameters, by position or by
-        name. Inside a ``with`` block the claims share, the block's names
-        fill the condition's inputs, and the call gives the claim's own. The
-        claim's conclusion's point, where it has one, is left for lanky to
-        find, or given after, ``other(x).conclusion[p]``.
-        """
         line = self._line(frame)
         if theorem is self.theorem:
             raise self._self_call(line, values, named)
@@ -1287,13 +980,12 @@ class _Tracer:
         inputs = [name for name, _ in getattr(theorem, "variables", ())]
         own = [name for name, _ in getattr(theorem, "own_variables", theorem.variables)]
         bound = set(getattr(theorem, "bound", ()))
-        names = inputs
-        filled: dict[str, Any] = {}
         mine = set(getattr(self.theorem, "bound", ()))
         if bound and bound <= mine and len(values) + len(named) <= len(own):
-            # a sibling in the same block: the block's names are this proof's too
             names = own
             filled = {name: Var(name) for name in inputs if name not in own}
+        else:
+            names, filled = inputs, {}
         called = getattr(theorem, "__name__", "the claim")
         if len(values) > len(names):
             raise ProofError(
@@ -1313,7 +1005,6 @@ class _Tracer:
                     line,
                 )
             if key in given:
-                # each value is written once, as Python itself asks of a call
                 raise ProofError(
                     "cite", f"{called} is given {key} twice, by its place and by its name", line
                 )
@@ -1329,10 +1020,7 @@ class _Tracer:
             )
         given.update(filled)
         point = sum(len(binders) for binders, _ in levels(theorem.goal))
-        full = (
-            *(family_value(given[name]) for name in inputs),
-            *(None for _ in range(point)),
-        )
+        full = (*(family_value(given[name]) for name in inputs), *(None for _ in range(point)))
         citation = _Called(theorem, full, line, inputs=len(inputs))
         if self.path is not None:
             self.path.events.append(("cite", citation.text()))
@@ -1341,21 +1029,18 @@ class _Tracer:
     def _self_call(
         self, line: int | None, values: tuple = (), named: Mapping[str, Any] | None = None
     ) -> ProofError:
-        """The refusal of a claim that calls itself in its own proof, with the fix (design 3.4)."""
         name = self.name
-        given = [shown(value) for value in values]
-        given += [f"{key}={shown(value)}" for key, value in (named or {}).items()]
+        given = [shown(v) for v in values] + [f"{k}={shown(v)}" for k, v in (named or {}).items()]
         written = f"{name}({', '.join(given)})"
-        binders = [var.name for var, _ in self.binders]
+        binders = [var.name for var, _ in self._binders]
         own = [variable for variable, _ in getattr(self.theorem, "own_variables", ())]
         changed = [
-            (variable, value)
-            for variable, value in zip(own, values, strict=False)
-            if not (isinstance(value, Var) and value.name == variable)
+            (var, val)
+            for var, val in zip(own, values, strict=False)
+            if not (isinstance(val, Var) and val.name == var)
         ]
         inputs = bool(own) and len(values) == len(own) and not changed and not named
         if binders and inputs:
-            # its own inputs, which are this proof's already: no point of the domain (#190)
             earlier = [f"{binders[0]} - 1", *binders[1:]]
             fix = f"{name}.conclusion[{', '.join(earlier)}]"
             how = (
@@ -1366,8 +1051,7 @@ class _Tracer:
         elif binders and len(values) == len(binders) and not named:
             fix = f"{name}.conclusion[{', '.join(given)}]"
             how = (
-                "an earlier case is the conclusion at an earlier point of its domain, "
-                "in brackets"
+                "an earlier case is the conclusion at an earlier point of its domain, in brackets"
             )
         elif changed:
             variable, value = changed[0]
@@ -1392,7 +1076,6 @@ class _Tracer:
         )
 
     def condition(self, claim: Any, name: str, frame: Any) -> Any:
-        """``name.conditions.ode``: in the claim's own proof, the fact ``ode`` names there."""
         if claim is not self.theorem:
             raise ProofError(
                 "cite",
@@ -1404,53 +1087,38 @@ class _Tracer:
         return Given(name, self.hypotheses[name], self)
 
     def _binder_names(self, source: Any) -> list[str]:
-        """The variables a fact takes values for, outermost first."""
         if isinstance(source, Given):
-            parts = [shape_of(part) for part in source.parts]
-            with_binders = [part for part in parts if part.binders]
-            if not with_binders:
-                return []
-            return [var.name for var, _ in with_binders[0].binders]
+            with_binders = [s for p in source.parts if (s := shape_of(p)).binders]
+            return [v.name for v, _ in with_binders[0].binders] if with_binders else []
         term = getattr(source, "term", None)
-        if term is None:
-            return []
-        return [var.name for var, _ in shape_of(term).binders]
+        return [v.name for v, _ in shape_of(term).binders] if term is not None else []
 
     def _line(self, frame: Any) -> int | None:
-        """The line of the body that ``frame``, or the body's frame it was called from, runs."""
         while frame is not None:
             if frame.f_code in self.codes:
                 return frame.f_lineno
             frame = frame.f_back
         return None
 
-    # }}}
-
-    # {{{ the conclusion's domain, its points and the claim's own conclusion
+    # {{{ conclusion domain & loops
 
     def _current(self) -> tuple[list[str], list[int]]:
-        """The point the loops are at, by name, and each name's direction, ``1`` or ``-1``."""
-        path = self.path
-        assert path is not None
+        assert self.path is not None
         names: list[str] = []
         directions: list[int] = []
-        for loop in path.open_loops:
-            names += loop.names
-            directions += [-1 if loop.reverse else 1] * len(loop.names)
+        for loop in self.path.open_loops:
+            names.extend(loop.names)
+            directions.extend([-1 if loop.reverse else 1] * len(loop.names))
         return names, directions
 
     def _current_point(self) -> str:
-        """The point the loop is at, as a message says it: ``n``, ``(i, a, b)``."""
         names, _ = self._current()
         return names[0] if len(names) == 1 else f"({', '.join(names)})"
 
     def loop(self, conclusion: Any, reverse: bool, frame: Any) -> _Dom:
-        """``for n in name.conclusion.domain:``, or ``reversed(...)``: the loop over a level."""
         path = self.path
         assert path is not None
-        line = self._line(frame)
-        name = self.name
-        level = len(conclusion.point)
+        line, name, level = self._line(frame), self.name, len(conclusion.point)
         if conclusion.inputs is not None:
             raise ProofError(
                 "claim",
@@ -1480,43 +1148,24 @@ class _Tracer:
         for index, values in enumerate(conclusion.point):
             expected = opened[index].names
             if len(values) != len(expected) or not all(
-                isinstance(value, Var) and value.name == want
-                for value, want in zip(values, expected, strict=False)
+                isinstance(v, Var) and v.name == want
+                for v, want in zip(values, expected, strict=False)
             ):
-                at = ", ".join(expected)
                 spelled = f"{name}.conclusion" + "".join(
                     f"[{', '.join(loop.names)}]" for loop in opened[: index + 1]
                 )
                 raise ProofError(
                     "claim",
                     f"{conclusion.text()}.domain is the domain at another point than the one "
-                    f"the loop is at, ({at}); the inner loop walks the conclusion at the "
-                    "point the outer one is at",
+                    f"the loop is at, ({', '.join(expected)}); the inner loop walks the "
+                    "conclusion at the point the outer one is at",
                     line,
                     fix=f"for ... in {spelled}.domain:",
                 )
         if reverse:
-            self._refuse_unbounded(conclusion, level, line)
-        return _Dom(self, level, reverse, line)
-
-    def _bounded(self, level: int) -> bool:
-        """Whether every variable of a level's domain has a top: ``Fin[p]``, or ``k <= p``."""
-        from lanky.proofs.compile import _upper_bound
-
-        binders, guard = self.levels[level]
-        conditions = [*self._base_facts(), *conjuncts(guard)]
-        return all(
-            _upper_bound(var.name, domain, conditions) is not None for var, domain in binders
-        )
-
-    def _refuse_unbounded(self, conclusion: Any, level: int, line: int | None) -> None:
-        """Refuse ``reversed(...)`` over a domain with no top to start from."""
-        from lanky.proofs.compile import _upper_bound
-
-        binders, guard = self.levels[level]
-        conditions = [*self._base_facts(), *conjuncts(guard)]
-        for var, domain in binders:
-            if _upper_bound(var.name, domain, conditions) is None:
+            unbounded = self._unbounded_var(level)
+            if unbounded is not None:
+                var, domain = unbounded
                 raise ProofError(
                     "claim",
                     f"reversed({conclusion.text()}.domain) walks the domain from the top down, "
@@ -1525,9 +1174,19 @@ class _Tracer:
                     line,
                     fix=f"for ... in {conclusion.text()}.domain:",
                 )
+        return _Dom(self, level, reverse, line)
+
+    def _unbounded_var(self, level: int) -> tuple[Var, Any] | None:
+        from lanky.proofs.compile import _upper_bound
+
+        binders, guard = self.levels[level]
+        conditions = [*self._base_facts, *conjuncts(guard)]
+        for var, domain in binders:
+            if _upper_bound(var.name, domain, conditions) is None:
+                return var, domain
+        return None
 
     def enter(self, dom: _Dom) -> Any:
-        """The loop's one point: the level's variables, its guard known on the path."""
         path = self.path
         assert path is not None
         level = dom.level
@@ -1558,8 +1217,7 @@ class _Tracer:
             outer.inner = True
         else:
             path.loops += 1
-        previous = self.reversed.setdefault(level, dom.reverse)
-        if previous != dom.reverse:
+        if self.reversed.setdefault(level, dom.reverse) != dom.reverse:
             raise ProofError(
                 "paths",
                 "the loop over this domain runs reversed on one path and not on another; a "
@@ -1579,7 +1237,6 @@ class _Tracer:
         return variables[0] if len(variables) == 1 else tuple(variables)
 
     def leave(self, dom: _Dom) -> None:
-        """The loop is done on this path: its point has to be closed (the closing rule)."""
         path = self.path
         assert path is not None
         self._close(path)
@@ -1590,28 +1247,17 @@ class _Tracer:
             raise self._unclosed(path, dom.line)
         path.open_loops.pop()
         if path.open_loops:
-            # the outer point is closed by the loop over its own domain
             path.closed = path.closed or dom.line
         else:
             path.state = "after"
 
     def _unclosed(self, path: _Path, line: int | None, word: str = "yield") -> ProofError:
-        """The refusal of a case that ends with no closing line, at the line that ends it.
-
-        ``line`` is where the run noticed, the line of the loop or of the
-        return; the case is found from the source (:func:`_case_end`).
-        """
         from lanky.proofs.report import case_text
 
         loop_line = path.open_loops[-1].line if path.open_loops else None
         kind, end = _case_end(self.fn, path.questions, loop_line)
         case = case_text(
-            [
-                (question.condition, question.line)
-                for question in path.questions
-                if not question.forced
-            ],
-            self.theorem.path,
+            [(q.condition, q.line) for q in path.questions if not q.forced], self.theorem.path
         )
         if case:
             case = case[0].lower() + case[1:] + ", "
@@ -1632,7 +1278,6 @@ class _Tracer:
         )
 
     def conclusion_fact(self, conclusion: Any, line: int | None) -> Citation:
-        """A conclusion cited in ``by(...)``: the claim's own at an earlier point, or another's."""
         theorem = conclusion.claim
         if theorem is not self.theorem:
             return self._other_conclusion(conclusion, line)
@@ -1656,8 +1301,7 @@ class _Tracer:
                 line,
                 fix=earlier,
             )
-        values = conclusion.values
-        written = conclusion.text()
+        values, written = conclusion.values, conclusion.text()
         if not path.open_loops:
             raise ProofError(
                 "claim",
@@ -1667,7 +1311,7 @@ class _Tracer:
                 line,
             )
         names, directions = self._current()
-        verdict = _earlier(names, values, directions, path.facts, self.types())
+        verdict = _earlier(names, values, directions, path.facts, self._types)
         if verdict == "later":
             message = f"{written} is not filled in yet when the loop is at {self._current_point()}"
             fix = (
@@ -1675,8 +1319,7 @@ class _Tracer:
                 f"{name}.conclusion{_earlier_example(path.open_loops)}"
             )
             loop = path.open_loops[0]
-            if len(path.open_loops) == 1 and not loop.reverse and self._bounded(0):
-                # an argument from the point above: the loop runs from the top down
+            if len(path.open_loops) == 1 and not loop.reverse and self._unbounded_var(0) is None:
                 message += (
                     "; an argument from the point above runs the loop over the bounded "
                     "domain from the top down"
@@ -1701,21 +1344,18 @@ class _Tracer:
         if self.claim_line is None:
             self.claim_line = line
         citation = Citation(
-            self.claim_ref, tuple(family_value(value) for value in values), line, bracket=True
+            self.claim_ref, tuple(family_value(v) for v in values), line, bracket=True
         )
         path.events.append(("cite", written))
         return citation
 
     def _next_names(self) -> list[str]:
-        """The variables of the conclusion's outermost ``for``, as an example names them."""
         return [var.name for var, _ in self.levels[0][0]] if self.levels else ["n"]
 
     def _other_conclusion(self, conclusion: Any, line: int | None) -> Citation:
-        """Another claim's conclusion, whole or at a point, for inputs given or found by lanky."""
         from lanky.surface import levels
 
-        theorem = conclusion.claim
-        inputs = conclusion.inputs
+        theorem, inputs = conclusion.claim, conclusion.inputs
         if inputs is None and not conclusion.point:
             return Citation(theorem, None, line)
         count = len(getattr(theorem, "variables", ()))
@@ -1723,9 +1363,7 @@ class _Tracer:
         given = tuple(inputs) if inputs is not None else (None,) * count
         point = conclusion.values
         values = (*given, *point, *(None for _ in range(total - len(point))))
-        citation = Citation(
-            theorem, tuple(family_value(value) for value in values), line, bracket=True
-        )
+        citation = Citation(theorem, tuple(family_value(v) for v in values), line, bracket=True)
         if self.path is not None:
             self.path.events.append(("cite", conclusion.text()))
         return citation
@@ -1736,7 +1374,6 @@ class _Tracer:
 
     @contextmanager
     def _tracing(self, path: _Path) -> Iterator[None]:
-        """Run with this tracer answering the body's questions and recording its returns."""
         self.path = path
         previous = sys.getprofile()
 
@@ -1754,25 +1391,18 @@ class _Tracer:
             sys.setprofile(previous)
 
     def run(self, schedule: list[bool], reasons: list[_Reasons]) -> _Path:
-        """Run the body once, splits answered by ``schedule``, asserts by ``reasons``."""
-        path = _Path(list(schedule), list(reasons))
-        path.facts = self._base_facts()
+        path = _Path(list(schedule), list(reasons), facts=list(self._base_facts))
         fn = self.fn
-        values: dict[str, Any] = {name: Var(name) for name in self.variables}
-        values.update({name: Given(name, prop, self) for name, prop in self.hypotheses.items()})
-        positional, named, outer = body_arguments(fn, values)
-        globals_ = dict(self.namespace)
-        globals_.update(outer)
         body = pytypes.FunctionType(
-            fn.__code__, globals_, fn.__name__, fn.__defaults__, fn.__closure__
+            fn.__code__, dict(self._run_globals), fn.__name__, fn.__defaults__, fn.__closure__
         )
         body.__kwdefaults__ = fn.__kwdefaults__
         with self._tracing(path):
             try:
-                if is_generator(fn):
-                    self._drive(body, positional, named, path)
+                if self._is_gen:
+                    self._drive(body, path)
                 else:
-                    result = self._call(lambda: body(*positional, **named), path)
+                    result = self._call(lambda: body(*self._positional, **self._named), path)
                     self._returned(result, path)
                 self._close(path)
                 path.leaf = Leaf(
@@ -1787,9 +1417,8 @@ class _Tracer:
                 path.complete = False
         return path
 
-    def _drive(self, body: Any, positional: tuple, named: dict[str, Any], path: _Path) -> None:
-        """Drive a body that yields: each ``yield by(...)`` closes the point the loop is at."""
-        generator = self._call(lambda: body(*positional, **named), path)
+    def _drive(self, body: Any, path: _Path) -> None:
+        generator = self._call(lambda: body(*self._positional, **self._named), path)
         while True:
             try:
                 value = self._call(lambda: generator.send(None), path)
@@ -1800,10 +1429,8 @@ class _Tracer:
             self._yielded(value, path, frame.f_lineno if frame is not None else None)
 
     def _ended(self, value: Any, path: _Path) -> None:
-        """A body that yields has returned: refuse a return that leaves a case open, or mixes."""
         line = path.returns.get(self.fn.__code__)
         self._close(path)
-        name = self.name
         if path.open_loops:
             if value is None and path.closed is None:
                 raise self._unclosed(path, line)
@@ -1813,13 +1440,13 @@ class _Tracer:
                 at = at if kind == "break" else line
                 raise ProofError(
                     "close",
-                    f"{word} at line {at} ends the loop over {name}.conclusion.domain at its "
+                    f"{word} at line {at} ends the loop over {self.name}.conclusion.domain at its "
                     "first point; drop it, and the loop goes on to its next point",
                     at,
                 )
             raise ProofError(
                 "loop-return",
-                f"return by(...) ends the loop over {name}.conclusion.domain at its first "
+                f"return by(...) ends the loop over {self.name}.conclusion.domain at its first "
                 "point; in a proof that loops, each case closes with yield by(...)",
                 line,
                 fix=f"yield {_by_text(value)}",
@@ -1837,7 +1464,6 @@ class _Tracer:
             raise self._unclosed(path, line)
 
     def _call(self, thunk: Any, path: _Path) -> Any:
-        """Run part of the body, turning what it raises into a refusal at its line."""
         from lanky.surface import FormError, OutsideAProof
 
         try:
@@ -1861,8 +1487,7 @@ class _Tracer:
                 None,
             ) from None
         except NameError as exc:
-            missing = getattr(exc, "name", None)
-            if missing == "by":
+            if getattr(exc, "name", None) == "by":
                 raise ProofError(
                     "raised",
                     "by is one of the words of a proof, and the file does not import it",
@@ -1872,20 +1497,12 @@ class _Tracer:
             raise ProofError(
                 "raised", f"the proof raised NameError: {exc}", self._raised_at(exc)
             ) from None
-        except Exception as exc:  # noqa: BLE001 - the body is the user's, so say what it raised
+        except Exception as exc:  # noqa: BLE001 - user body exception reported at its line
             raise ProofError(
                 "raised", f"the proof raised {type(exc).__name__}: {exc}", self._raised_at(exc)
             ) from None
 
     def _assertion(self, exc: AssertionError, path: _Path) -> None:
-        """An ``assert`` answered "false": read its ``by(...)``, and stop the run to learn it.
-
-        Raises:
-            _Stopped: With the reason learned, for the path to run again.
-            ProofError: For an assert that fails as Python evaluates it,
-                before anything is drawn, and for a message that is no
-                ``by(...)``.
-        """
         failing = path.failing
         if failing is None:
             line = self._raised_at(exc)
@@ -1913,9 +1530,7 @@ class _Tracer:
         raise _Stopped
 
     def _raised_at(self, exc: BaseException) -> int | None:
-        """The line of the body an exception was raised at, the innermost one."""
-        line = None
-        trace = exc.__traceback__
+        line, trace = None, exc.__traceback__
         while trace is not None:
             if trace.tb_frame.f_code in self.codes:
                 line = trace.tb_lineno
@@ -1923,17 +1538,14 @@ class _Tracer:
         return line
 
     def _returned(self, result: Any, path: _Path) -> None:
-        """What a body that does not yield returned: ``by(...)``, or a refused form or nothing."""
-        code = self.fn.__code__
-        line = path.returns.get(code)
+        line = path.returns.get(self.fn.__code__)
         self._close(path)
-        name = self.name
-        if path.open_loops and result is None:
-            raise self._unclosed(path, line)
         if path.open_loops:
+            if result is None:
+                raise self._unclosed(path, line)
             raise ProofError(
                 "loop-return",
-                f"return by(...) leaves the loop over {name}.conclusion.domain at its first "
+                f"return by(...) leaves the loop over {self.name}.conclusion.domain at its first "
                 "point; close each case of the loop with yield by(...)",
                 line,
                 fix=f"yield {_by_text(result)}",
@@ -1950,23 +1562,21 @@ class _Tracer:
         raise self._refused_reason(result, line, "return")
 
     def _yielded(self, value: Any, path: _Path, line: int | None) -> None:
-        """What a ``yield`` gives: ``by(...)`` for the point of the innermost loop over a domain."""
         self._close(path)
-        name = self.name
         if not path.open_loops:
             where = (
-                f"after the loop over {name}.conclusion.domain"
+                f"after the loop over {self.name}.conclusion.domain"
                 if path.state == "after"
-                else f"outside a loop over {name}.conclusion.domain"
+                else f"outside a loop over {self.name}.conclusion.domain"
             )
             names = _point_text(self._next_names()) if self.levels else "n"
             raise ProofError(
                 "yield",
-                f"yield by(...) closes the point the loop over {name}.conclusion.domain is at, "
-                f"and this one is {where}; a claim proved without a loop ends with "
+                f"yield by(...) closes the point the loop over {self.name}.conclusion.domain is "
+                f"at, and this one is {where}; a claim proved without a loop ends with "
                 "return by(...)",
                 line,
-                fix=f"for {names} in {name}.conclusion.domain:"
+                fix=f"for {names} in {self.name}.conclusion.domain:"
                 if not path.loops and self.levels
                 else "return by(...)",
             )
@@ -2009,7 +1619,6 @@ class _Tracer:
                 fix="yield by()",
             )
         if isinstance(value, By):
-            # by() adds nothing: the case is lanky's to close, after the steps it asserted
             facts = tuple(self._fact(item, line) for item in value.facts)
             path.leaf_facts = facts if facts or value.hole else None
             path.leaf_hole = value.hole
@@ -2017,7 +1626,6 @@ class _Tracer:
         raise self._refused_reason(value, line, "yield")
 
     def _refused_reason(self, value: Any, line: int | None, word: str) -> ProofError:
-        """Refuse a ``return`` or ``yield`` that does not pass ``by(...)``."""
         return ProofError(
             word,
             f"a proof's {word} gives by(...), the reasons for its case; this {word} gives "
@@ -2027,7 +1635,6 @@ class _Tracer:
         )
 
     def _fact(self, item: Any, line: int | None) -> Citation:
-        """A fact ``by(...)`` was given, as a citation; anything but a fact is refused."""
         from lanky.conditions import Conditions
         from lanky.surface import Conclusion
         from lanky.theory import Claim
@@ -2040,13 +1647,13 @@ class _Tracer:
             return self.conclusion_fact(item, line)
         if isinstance(item, Claim):
             if item is self.theorem:
+                earlier = f"{self.name}.conclusion[{_earlier_text(self._next_names())}]"
                 raise ProofError(
                     "claim",
                     f"{self.name} alone is the whole claim, the one being proved; cite its "
-                    f"conclusion at an earlier point, as "
-                    f"{self.name}.conclusion[{_earlier_text(self._next_names())}]",
+                    f"conclusion at an earlier point, as {earlier}",
                     line,
-                    fix=f"{self.name}.conclusion[{_earlier_text(self._next_names())}]",
+                    fix=earlier,
                 )
             return Citation(item, None, line)
         if isinstance(item, Conditions):
@@ -2073,31 +1680,19 @@ class _Tracer:
 
     # }}}
 
-    # {{{ the claim, once every path is traced
+    # {{{ finalizing the claim
 
     def define_claim(self, leaves: list[Leaf]) -> tuple[ClaimDef | None, list[Leaf]]:
-        """The conclusion's points the proof loops over and cites, and the citations made final.
-
-        A citation of the claim's own conclusion is recorded while the body
-        runs with the point it was given. Once every path is traced the
-        claim's parameters are known: the variables of each nested ``for``
-        the proof loops over down to where its ``yield`` closes the
-        conclusion. A point given for fewer levels is completed with
-        ``None``, which lanky finds by matching.
-        """
         citations = [
-            citation
-            for leaf in leaves
-            for citation in leaf.citations
-            if citation.source is self.claim_ref
+            c for leaf in leaves for c in leaf.citations if c.source is self.claim_ref
         ]
         if self.loop_line is None and not citations:
             return None, leaves
         depth = self.point_depth or self.deepest or 1
         looped = self.levels[:depth]
-        binders = [binder for level, _guard in looped for binder in level]
-        names = [var.name for var, _ in binders]
-        shadowing = [name for name in names if name in self.variables or name in self.hypotheses]
+        binders = [b for level, _ in looped for b in level]
+        names = [v.name for v, _ in binders]
+        shadowing = [n for n in names if n in self.variables or n in self.hypotheses]
         if shadowing:
             raise ProofError(
                 "claim",
@@ -2106,19 +1701,16 @@ class _Tracer:
                 "conclusion's",
                 self.loop_line or self.claim_line,
             )
-        sizes = tuple(len(level) for level, _guard in looped)
+        sizes = tuple(len(level) for level, _ in looped)
         directions = tuple(
-            -1 if self.reversed.get(index) else 1
-            for index, size in enumerate(sizes)
-            for _ in range(size)
+            -1 if self.reversed.get(idx) else 1 for idx, sz in enumerate(sizes) for _ in range(sz)
         )
-        line = self.loop_line or self.claim_line or self.theorem.line
         claim = ClaimDef(
             f"{self.name}.conclusion",
             tuple(names),
-            tuple(domain for _var, domain in binders),
+            tuple(dom for _, dom in binders),
             (),
-            line,
+            self.loop_line or self.claim_line or self.theorem.line,
             sizes,
             directions,
         )
@@ -2139,40 +1731,38 @@ class _Tracer:
             made[id(citation)] = replace(citation, source=claim, values=values)
 
         def final(facts: tuple[Citation, ...] | None) -> tuple[Citation, ...] | None:
-            if facts is None:
-                return None
-            return tuple(made.get(id(citation), citation) for citation in facts)
+            return None if facts is None else tuple(made.get(id(c), c) for c in facts)
 
         def step(asserted: Asserted) -> Asserted:
             facts = final(asserted.facts) or ()
             parts = tuple(
-                replace(
-                    part,
-                    links=tuple(replace(link, facts=facts) for link in part.links),
-                )
-                if isinstance(part, TracedChain)
-                else part
-                for part in asserted.parts
+                replace(p, links=tuple(replace(lk, facts=facts) for lk in p.links))
+                if isinstance(p, TracedChain)
+                else p
+                for p in asserted.parts
             )
             return replace(asserted, facts=facts, parts=parts)
 
-        out = []
-        for leaf in leaves:
-            order = tuple(step(item) if isinstance(item, Asserted) else item for item in leaf.order)
-            out.append(replace(leaf, facts=final(leaf.facts), order=order))
+        out = [
+            replace(
+                leaf,
+                facts=final(leaf.facts),
+                order=tuple(step(i) if isinstance(i, Asserted) else i for i in leaf.order),
+            )
+            for leaf in leaves
+        ]
         return claim, out
 
     def flat_goal(self) -> Any:
-        """The conclusion with the levels the proof loops over taken as one ``for``."""
-        depth = self.point_depth or self.deepest or 0
-        return flattened(self.goal, depth)
+        return flattened(self.goal, self.point_depth or self.deepest or 0)
 
     # }}}
 
 
 def flattened(goal: Any, depth: int) -> Any:
-    """``goal`` with its first ``depth`` nested ``for`` levels as one: binders, then guards."""
+    """Flatten the first ``depth`` nested ``Forall`` levels of ``goal`` into one."""
     from lanky.surface import levels
+    from lanky.terms import LogicalAnd
 
     if depth <= 1:
         return goal
@@ -2180,15 +1770,9 @@ def flattened(goal: Any, depth: int) -> Any:
     body = goal
     for _ in found:
         body = body.body
-    binders = tuple(binder for level, _guard in found for binder in level)
-    guards = [part for _level, guard in found for part in conjuncts(guard)]
-    from lanky.terms import LogicalAnd
-
-    guard: Any = None
-    if len(guards) == 1:
-        guard = guards[0]
-    elif guards:
-        guard = LogicalAnd(tuple(guards))
+    binders = tuple(binder for level, _ in found for binder in level)
+    guards = [part for _, guard in found for part in conjuncts(guard)]
+    guard: Any = guards[0] if len(guards) == 1 else (LogicalAnd(tuple(guards)) if guards else None)
     return Forall(binders, body, guard)
 
 
@@ -2197,7 +1781,6 @@ def _point_text(names: list[str]) -> str:
 
 
 def _earlier_text(names: list[str]) -> str:
-    """``n - 1``, or ``a - 1, b``: the first variable one smaller."""
     first, *rest = names or ["n"]
     return ", ".join([f"{first} - 1", *rest])
 
@@ -2205,13 +1788,6 @@ def _earlier_text(names: list[str]) -> str:
 def _case_end(
     fn: Any, questions: Sequence[Question], loop_line: int | None
 ) -> tuple[str, int | None]:
-    """How a case with no closing line ends: ``continue``, a bare ``return`` or its last line.
-
-    The case is found by walking the body's source along the path's ``if``
-    statements, each to the branch its question was answered with: in the
-    loop at ``loop_line``, or in the whole body for a proof with no loop.
-    ``("end", None)`` where the source cannot be read.
-    """
     try:
         lines, start = inspect.getsourcelines(fn)
         tree = ast.parse(textwrap.dedent("".join(lines)))
@@ -2219,8 +1795,7 @@ def _case_end(
         return "end", None
     offset = start - 1
     function = next(
-        (node for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)),
-        None,
+        (n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)), None
     )
     if function is None:
         return "end", None
@@ -2228,56 +1803,45 @@ def _case_end(
     if loop_line is not None:
         loop = next(
             (
-                node
-                for node in ast.walk(function)
-                if isinstance(node, ast.For) and node.lineno + offset == loop_line
+                n
+                for n in ast.walk(function)
+                if isinstance(n, ast.For) and n.lineno + offset == loop_line
             ),
             None,
         )
         if loop is None:
             return "end", None
         statements = list(loop.body)
-    asked = [(question.line, question.answer) for question in questions]
+    asked = [(q.line, q.answer) for q in questions]
 
     def answer_of(node: ast.If) -> bool | None:
-        first = node.test.lineno + offset
-        last = (node.test.end_lineno or node.test.lineno) + offset
-        for line, answer in asked:
-            if first <= line <= last:
-                return answer
-        return None
+        first, last = node.test.lineno + offset, (node.test.end_lineno or node.test.lineno) + offset
+        return next((ans for ln, ans in asked if first <= ln <= last), None)
 
     def walk(block: list[ast.stmt]) -> tuple[str, int | None] | None:
         last: int | None = None
-        for statement in block:
-            last = (statement.end_lineno or statement.lineno) + offset
-            if isinstance(statement, ast.Continue):
-                return "continue", statement.lineno + offset
-            if isinstance(statement, ast.Break):
-                return "break", statement.lineno + offset
-            if isinstance(statement, ast.Return) and statement.value is None:
-                return "return", statement.lineno + offset
-            if isinstance(statement, ast.If):
-                answer = answer_of(statement)
-                if answer is None:
+        for stmt in block:
+            last = (stmt.end_lineno or stmt.lineno) + offset
+            if isinstance(stmt, ast.Continue):
+                return "continue", stmt.lineno + offset
+            if isinstance(stmt, ast.Break):
+                return "break", stmt.lineno + offset
+            if isinstance(stmt, ast.Return) and stmt.value is None:
+                return "return", stmt.lineno + offset
+            if isinstance(stmt, ast.If):
+                ans = answer_of(stmt)
+                if ans is None:
                     continue
-                inner = walk(statement.body if answer else statement.orelse)
+                inner = walk(stmt.body if ans else stmt.orelse)
                 if inner is not None and inner[0] != "end":
                     return inner
         return ("end", last) if last is not None else None
 
-    found = walk(statements)
-    return found if found is not None else ("end", None)
+    return walk(statements) or ("end", None)
 
 
 def _parts(holds: list[tuple[Any, int]], reasons: _Reasons, line: int) -> tuple[Any, ...]:
-    """What an ``assert`` states, from what held at each of its questions: chains, and the rest.
-
-    The comparisons of Python's chained comparison share their middle terms,
-    the very objects, ``y`` in ``x == y <= z``, so a comparison that starts
-    where the one before ended is the next link of its chain, unless it turns
-    the chain the other way, ``x <= y >= z``, which starts another.
-    """
+    from lanky.chains import combined_relation
     from lanky.terms import Comparison
 
     parts: list[Any] = []
@@ -2291,8 +1855,6 @@ def _parts(holds: list[tuple[Any, int]], reasons: _Reasons, line: int) -> tuple[
             parts.append(TracedChain(start, tuple(links), None, line))
         start, links = None, []
 
-    from lanky.chains import combined_relation
-
     for prop, at in holds:
         if isinstance(prop, Comparison) and prop.operator in ("==", "<=", "<", ">=", ">"):
             follows = bool(
@@ -2304,7 +1866,6 @@ def _parts(holds: list[tuple[Any, int]], reasons: _Reasons, line: int) -> tuple[
                 try:
                     combined_relation([*(link.relation for link in links), prop.operator])
                 except ValueError:
-                    # x <= y >= z says x <= y and y >= z: two chains, as Python reads it
                     follows = False
             if not follows:
                 flush()
@@ -2326,19 +1887,6 @@ def _earlier(
     facts: Sequence[Any] = (),
     types: Mapping[str, Any] | None = None,
 ) -> str | None:
-    """Whether a point comes earlier in the loops than the one they are at (design 3.5).
-
-    ``names`` is the point the loops are at, ``values`` the point cited,
-    outermost first, and ``directions`` for each variable ``1`` where its
-    loop walks up and ``-1`` where it walks down, ``reversed(...)``. The
-    loops fill the conclusion in their order, which is lexicographic in the
-    binders, outer domains first, and strict: the first variable where the
-    two points differ decides. ``None`` for a point that comes earlier;
-    ``later`` for one that comes after; ``same`` for the point the loop is
-    at, or a part of the conclusion that holds it. A value that is no
-    variable plus a whole number is decided by the path's facts where they
-    decide it, and else left to the measure Lean is given (``None``).
-    """
     from lanky.terms import Comparison
 
     for name, value, direction in zip(names, values, directions, strict=False):
@@ -2348,16 +1896,12 @@ def _earlier(
         if change is None:
             if types is None:
                 return None
-            before = "<" if direction > 0 else ">"
-            below = decide(Comparison(value, before, Var(name)), facts, types)
-            if below is True:
+            before, after = ("<", ">") if direction > 0 else (">", "<")
+            if decide(Comparison(value, before, Var(name)), facts, types) is True:
                 return None
-            same = decide(Comparison(value, "==", Var(name)), facts, types)
-            if same is True:
+            if decide(Comparison(value, "==", Var(name)), facts, types) is True:
                 continue
-            after = ">" if direction > 0 else "<"
-            above = decide(Comparison(value, after, Var(name)), facts, types)
-            return "later" if above is True else None
+            return "later" if decide(Comparison(value, after, Var(name)), facts, types) else None
         if change * direction < 0:
             return None
         if change * direction > 0:
@@ -2366,7 +1910,7 @@ def _earlier(
 
 
 def earlier_point(claim: ClaimDef, values: Sequence[Any]) -> bool:
-    """Whether the claim's conclusion at ``values`` comes earlier in its proof's loops."""
+    """Whether ``claim`` at ``values`` precedes the current loop point."""
     directions = claim.directions or (1,) * len(claim.params)
     return _earlier(claim.params, values, directions) is None and any(
         value is not None and offset_of(value, name) not in (None, 0)
@@ -2374,18 +1918,7 @@ def earlier_point(claim: ClaimDef, values: Sequence[Any]) -> bool:
     )
 
 
-def _names_in(value: Any) -> frozenset[str]:
-    """The names a value mentions; none for a number."""
-    from lanky.terms import free_variables
-
-    try:
-        return frozenset(free_variables(value)) if hasattr(value, "mapper_method") else frozenset()
-    except Exception:  # noqa: BLE001 - a value that cannot be read mentions nothing lanky can name
-        return frozenset()
-
-
 def _earlier_example(loops: Sequence[_Loop]) -> str:
-    """``[n - 1]``, or ``[i][a - 1, b]``: the point one before in the innermost loop's order."""
     out = ""
     for index, loop in enumerate(loops):
         names = list(loop.names)
@@ -2396,7 +1929,6 @@ def _earlier_example(loops: Sequence[_Loop]) -> str:
 
 
 def _by_text(value: Any) -> str:
-    """``by(f, g)`` for what a ``return`` gave, as a fix writes it."""
     if isinstance(value, By):
         return repr(value)
     items = value if isinstance(value, tuple | list) else (value,)
@@ -2404,7 +1936,6 @@ def _by_text(value: Any) -> str:
 
 
 def _described(value: Any) -> str:
-    """A value as a refusal names it: a term rendered, else its kind."""
     if hasattr(value, "mapper_method"):
         return render(value)
     if isinstance(value, str):
@@ -2413,17 +1944,22 @@ def _described(value: Any) -> str:
 
 
 def _source_line(path: str, line: int | None) -> str:
-    """The text of ``path``'s line ``line``, stripped, or the line's number."""
     if line is None:
         return "the step"
-    text = linecache.getline(path, line).strip()
-    return text or f"line {line}"
+    return linecache.getline(path, line).strip() or f"line {line}"
 
 
 def _tree(leaves: list[Leaf]) -> Node:
-    """The case tree of the paths' splits, each node with the steps before its split."""
     root = Node()
     filled: set[int] = set()
+    rendered: dict[int, str] = {}
+
+    def text(prop: Any) -> str:
+        key = id(prop)
+        if key not in rendered:
+            rendered[key] = render(prop)
+        return rendered[key]
+
     for leaf in leaves:
         node = root
         fresh = id(node) not in filled
@@ -2432,7 +1968,9 @@ def _tree(leaves: list[Leaf]) -> Node:
                 filled.add(id(node))
                 if node.question is None:
                     node.question = item
-                elif render(node.question.prop) != render(item.prop):
+                elif node.question.prop is not item.prop and text(node.question.prop) != text(
+                    item.prop
+                ):
                     raise ProofError(
                         "paths",
                         "the body asks other questions on paths that agree so far; a proof "
@@ -2454,17 +1992,11 @@ def _tree(leaves: list[Leaf]) -> Node:
 
 
 def _refuse_rewritten_asserts(theorem: Any, lines: tuple[int, int]) -> None:
-    """Refuse a proof whose ``assert`` steps pytest rewrote into reports of its own.
-
-    pytest rewrites the asserts of the modules it collects as tests, and a
-    rewritten assert asks its question in pytest's code and raises with
-    pytest's message: the steps are no longer the proof's.
-    """
     globals_ = getattr(theorem.fn, "__globals__", {})
     if "@py_builtins" not in globals_ and "@pytest_ar" not in globals_:
         return
     first, last = lines
-    asserts = [node for node in _asserts_in(theorem.fn.__code__) if first <= node.lineno <= last]
+    asserts = [n for n in _asserts_in(theorem.fn.__code__) if first <= n.lineno <= last]
     if not asserts:
         return
     raise ProofError(
@@ -2477,12 +2009,7 @@ def _refuse_rewritten_asserts(theorem: Any, lines: tuple[int, int]) -> None:
 
 
 def trace_proof(theorem: Any) -> Proof:
-    """Trace a theorem's written proof (see the module).
-
-    Raises:
-        ValueError: If the theorem's body holds no proof (:func:`written_lines`).
-        ProofError: For a proof lanky refuses before Lean is asked.
-    """
+    """Trace ``theorem``'s written proof body into a :class:`Proof`."""
     lines = written_lines(theorem.fn)
     if lines is None:
         raise ValueError(f"{theorem.__name__} has no written proof")
@@ -2530,11 +2057,10 @@ def trace_proof(theorem: Any) -> Proof:
             known = path.reasons[: path.branch_asserts[index]]
             pending.append((prefix, path.events[: path.branch_events[index]], list(known)))
     claim, leaves = tracer.define_claim(leaves)
-    root = _tree(leaves)
     return Proof(
         theorem=theorem,
         claim=claim,
-        root=root,
+        root=_tree(leaves),
         leaves=tuple(leaves),
         lines=lines,
         path=theorem.path,
