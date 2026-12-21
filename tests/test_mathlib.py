@@ -1362,6 +1362,7 @@ def test_the_oracles_line_names_the_lean_the_repl_runs(monkeypatch, tmp_path) ->
     ``PATH``; in Mathlib mode it is the project's toolchain, and a pin that
     says otherwise is the reason the session will refuse to start.
     """
+    import lanky.oracles._lean_session as lean_session
     import lanky.oracles.lean as lean_oracle
 
     monkeypatch.delenv("LANKY_LEAN_DISABLE", raising=False)
@@ -1374,8 +1375,8 @@ def test_the_oracles_line_names_the_lean_the_repl_runs(monkeypatch, tmp_path) ->
         "untested until the first fact: the REPL is built on demand, Lean v4.29.1",
     )
     monkeypatch.delenv("LANKY_LEAN_VERSION")
-    monkeypatch.setattr(lean_oracle, "_lean_on_path_version", lambda: "v4.30.0")
-    monkeypatch.setattr(lean_oracle, "_RESOLVED", ())
+    monkeypatch.setattr(lean_session, "_lean_on_path_version", lambda: "v4.30.0")
+    monkeypatch.setattr(lean_session, "_RESOLVED", ())
     assert LeanOracle().availability()[1].endswith(", Lean v4.30.0")
     mathlib_mode.write_project(tmp_path)
     (tmp_path / ".lake" / "packages" / "mathlib").mkdir(parents=True)
@@ -1521,7 +1522,7 @@ def _session_with(monkeypatch, tmp_path, probe: list[str] | Exception, said: str
 
     Lean asked to import Mathlib on its own says ``said``.
     """
-    import lanky.oracles.lean as lean_oracle
+    import lanky.oracles._lean_session as lean_session
 
     pytest.importorskip("lean_interact")
     mathlib_mode.write_project(tmp_path)
@@ -1545,7 +1546,7 @@ def _session_with(monkeypatch, tmp_path, probe: list[str] | Exception, said: str
         asked.append((directory, lake))
         return said
 
-    monkeypatch.setattr(lean_oracle, "_import_failure", failure, raising=False)
+    monkeypatch.setattr(lean_session, "_import_failure", failure, raising=False)
     monkeypatch.delenv("LANKY_LEAN_VERSION", raising=False)
     session = LeanSession(mathlib=str(tmp_path))
     started = session._start_with_mathlib(Config, server, {})
@@ -1570,7 +1571,7 @@ def test_a_mathlib_lean_does_not_import_is_named_once_with_the_fix(monkeypatch, 
         f"Mathlib could not be imported from {tmp_path}: {damaged}; "
         "run `lake exe cache get!` there"
     )
-    from lanky.oracles.lean import MATHLIB_PROBE
+    from lanky.oracles._lean_session import MATHLIB_PROBE
 
     # the probe runs where the import left the session
     assert server.commands == [("import Mathlib", None), (MATHLIB_PROBE, 0)]
@@ -1594,7 +1595,7 @@ def test_a_mathlib_lean_does_not_import_is_named_once_with_the_fix(monkeypatch, 
     assert started
     assert session.error is None
     # the commands go where the import left the session, with linters off there
-    from lanky.oracles.lean import QUIET_LINTERS
+    from lanky.oracles._lean_session import QUIET_LINTERS
 
     assert _server.commands[-1] == (QUIET_LINTERS, 0)
     assert session.environment == 1
@@ -1615,7 +1616,7 @@ def test_lean_on_its_own_says_why_mathlib_does_not_import(tmp_path) -> None:
     import stat
     import sys
 
-    from lanky.oracles.lean import _import_failure
+    from lanky.oracles._lean_session import _import_failure
 
     if sys.platform == "win32":
         pytest.skip("the stand-in for lake is a shell script")

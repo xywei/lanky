@@ -24,7 +24,7 @@ methods; importing lanky at run time is not required of it.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from importlib.metadata import entry_points
 from typing import Any, Protocol, runtime_checkable
 
@@ -38,15 +38,20 @@ __all__ = [
     "THEORY_GROUP",
     "TRUST_STRENGTH",
     "VERB_GROUP",
+    "DiagnosticOracle",
     "Executor",
+    "ExplainingOracle",
+    "LeanSessionOracle",
     "LemmaLibrary",
     "ModuleFactProvider",
     "Oracle",
     "ProvenanceClassifier",
     "Registry",
+    "ScriptOverrideOracle",
     "TacticStrategy",
     "Theory",
     "Verb",
+    "WrittenProofOracle",
     "oracle_availability",
     "registry",
 ]
@@ -185,6 +190,64 @@ class Oracle(Protocol):
 
 
 @runtime_checkable
+class WrittenProofOracle(Protocol):
+    """Optional oracle capability for checking written Python proof commands."""
+
+    name: str
+
+    def written(self, source: str, fact: Any = None) -> tuple[Any, str, bool]:
+        """Check compiled proof ``source`` for ``fact`` and return ``(record, detail, cached)``."""
+        ...
+
+
+@runtime_checkable
+class LeanSessionOracle(WrittenProofOracle, Oracle, Protocol):
+    """Typed protocol for a Lean-backed oracle exposing session state and proved texts."""
+
+    proved_texts: Any
+    session: Any
+
+    def availability(self) -> tuple[bool, str]:
+        """Whether Lean is available in this environment, and why not when unavailable."""
+        ...
+
+
+@runtime_checkable
+class DiagnosticOracle(Protocol):
+    """Optional oracle capability for reporting missing pieces and remedies."""
+
+    def missing(self, fact: Any, /) -> Any:
+        """Return pieces preventing this oracle from proving ``fact``."""
+        ...
+
+    def remedy(self, piece: str, /) -> str:
+        """Return a one-line user remedy for a missing ``piece``."""
+        ...
+
+
+@runtime_checkable
+class ScriptOverrideOracle(Protocol):
+    """Optional oracle capability for per-fact tactic script overrides."""
+
+    def refused_scripts(self) -> dict[str, Any]:
+        """Return scripts refused by the audit screen, keyed by fact id."""
+        ...
+
+    def forget_scripts(self, fact_ids: Iterable[str], /) -> None:
+        """Forget pinned scripts for ``fact_ids``."""
+        ...
+
+
+@runtime_checkable
+class ExplainingOracle(Protocol):
+    """Optional oracle capability explaining why ``can_establish`` declined a fact."""
+
+    def not_taken(self, fact: Any, /) -> dict[str, Any]:
+        """Return provenance entries explaining why ``fact`` was not taken."""
+        ...
+
+
+@runtime_checkable
 class Executor(Protocol):
     """Something that runs a decorated object.
 
@@ -315,18 +378,53 @@ class Registry:
     deduplicated, since there is nothing to compare.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, auto_builtins: bool = False) -> None:
         self.theories: list[Any] = []
-        self.oracles: list[Any] = []
+        self._oracles: list[Any] = []
+        self._auto_builtins: bool = auto_builtins
+        self._builtins_loaded: bool = False
         self.executors: list[Any] = []
         self.verbs: list[Any] = []
         self.lemma_libraries: list[Any] = []
         self.tactic_strategies: list[Any] = []
         self.provenance_classifiers: list[Any] = []
         self.objects: list[Any] = []
-        #: Term type to lowering callable; how loopty turns ``Sum`` into a reduction.
+        #: Term type to lowering callable; how plugins turn ``Sum`` into a reduction.
         self.term_lowerings: dict[type, Any] = {}
         self._loaded_groups: set[str] = set()
+        self._cleanups: list[Callable[[], None]] = []
+
+    @property
+    def oracles(self) -> list[Any]:
+        """Registered oracles, lazily loading built-in oracles on first access."""
+        if self._auto_builtins and not self._builtins_loaded:
+            self.ensure_builtins()
+        return self._oracles
+
+    @oracles.setter
+    def oracles(self, value: list[Any]) -> None:
+        self._oracles = value
+        self._builtins_loaded = True
+
+    def ensure_builtins(self) -> None:
+        """Register the built-in oracles on first use without eager import at startup."""
+        if self._builtins_loaded:
+            return
+        self._builtins_loaded = True
+        from lanky.oracles import register_builtins
+
+        register_builtins(self)
+
+    def register_cleanup(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Register a process-shutdown cleanup callback (deduplicated by identity)."""
+        if callback not in self._cleanups:
+            self._cleanups.append(callback)
+        return callback
+
+    def run_cleanups(self) -> None:
+        """Run all registered process-shutdown cleanup callbacks."""
+        for callback in list(self._cleanups):
+            callback()
 
     # {{{ in-process registration
 
@@ -353,7 +451,7 @@ class Registry:
 
     def register_oracle(self, oracle: Any, replace: bool = False) -> Any:
         """Register an oracle; returns it, so this works as a decorator."""
-        return self._install(self.oracles, oracle, replace)
+        return self._install(self._oracles, oracle, replace)
 
     def register_executor(self, executor: Any, replace: bool = False) -> Any:
         """Register an executor; returns it, so this works as a decorator."""
@@ -428,6 +526,8 @@ class Registry:
         instantiated with no arguments. Groups already loaded are skipped unless
         ``reload`` is set, so calling this on every command is cheap.
         """
+        if self._auto_builtins:
+            self.ensure_builtins()
         register = {
             THEORY_GROUP: self.register_theory,
             ORACLE_GROUP: self.register_oracle,
@@ -450,7 +550,7 @@ class Registry:
     def __repr__(self) -> str:
         """Summarize what is registered."""
         return (
-            f"Registry(theories={len(self.theories)}, oracles={len(self.oracles)}, "
+            f"Registry(theories={len(self.theories)}, oracles={len(self._oracles)}, "
             f"executors={len(self.executors)}, verbs={len(self.verbs)}, "
             f"lemma_libraries={len(self.lemma_libraries)}, "
             f"tactic_strategies={len(self.tactic_strategies)}, "
@@ -460,4 +560,4 @@ class Registry:
 
 
 #: The registry the decorators and the CLI use.
-registry = Registry()
+registry = Registry(auto_builtins=True)

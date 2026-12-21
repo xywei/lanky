@@ -36,7 +36,6 @@ point of the conclusion (see :mod:`lanky.proofs`).
 
 from __future__ import annotations
 
-import lanky.oracles  # noqa: F401 - importing lanky registers the built-in oracles
 from lanky import check
 from lanky.check import check_path
 from lanky.conditions import Condition, ConditionNotMet, Conditions, condition

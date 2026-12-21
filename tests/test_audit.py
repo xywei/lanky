@@ -607,7 +607,7 @@ def test_restatements_are_refused_for_a_hypothesis_the_part_does_not_have() -> N
 
 
 def test_show_lean_renames_a_theorem_everywhere_its_row_names_it() -> None:
-    from lanky.cli import _named_apart
+    from lanky._cli_report import _named_apart
 
     row = statement_of(nonneg.term, "nonneg", citable=True).source("omega").splitlines()
     first, second = _named_apart([row, list(row)])

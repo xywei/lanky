@@ -1,8 +1,10 @@
-"""AST layering guard and modularization contracts for Core -> lanky.oracles.lean."""
+"""AST layering guards, lazy startup, cleanup hooks, and typed oracle protocol contracts."""
 
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,8 +35,6 @@ def _resolve_import_from(path: Path, node: ast.ImportFrom) -> str:
     if node.level == 0:
         return node.module or ""
     parts = _module_parts_for(path)
-    # In a package's __init__.py, level=1 stays in the package; in a regular
-    # module, level=1 strips the module leaf to reach its enclosing package.
     package = parts if path.name == "__init__.py" else parts[:-1]
     ascend = node.level - 1
     base = package[: len(package) - ascend] if ascend else package
@@ -69,6 +69,45 @@ def _forbidden_imports(path: Path) -> list[tuple[int, str]]:
     return found
 
 
+def _sys_modules_oracle_lookups(path: Path) -> list[tuple[int, str]]:
+    """Every ``sys.modules`` lookup targeting ``lanky.oracles.*`` in ``path``."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            is_sys_modules_call = (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Attribute)
+                and isinstance(func.value.value, ast.Name)
+                and func.value.value.id == "sys"
+                and func.value.attr == "modules"
+            )
+            if is_sys_modules_call:
+                for arg in node.args:
+                    if (
+                        isinstance(arg, ast.Constant)
+                        and isinstance(arg.value, str)
+                        and arg.value.startswith("lanky.oracles")
+                    ):
+                        found.append((node.lineno, f"sys.modules.{func.attr}({arg.value!r})"))
+        elif isinstance(node, ast.Subscript):
+            is_sys_modules = (
+                isinstance(node.value, ast.Attribute)
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id == "sys"
+                and node.value.attr == "modules"
+            )
+            if (
+                is_sys_modules
+                and isinstance(node.slice, ast.Constant)
+                and isinstance(node.slice.value, str)
+                and node.slice.value.startswith("lanky.oracles")
+            ):
+                found.append((node.lineno, f"sys.modules[{node.slice.value!r}]"))
+    return found
+
+
 def test_core_modules_never_import_oracles_lean() -> None:
     """AST guard: no core module under ``src/lanky`` imports ``lanky.oracles.lean``."""
     oracles_dir = SRC_ROOT / "oracles"
@@ -85,166 +124,114 @@ def test_core_modules_never_import_oracles_lean() -> None:
     assert not violations, "Core -> oracles.lean reverse imports found:\n" + "\n".join(violations)
 
 
-def test_shared_helpers_live_in_lanky_lean_and_reexport_on_oracle() -> None:
-    """Pure Lean/cache helpers live in ``lanky.lean`` and stay re-exported on ``oracles.lean``."""
-    import lanky.lean as core_lean
-    import lanky.oracles.lean as oracle_lean
-
-    for name in (
-        "_fresh",
-        "_PATTERN_NAMES",
-        "_goal_intro",
-        "_CLOSERS",
-        "_MATHLIB_CLOSERS",
-        "_closers",
-        "_EXPONENTIAL_LEMMAS",
-        "exponential_laws",
-        "sum_scripts",
-        "default_proof_cache_dir",
-    ):
-        assert hasattr(core_lean, name), f"lanky.lean missing {name}"
-        assert getattr(oracle_lean, name) is getattr(core_lean, name), (
-            f"lanky.oracles.lean.{name} must re-export lanky.lean.{name}"
-        )
+def test_no_sys_modules_oracle_lookups_in_src() -> None:
+    """AST guard: no module under ``src/lanky`` inspects ``sys.modules`` for ``lanky.oracles.*``."""
+    violations: list[str] = []
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        rel = path.relative_to(SRC_ROOT.parent)
+        for lineno, detail in _sys_modules_oracle_lookups(path):
+            violations.append(f"{rel}:{lineno}: {detail}")
+    assert not violations, "sys.modules oracle lookups found:\n" + "\n".join(violations)
 
 
-def test_split_session_and_cache_reexports_on_oracles_lean() -> None:
-    """Split session and cache modules are cleanly re-exported on ``lanky.oracles.lean``."""
-    import lanky.oracles._lean_cache as lean_cache
-    import lanky.oracles._lean_session as lean_session
-    import lanky.oracles.lean as oracle_lean
-
-    for name in (
-        "ProofCache",
-        "_DECLARED",
-        "_READS_NAMES",
-        "_kept_under",
-        "_mathlib_key",
-        "_unnamed",
-        "default_proof_cache_dir",
-    ):
-        assert getattr(oracle_lean, name) is getattr(lean_cache, name), name
-
-    for name in (
-        "BUDGET_SPENT",
-        "BUILD_LOCK",
-        "DEFAULT_MATHLIB_JOBS",
-        "DEFAULT_SESSION_MEMORY",
-        "DEFAULT_TIMEOUT",
-        "MATHLIB_IMPORT_TIMEOUT",
-        "MATHLIB_PROBE",
-        "QUIET_LINTERS",
-        "QUIET_TIMEOUT",
-        "UNAUDITED",
-        "LeanSession",
-        "_ASKING",
-        "_ASKING_LOCK",
-        "_OPENED",
-        "_REAPER_PROGRAM",
-        "_SHARED_LOCK",
-        "_WATCHED",
-        "_anonymous_kib",
-        "_audit",
-        "_children",
-        "_elan_versions",
-        "_errors",
-        "_forget_group",
-        "_held_memory",
-        "_import_failure",
-        "_jobs",
-        "_lean_interact_installed",
-        "_lean_on_path_version",
-        "_locked",
-        "_mathlib_jobs",
-        "_message_record",
-        "_out_of_time",
-        "_pool_of",
-        "_position_record",
-        "_problems",
-        "_process_tree",
-        "_quieten",
-        "_reaper",
-        "_release_reaper",
-        "_session_memory",
-        "_setting_up",
-        "_shared_session",
-        "_spent",
-        "_tell",
-        "_version_key",
-        "_watch_group",
-        "candidate_versions",
-        "default_cache_dir",
-        "kill_servers",
-    ):
-        assert getattr(oracle_lean, name) is getattr(lean_session, name), name
-
-    # ``tests/conftest.py`` replaces ``oracle_lean._SHARED`` per test via monkeypatch,
-    # so assert presence and type rather than object identity inside pytest.
-    assert isinstance(oracle_lean._SHARED, dict)
-    assert isinstance(lean_session._SHARED, dict)
+def test_import_lanky_is_lazy_and_does_not_load_oracles() -> None:
+    """Bare ``import lanky`` does not eagerly import ``lanky.oracles`` or ``lanky.oracles.lean``."""
+    code = (
+        "import sys, lanky\n"
+        "for mod in ('lanky.oracles', 'lanky.oracles.lean', 'lanky.oracles._lean_session', "
+        "'lanky.oracles.cas', 'lanky.oracles.test'):\n"
+        "    assert mod not in sys.modules, f'eagerly imported {mod}'\n"
+        "names = {o.name for o in lanky.registry.oracles}\n"
+        "assert names >= {'lean', 'cas', 'property-test'}, names\n"
+        "assert 'lanky.oracles.lean' in sys.modules\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
-def test_monkeypatch_targets_on_oracles_lean_propagate_to_session(
+def test_registry_cleanup_hooks_replace_sys_modules_shutdown() -> None:
+    """``Registry.register_cleanup`` / ``run_cleanups`` deduplicates and invokes callbacks."""
+    from lanky.plugins import Registry
+
+    reg = Registry()
+    calls: list[int] = []
+
+    def cb() -> None:
+        calls.append(1)
+
+    reg.register_cleanup(cb)
+    reg.register_cleanup(cb)
+    reg.run_cleanups()
+    assert calls == [1]
+
+
+def test_lean_session_has_no_facade_reflection_and_direct_monkeypatching_works(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Monkeypatching ``lanky.oracles.lean`` attributes propagates into ``_lean_session``."""
-    import lanky.oracles.lean as lean_module
+    """``_lean_session`` has no ``_facade`` reflection; direct patching works cleanly."""
+    import lanky.oracles._lean_session as lean_session
 
-    # _SHARED
+    assert not hasattr(lean_session, "_facade")
+    assert not hasattr(lean_session, "_sync_facade")
+
     isolated: dict = {}
-    monkeypatch.setattr(lean_module, "_SHARED", isolated)
-    session = lean_module._shared_session(None)
+    monkeypatch.setattr(lean_session, "_SHARED", isolated)
+    session = lean_session._shared_session(None)
     assert len(isolated) == 1
-    assert lean_module._shared_session(None) is session
+    assert lean_session._shared_session(None) is session
 
-    # _RESOLVED and _lean_on_path_version
     monkeypatch.delenv("LANKY_LEAN_VERSION", raising=False)
-    monkeypatch.setattr(lean_module, "_RESOLVED", "v4.99.0")
-    monkeypatch.setattr(lean_module, "_lean_on_path_version", lambda: "v4.98.0")
-    monkeypatch.setattr(lean_module, "_elan_versions", lambda: [])
-    assert lean_module.candidate_versions() == ["v4.99.0", "v4.98.0", None]
+    monkeypatch.setattr(lean_session, "_RESOLVED", "v4.99.0")
+    monkeypatch.setattr(lean_session, "_lean_on_path_version", lambda: "v4.98.0")
+    monkeypatch.setattr(lean_session, "_elan_versions", lambda: [])
+    assert lean_session.candidate_versions() == ["v4.99.0", "v4.98.0", None]
 
-    # _held_memory in LeanSession._recycle
     killed: list[bool] = []
     server = SimpleNamespace(
         held=10.0,
         is_alive=lambda: True,
         kill=lambda: killed.append(True),
     )
-    monkeypatch.setattr(lean_module, "_held_memory", lambda srv: srv.held)
+    monkeypatch.setattr(lean_session, "_held_memory", lambda srv: srv.held)
     monkeypatch.setenv("LANKY_LEAN_SESSION_MEMORY", "5")
-    s = lean_module.LeanSession()
+    s = lean_session.LeanSession()
     s.server = server
-    s._recycle()  # baseline = 10.0
+    s._recycle()
     assert not killed
     server.held = 20.0
-    s._recycle()  # delta = 10.0 > 5.0
+    s._recycle()
     assert killed == [True]
     assert s.restarts == 1
 
-    # _children in _process_tree
-    monkeypatch.setattr(lean_module, "_children", lambda pid: [pid + 1] if pid == 100 else [])
-    assert lean_module._process_tree(100) == [100, 101]
+    monkeypatch.setattr(lean_session, "_children", lambda pid: [pid + 1] if pid == 100 else [])
+    assert lean_session._process_tree(100) == [100, 101]
 
-    # _import_failure in LeanSession._import_failure
     calls: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        lean_module,
+        lean_session,
         "_import_failure",
         lambda directory, lake="lake": calls.append((directory, lake)) or "boom",
     )
-    ms = lean_module.LeanSession(mathlib="/tmp/fake-mathlib")
+    ms = lean_session.LeanSession(mathlib="/tmp/fake-mathlib")
     ms.server = SimpleNamespace(config=SimpleNamespace(lake_path="/usr/bin/lake"))
     assert ms._import_failure() == "boom"
     assert calls == [("/tmp/fake-mathlib", "/usr/bin/lake")]
 
 
-def test_proofs_lean_oracle_lookup_uses_capability_without_class_import(
+def test_proofs_init_is_thin_facade_and_uses_written_proof_protocol(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``lanky.proofs._lean_oracle`` resolves by name/capability on ``registry.oracles``."""
-    from lanky.plugins import registry
-    from lanky.proofs import _lean_oracle
+    """``lanky.proofs`` is a thin facade and ``driver._lean_oracle`` uses ``WrittenProofOracle``."""
+    from lanky.plugins import WrittenProofOracle, registry
+    from lanky.proofs.driver import _lean_oracle
+
+    init_lines = (SRC_ROOT / "proofs" / "__init__.py").read_text(encoding="utf-8").splitlines()
+    assert len(init_lines) < 50
 
     class NamedWithoutWritten:
         name = "lean"
@@ -261,17 +248,18 @@ def test_proofs_lean_oracle_lookup_uses_capability_without_class_import(
         def written(self, source: str, fact=None):
             return None, "", False
 
-    # Skips an oracle named "lean" that lacks the written() capability.
+    assert not isinstance(NamedWithoutWritten(), WrittenProofOracle)
+    assert isinstance(CapableLean(), WrittenProofOracle)
+    assert isinstance(CustomCapable(), WrittenProofOracle)
+
     monkeypatch.setattr(registry, "oracles", [NamedWithoutWritten()])
     assert _lean_oracle() is None
 
-    # Prefers an oracle named "lean" with written() over a custom-named one.
     custom = CustomCapable()
     primary = CapableLean()
     monkeypatch.setattr(registry, "oracles", [custom, primary])
     assert _lean_oracle() is primary
 
-    # Falls back to a custom-named oracle with written().
     monkeypatch.setattr(registry, "oracles", [NamedWithoutWritten(), custom])
     assert _lean_oracle() is custom
 

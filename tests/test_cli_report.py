@@ -206,7 +206,7 @@ def test_explain_k_across_multiple_files_skips_unrelated_claims(
 
 
 def test_cli_reexports_all_report_symbols_identically() -> None:
-    """Every extracted public and private report symbol is re-exported identically on ``cli``."""
+    """Every extracted public report symbol is re-exported identically on ``cli``."""
     public_expected = (
         "decline_lines",
         "refutation_lines",
@@ -223,31 +223,6 @@ def test_cli_reexports_all_report_symbols_identically() -> None:
     )
     for name in public_expected:
         assert name in cli.__all__
-        assert getattr(cli, name) is getattr(_cli_report, name)
-
-    private_expected = (
-        "_DECLARATION",
-        "_NAME_CHARACTER",
-        "_PIECE_NAMES",
-        "_SETTLED_BY",
-        "_WHY_MISSING",
-        "_cached_line",
-        "_count",
-        "_indented",
-        "_lean_lines",
-        "_named_apart",
-        "_numbered",
-        "_print_detail",
-        "_proof_lean_messages",
-        "_recorded",
-        "_renamed",
-        "_report_found",
-        "_row_lean_lines",
-        "_rows_named",
-        "_strict_unproved",
-        "_wrapped",
-    )
-    for name in private_expected:
         assert getattr(cli, name) is getattr(_cli_report, name)
 
 

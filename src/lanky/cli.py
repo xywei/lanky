@@ -82,24 +82,6 @@ from typing import Any
 
 from lanky import _subproc
 from lanky._cli_report import (
-    _DECLARATION as _DECLARATION,
-)
-from lanky._cli_report import (
-    _NAME_CHARACTER as _NAME_CHARACTER,
-)
-from lanky._cli_report import (
-    _PIECE_NAMES as _PIECE_NAMES,
-)
-from lanky._cli_report import (
-    _SETTLED_BY as _SETTLED_BY,
-)
-from lanky._cli_report import (
-    _WHY_MISSING as _WHY_MISSING,
-)
-from lanky._cli_report import (
-    _cached_line as _cached_line,
-)
-from lanky._cli_report import (
     _count,
     _print_detail,
     _strict_unproved,
@@ -120,39 +102,6 @@ from lanky._cli_report import (
     report_unproved,
     report_unresolved,
     report_written,
-)
-from lanky._cli_report import (
-    _indented as _indented,
-)
-from lanky._cli_report import (
-    _lean_lines as _lean_lines,
-)
-from lanky._cli_report import (
-    _named_apart as _named_apart,
-)
-from lanky._cli_report import (
-    _numbered as _numbered,
-)
-from lanky._cli_report import (
-    _proof_lean_messages as _proof_lean_messages,
-)
-from lanky._cli_report import (
-    _recorded as _recorded,
-)
-from lanky._cli_report import (
-    _renamed as _renamed,
-)
-from lanky._cli_report import (
-    _report_found as _report_found,
-)
-from lanky._cli_report import (
-    _row_lean_lines as _row_lean_lines,
-)
-from lanky._cli_report import (
-    _rows_named as _rows_named,
-)
-from lanky._cli_report import (
-    _wrapped as _wrapped,
 )
 from lanky.check import check_path, oracle_env, oracle_lines, source_roots
 from lanky.ledger import Ledger, Status

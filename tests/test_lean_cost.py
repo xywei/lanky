@@ -40,6 +40,7 @@ from typing import Any
 
 import pytest
 
+import lanky.oracles._lean_session as lean_session
 import lanky.oracles.lean as lean_module
 from lanky import claim as lanky_claim
 from lanky import mathlib as mathlib_mode
@@ -410,7 +411,7 @@ def test_a_core_session_sends_its_commands_where_linters_are_off(
 
     The text sent is the text lanky prints: the option is the environment's.
     """
-    monkeypatch.setattr(lean_module, "_held_memory", lambda server: server.held)
+    monkeypatch.setattr(lean_session, "_held_memory", lambda server: server.held)
     monkeypatch.setenv("LANKY_LEAN_SESSION_MEMORY", "1000")
     session = LeanSession(timeout=60)
     session.server = server = _Recording()
@@ -418,11 +419,11 @@ def test_a_core_session_sends_its_commands_where_linters_are_off(
     for _ in range(5):
         assert session.run(text) == (True, "")
     commands = [command["cmd"] for command in server.sent]
-    assert commands[0] == lean_module.QUIET_LINTERS
+    assert commands[0] == lean_session.QUIET_LINTERS
     assert commands[1:4] == [text] * 3
     # started again before the fifth command, which sets the option again
     assert server.starts == 1
-    assert commands[4:] == [lean_module.QUIET_LINTERS, text, text]
+    assert commands[4:] == [lean_session.QUIET_LINTERS, text, text]
     assert [command.get("env") for command in server.sent] == [None, 1, 1, 1, None, 5, 5]
     record, why = session.said(text)
     assert record is not None, why
@@ -444,14 +445,14 @@ def test_a_core_session_whose_option_is_not_answered_sends_commands_as_before(
     for _ in range(2):
         assert session.run("theorem t : True := trivial\n") == (True, "")
     assert [command.get("env") for command in server.sent] == [None, None, None]
-    assert server.sent[0]["cmd"] == lean_module.QUIET_LINTERS
+    assert server.sent[0]["cmd"] == lean_session.QUIET_LINTERS
 
 
 def test_a_mathlib_session_turns_linters_off_in_the_environment_mathlib_left(
     no_lean_interact, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """After the import and its probe, and again after a restart, which imports again."""
-    monkeypatch.setattr(lean_module, "_held_memory", lambda server: server.held)
+    monkeypatch.setattr(lean_session, "_held_memory", lambda server: server.held)
     monkeypatch.setenv("LANKY_LEAN_SESSION_MEMORY", "1000")
     session = LeanSession(timeout=60, mathlib="/nowhere")
     session.server = server = _Recording()
@@ -462,8 +463,8 @@ def test_a_mathlib_session_turns_linters_off_in_the_environment_mathlib_left(
     commands = [command["cmd"] for command in server.sent]
     assert commands == [
         "import Mathlib",
-        lean_module.MATHLIB_PROBE,
-        lean_module.QUIET_LINTERS,
+        lean_session.MATHLIB_PROBE,
+        lean_session.QUIET_LINTERS,
         text,
         text,
         text,
@@ -477,8 +478,8 @@ def test_a_mathlib_session_turns_linters_off_in_the_environment_mathlib_left(
     assert server.starts == 1
     assert [command["cmd"] for command in server.sent[6:]] == [
         "import Mathlib",
-        lean_module.MATHLIB_PROBE,
-        lean_module.QUIET_LINTERS,
+        lean_session.MATHLIB_PROBE,
+        lean_session.QUIET_LINTERS,
         text,
     ]
     assert server.sent[-1]["env"] == 9
@@ -517,24 +518,24 @@ def test_the_memory_check_reads_the_repl_and_its_children_without_psutil(
         assert process.stdout.readline().strip() == "ready"
         monkeypatch.setitem(sys.modules, "psutil", None)
         server = SimpleNamespace(_proc=process)
-        tree = lean_module._process_tree(process.pid)
+        tree = lean_session._process_tree(process.pid)
         assert tree[0] == process.pid and len(tree) == 2
-        held = lean_module._held_memory(server)
-        expected = sum(lean_module._anonymous_kib(pid) or 0 for pid in tree) / 1024.0
+        held = lean_session._held_memory(server)
+        expected = sum(lean_session._anonymous_kib(pid) or 0 for pid in tree) / 1024.0
         assert held is not None and held >= 64
         assert abs(held - expected) < 8
         start = time.perf_counter()
         for _ in range(100):
-            lean_module._held_memory(server)
+            lean_session._held_memory(server)
         assert (time.perf_counter() - start) / 100 < 0.005
     finally:
-        for pid in reversed(lean_module._process_tree(process.pid)):
+        for pid in reversed(lean_session._process_tree(process.pid)):
             try:
                 os.kill(pid, 9)
             except OSError:
                 pass
         process.wait()
-    assert lean_module._held_memory(SimpleNamespace(_proc=process)) is None
+    assert lean_session._held_memory(SimpleNamespace(_proc=process)) is None
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc")
@@ -559,12 +560,12 @@ def test_where_the_kernel_lists_no_children_the_memory_check_asks_psutil(
     try:
         assert process.stdout is not None
         assert process.stdout.readline().strip() == "ready"
-        monkeypatch.setattr(lean_module, "_children", lambda pid: None)
-        tree = lean_module._process_tree(process.pid)
+        monkeypatch.setattr(lean_session, "_children", lambda pid: None)
+        tree = lean_session._process_tree(process.pid)
         assert tree[0] == process.pid and len(tree) == 2
     finally:
         monkeypatch.undo()
-        for pid in reversed(lean_module._process_tree(process.pid)):
+        for pid in reversed(lean_session._process_tree(process.pid)):
             try:
                 os.kill(pid, 9)
             except OSError:
@@ -798,7 +799,7 @@ def test_a_row_says_how_many_parts_each_way_proved() -> None:
 
 
 def test_show_lean_says_how_many_parts_the_proof_cache_answered() -> None:
-    from lanky.cli import _row_lean_lines
+    from lanky._cli_report import _row_lean_lines
 
     def fact(cached: list[bool]) -> Fact:
         records = [
@@ -938,7 +939,7 @@ def _running(sessions: list[LeanSession]) -> list[int]:
     for session in sessions:
         pid = getattr(getattr(session.server, "_proc", None), "pid", None)
         if pid is not None and os.path.exists(f"/proc/{pid}"):
-            found += lean_module._process_tree(pid)
+            found += lean_session._process_tree(pid)
     return found
 
 

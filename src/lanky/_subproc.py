@@ -108,9 +108,9 @@ def _watch_stop_pipe(descriptor: int) -> None:
                 pipe.read(1)
             except BrokenPipeError:
                 pass
-        lean = sys.modules.get("lanky.oracles.lean")
-        if lean is not None:
-            lean.kill_servers()
+        from lanky.plugins import registry
+
+        registry.run_cleanups()
     finally:
         os._exit(1)
 
@@ -133,9 +133,10 @@ def _terminated(child: int, signum: int, frame: Any) -> None:
     """
     signal.signal(signum, signal.SIG_IGN)
     try:
-        lean = sys.modules.get("lanky.oracles.lean")
-        if lean is not None and os.getpid() == child:
-            lean.kill_servers()
+        if os.getpid() == child:
+            from lanky.plugins import registry
+
+            registry.run_cleanups()
     finally:
         signal.signal(signum, signal.SIG_DFL)
         os.kill(os.getpid(), signum)
