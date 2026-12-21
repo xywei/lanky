@@ -91,6 +91,7 @@ from lanky.oracles._lean_session import (
     default_cache_dir,
     kill_servers,
 )
+from lanky.oracles._lean_session import _OPENED as _OPENED
 from lanky.oracles.known import proof_of as known_proof
 from lanky.outline import FamilyPlan, Script, found_proof
 from lanky.prelude import FinType, FnType, Nat, Refined

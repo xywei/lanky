@@ -639,7 +639,7 @@ def _coefficients_first(term: Any) -> Any:
             return 2 if _spine(child) is not None else 1
 
         children = tuple(sorted(rebuilt.children, key=rank))
-        if children != rebuilt.children:
+        if any(a is not b for a, b in zip(children, rebuilt.children, strict=True)):
             rebuilt = type(rebuilt)(children)
     return rebuilt
 
