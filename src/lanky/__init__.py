@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import importlib
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"
 
 _EXPORTS: dict[str, tuple[str, str | None]] = {
     "check": ("lanky.check", None),

@@ -6,6 +6,20 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-22
+
+- **Core slim-down & 4×–450× performance overhaul (−10,240 LOC / −19.4%)** (#271–#275):
+  - Removed domain-specific `radix.py`, `identity_sums.py`, and legacy `Fact.is_axiom`
+    from `lanky` core (moved to downstream compiler plugins via `TacticStrategy`) (#271).
+  - Lazy startup, compiled expression evaluator, and fast interval/faithful passes:
+    cold `import lanky` `726 ms → < 3 ms`, term operations `6.7×` faster,
+    `intervals.py` `4.6×` faster, `sum_factorization` `4.6×` faster (#273).
+  - Streamlined Lean printer (`statement_of` `6.0×–7.2×` faster) and proof
+    compilation/tracing (`trace_proof` + `compile_proof` `3.7×` faster with
+    byte-identical Lean output) (#272, #274).
+  - Added O(1) cached MRO canonicalization in `terms.py`, `faithful.py`, and
+    `lean.py` so plugin expression subclasses dispatch cleanly without hot-path
+    overhead (#275).
 - **Negative-tech-debt core cleanup, lazy startup, and plugin boundary hardening** (#267–#270):
   - Removed GPU hardware-layout and mixed-precision modules from core `lanky`
     (#267, #268; consolidated into downstream compiler plugins), keeping `lanky`
