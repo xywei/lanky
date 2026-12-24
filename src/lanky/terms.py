@@ -540,6 +540,11 @@ def _asking_context(frame: Any, code: Any, prop: Any = None) -> str:
     if previous is not None and previous.opname == "COPY":
         return "boolop"
     jump = listing[jump_at]
+    if jump.opname == "POP_JUMP_IF_FALSE" and _next_point(listing, index_of.get(jump.argval)):
+        # False goes straight to the next point and True goes on, so the
+        # condition is one the point must meet, however many others jump to
+        # the same place: 3.12 compiles ``if a and b`` on a line of its own so.
+        return "guard"
     for other_at in range(jump_at + 1, len(listing)):
         other = listing[other_at]
         if (
@@ -570,24 +575,26 @@ def _past_inert(listing: tuple[Any, ...], position: int) -> int:
     return position
 
 
+def _next_point(listing: tuple[Any, ...], position: int | None) -> bool:
+    """Whether the code at ``position`` only goes back to a loop for its next point."""
+    if position is None:
+        return False
+    position = _past_inert(listing, position)
+    if position >= len(listing) or listing[position].opname != "JUMP_BACKWARD":
+        return False
+    loop = listing[position].argval
+    return any(other.opname == "FOR_ITER" and other.offset == loop for other in listing)
+
+
 def _filters(listing: tuple[Any, ...], index_of: dict[int, int], jump_at: int) -> bool:
     """Whether the conditional jump at ``jump_at`` is a generator's ``if`` clause."""
-    loops = {instruction.offset for instruction in listing if instruction.opname == "FOR_ITER"}
-
-    def backward(position: int) -> bool:
-        return (
-            position < len(listing)
-            and listing[position].opname == "JUMP_BACKWARD"
-            and listing[position].argval in loops
-        )
-
     target = index_of.get(listing[jump_at].argval)
     if target is None:
         return False
     step = _past_inert(listing, jump_at + 1)
-    if backward(step):
+    if _next_point(listing, step):
         return step < target <= _past_inert(listing, step + 1)
-    return backward(_past_inert(listing, target))
+    return _next_point(listing, target)
 
 
 def _tests_a_value(listing: tuple[Any, ...], position: int) -> bool:

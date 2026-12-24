@@ -448,6 +448,77 @@ def test_an_if_clause_is_a_guard_wherever_it_stands() -> None:
     assert render(tuples) == "forall i in Fin(n), k in Fin(n) where i == k. i == k"
 
 
+def test_an_if_clause_on_a_line_of_its_own_reads_as_on_one_line() -> None:
+    """Python 3.12 compiles the clause differently when it stands on its own line.
+
+    Each condition then jumps to the one instruction that goes on to the next
+    point, and ``if a and b``, or two ``if`` clauses, was refused as a use of
+    ``and`` that drops a condition (loopty's #917).
+    """
+    f, n = Var("f"), Var("n")
+    # fmt: off
+    joined = sum_(
+        f(i) for i in Fin[n]
+        if (i > 0) and (i < 3)
+    )
+    assert render(joined) == "sum(f(i) for i in Fin(n) if i > 0 and i < 3)"
+    three = sum_(
+        f(i)
+        for i in Fin[n]
+        if (i > 0)
+        and (i < 3)
+        and (i < n)
+    )
+    assert render(three) == "sum(f(i) for i in Fin(n) if i > 0 and i < 3 and i < n)"
+    two = sum_(
+        f(i) for i in Fin[n]
+        if i > 0
+        if i < 3
+    )
+    assert render(two) == "sum(f(i) for i in Fin(n) if i > 0 and i < 3)"
+    nested = sum_(
+        f(i) for i in Fin[n]
+        if (i > 0) and (i < 3)
+        for k in Fin[n]
+        if (k > 0) and (k < i)
+    )
+    assert render(nested) == (
+        "sum(f(i) for i in Fin(n), k in Fin(n) if i > 0 and i < 3 and k > 0 and k < i)"
+    )
+    # what drops a condition on one line drops it here too
+    with pytest.raises(SymbolicBoolError):
+        sum_(
+            f(i) for i in Fin[n]
+            if (i > 0) or (i < 3)
+        )
+    with pytest.raises(SymbolicBoolError):
+        sum_(
+            f(i) for i in Fin[n]
+            if not ((i > 0) and (i < 3))
+        )
+    with pytest.raises(SymbolicBoolError):
+        sum_(
+            f(i) for i in Fin[n]
+            if not ((i > 0) or (i < 3))
+        )
+    with pytest.raises(SymbolicBoolError):
+        sum_(
+            f(i) for i in Fin[n]
+            if (i > 0) and ((i < 3) or (i > 5))
+        )
+    with pytest.raises(SymbolicBoolError):
+        sum_(
+            f(i) for i in Fin[n]
+            if 0 < i < 3
+        )
+    with pytest.raises(SymbolicBoolError):
+        sum_(
+            (f(i) if (i > 0) and (i < 3) else 0) for i in Fin[n]
+            if i < 9
+        )
+    # fmt: on
+
+
 def test_a_concrete_comprehension_is_left_alone() -> None:
     """Nothing symbolic, nothing to refuse: plain Python keeps working."""
     assert forall(x > 0 for x in [1, 2, 3] if x > 0 and x < 3) is True

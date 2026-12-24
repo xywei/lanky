@@ -9,6 +9,9 @@ All notable changes to lanky are recorded here. The format follows
 - **Fixed: sums and quantifiers read in several threads at once keep their own `for`
   clauses.** Before, a clause could go to a generator that another thread was reading,
   so that one term lost a variable and the other got one more, without an error.
+- **Fixed: on Python 3.12, `if a and b` can stand on a line of its own.** A sum or a
+  quantifier with several conditions was refused there, with a message about a dropped
+  condition, though the same clause on one line was read.
 
 ## [0.11.0] - 2026-12-22
 
