@@ -3,6 +3,7 @@
     lake env lean extract.lean                       # writes theorems.jsonl
     python importer.py write theorems.jsonl OUT      # writes OUT/check_*.lean and the counts
     python importer.py read OUT                      # reads what Lean said, writes the report
+    python importer.py page OUT                      # writes page.py and its proofs, page.json
 
 ``--today`` keeps to the functions Lanky has now. Without it sine, cosine and pi are
 added here, inside this tool only, to see what they would bring.
@@ -12,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import collections
+import itertools
 import json
+import math
 import re
 from pathlib import Path
 
@@ -35,6 +38,8 @@ def teach_sin_cos_pi() -> dict:
             return lean.global_name("Real.pi")
         return plain(expr, outer, types)
 
+    value = terms.elementary_value
+    terms.elementary_value = lambda f, x: math.pi if f == "pi" else value(f, x)
     lean._render_elementary = render
     return {"sin": terms._elementary("sin"), "cos": terms._elementary("cos"),
             "pi": terms.Elementary("pi", 0)}
@@ -57,6 +62,37 @@ def read_claim(source: str, extra: dict):
     return scope[name]
 
 
+#: Inputs to try a claim at: some of each sign, zero, and the ends of common ranges.
+POINTS = {
+    "Real": [-7.3, -3.0, -1.0, -0.4, 0.0, 0.3, 1.0, 1.9, 3.1, 8.2],
+    "Int": [-3, -1, 0, 1, 2],
+    "Nat": [0, 1, 2, 3],
+    "Complex": [0j, 1 + 0.5j, -2 + 1j, -1 + 0j],
+}
+
+
+def no_value_at(source: str, extra: dict) -> dict | None:
+    """An input the claim allows and Python has no value at, or ``None``.
+
+    Mathlib gives ``log(0)``, ``sqrt(-1)`` and ``1 / 0`` the value 0, so it can say
+    ``log(0) == 0``. A reader of Python would call that wrong.
+    """
+    term = read_claim(source, extra).fact().term
+    binders = term.binders if type(term) is terms.Forall else ()
+    body, guard = (term.body, term.guard) if binders else (term, None)
+    kinds = [str(sort) for _, sort in binders]
+    if any(kind not in POINTS for kind in kinds) or " for " in source:
+        return None
+    for point in itertools.product(*(POINTS[kind] for kind in kinds)):
+        at = {var.name: x for (var, _), x in zip(binders, point, strict=True)}
+        try:
+            if guard is None or terms.evaluate(guard, at):
+                terms.evaluate(body, at)
+        except (terms.UndefinedValue, ZeroDivisionError):
+            return at
+    return None
+
+
 def script(theorem: str, claim: tr.Claim) -> str:
     """The proof: the theorem at the claim's own parameters, and small changes of form."""
     lines = []
@@ -68,7 +104,8 @@ def script(theorem: str, claim: tr.Claim) -> str:
     call, after = f"@_root_.{theorem}", ""
     for kind, name, sort in claim.arguments:
         if kind == "fact":
-            sides = [f"(by first | exact {n} | exact_mod_cast {n} | simpa using {n} | linarith)" for n in name]
+            ways = "exact {0} | exact_mod_cast {0} | simpa using {0} | linarith"
+            sides = [f"(by first | {ways.format(n)})" for n in name]
             call += " " + (sides[0] if len(sides) == 1 else f"⟨{', '.join(sides)}⟩")
         elif kind == "at":
             after = f"{after} {name}"
@@ -237,18 +274,43 @@ def report(records: list[dict]) -> None:
         print(f"  + {best:55} +{n:4}  {fits / total:.1%}")
 
 
+def page(out: Path) -> None:
+    """Write the accepted claims, each once, as one Python file, with the proofs beside it.
+
+    A claim with no value in Python at an input it allows is left out.
+    """
+    records = json.loads((out / "records.json").read_text())
+    once = [r for r in records if r["stage"] == "accepted" and "repeats" not in r]
+    extra = teach_sin_cos_pi()
+    kept = [r for r in once if no_value_at(r["source"], extra) is None]
+    print(f"{len(once) - len(kept)} of {len(once)} have no value in Python at an input they allow")
+    body = "\n\n".join(r["source"].strip() for r in kept)
+    words = "Complex Fn Fin Int Nat Real conj cos exp has_sum imag log pi real sin sqrt".split()
+    used = sorted(w for w in words if re.search(rf"\b{w}\b", body))
+    (out / "page.py").write_text(
+        '"""Facts about real functions, written from Mathlib by a tool."""\n\n'
+        "from __future__ import annotations\n\n"
+        f"from lanky import {', '.join(['claim', *used])}\n\n\n" + body.replace("\n\n@", "\n\n\n@")
+        + "\n")
+    proofs = {r["name"]: {"theorem": r["theorem"], "proof": r["proof"]} for r in kept}
+    (out / "page.json").write_text(json.dumps(proofs, indent=1, ensure_ascii=False) + "\n")
+    print(f"{len(kept)} claims")
+
+
 def main() -> None:
     """Run one step."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=["write", "read"])
+    parser.add_argument("step", choices=["write", "read", "page"])
     parser.add_argument("paths", nargs="+", type=Path)
     parser.add_argument("--today", action="store_true")
     parser.add_argument("--all", action="store_true", help="every file, not only the home files")
     options = parser.parse_args()
     if options.step == "write":
         write(*options.paths, today=options.today, all_files=options.all)
-    else:
+    elif options.step == "read":
         read(*options.paths)
+    else:
+        page(*options.paths)
 
 
 if __name__ == "__main__":

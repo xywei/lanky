@@ -54,7 +54,8 @@ MISSING = [
     (r"^(Continuous|UniformContinuous|ContinuousMap|Lipschitz|LocallyLipschitz)", "continuous"),
     (r"^(Filter\.|nhds|nhdsWithin|Asymptotics\.|ClusterPt|TendstoUniformly|CauchySeq)",
      "limit, growth rate"),
-    (r"^(tsum|finsum|finprod|Summable|TendstoLocally|HasProd|Multipliable|tprod|HasSum)", "infinite sum as a value"),
+    (r"^(tsum|finsum|finprod|Summable|TendstoLocally|HasProd|Multipliable|tprod|HasSum)",
+     "infinite sum as a value"),
     (r"^(intervalIntegral|MeasureTheory|IntervalIntegrable|Measurable|AEMeasurable"
      r"|StronglyMeasurable|AEStronglyMeasurable|ProbabilityTheory|Measure)", "integral, measure"),
     (r"^(ConvexOn|ConcaveOn|StrictConvexOn|StrictConcaveOn|Convex)", "convex, concave"),
@@ -83,9 +84,11 @@ MISSING = [
      "a definition made for one proof"),
     (r"^(ite|dite|Decidable)", "if inside a value"),
     (r"^Mathlib\.Meta", "a prover's own word"),
+    (r"^Real\.(sin|cos|pi)$", "sine, cosine, pi"),
     (r"^inexact$", "a decimal or a fraction that means what it says"),
     (r"^(Irrational|Transcendental|IsAlgebraic|IsIntegral)", "irrational"),
-    (r"^(Real\.toEReal|Real\.toNNReal|NNReal|ENNReal|EReal|NNRat|NNNorm|nnnorm|ENorm)", "nonnegative or extended number"),
+    (r"^(Real\.toEReal|Real\.toNNReal|NNReal|ENNReal|EReal|NNRat|NNNorm|nnnorm|ENorm)",
+     "nonnegative or extended number"),
     (r"^(Rat|sort Rat)", "rational number"),
     (r"^(Int\.floor|Int\.ceil|Nat\.floor|Nat\.ceil|Int\.fract|Nat\.sqrt|Int\.sqrt|round|toIcoMod"
      r"|toIocMod|Int\.natAbs|Int\.toNat|SignType|Real\.sign|Dvd|Even|Odd|IsSquare|Nat\.|Int\.)",
@@ -684,9 +687,9 @@ def plain_name(entry: dict, t: Translator, parameters: list, goal: str) -> str:
     elif c == "Eq" and any(same_function(t, fact) for fact in facts if fact.get("c") == "Eq"):
         text = next(filter(None, (same_function(t, f) for f in facts))) + "_is_one_to_one"
     elif c == "Iff" and (word := same_function(t, a[0])):
-        text = f"comparing_{word}s"
+        text = f"comparing_values_of_{word}"
         if a[0]["c"] == "Eq":
-            text = f"equal_{word}s"
+            text = f"equal_values_of_{word}"
     elif c == "Iff":
         text = f"when_{related(t, a[0])}"
     elif c == "Exists" and strip(a[0]["b"]).get("c") == "Eq":
@@ -706,7 +709,7 @@ def plain_name(entry: dict, t: Translator, parameters: list, goal: str) -> str:
                 first = strip(first["a"][0])
             text = f"{words(t, first)}_approximated"
         else:
-            end = "upper" if side is sides[0] and len(sides) == 2 or side == strip(a[0]) else "lower"
+            end = "upper" if side == strip(a[0]) else "lower"
             text = f"{end}_bound_on_{words(t, side)}"
     if any(kind == "Complex" for _, kind in parameters):
         text = f"when_complex_{text[5:]}" if text.startswith("when_") else f"complex_{text}"

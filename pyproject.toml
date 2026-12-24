@@ -93,6 +93,7 @@ select = ["E", "F", "I", "UP", "B"]
 # The online state is (m, l, O), as FlashAttention writes it.
 "examples/online_softmax.py" = ["F821", "E741"]
 "src/lanky/known.py" = ["F821"]
+"tools/mathlib_importer/page.py" = ["F821", "E501"]
 "tests/test_online_softmax.py" = ["F821"]
 "tests/test_terms.py" = ["F821"]
 "tests/test_theory.py" = ["F821"]
