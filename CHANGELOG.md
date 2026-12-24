@@ -6,6 +6,7 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **A citation file**, `CITATION.cff`, for citing lanky in a paper.
 - **Fixed: sums and quantifiers read in several threads at once keep their own `for`
   clauses.** Before, a clause could go to a generator that another thread was reading,
   so that one term lost a variable and the other got one more, without an error.

@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use lanky in your work, please cite it with the data below."
+type: software
+title: "lanky"
+abstract: "Python for math you can check. A Lean-hosted proof language, shaped like mypy."
+authors:
+  - family-names: "Wei"
+    given-names: "Xiaoyu"
+version: "0.11.0"
+date-released: "2026-12-22"
+license: MIT
+repository-code: "https://github.com/xywei/lanky"
+keywords:
+  - lean
+  - mathlib
+  - proof
+  - theorem-proving
+  - formal-methods
+  - type-checking
