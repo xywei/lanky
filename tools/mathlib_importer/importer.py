@@ -160,6 +160,11 @@ def write(theorems: Path, out: Path, today: bool, all_files: bool) -> None:
             continue
         record |= {"stage": "stated", "lean": statement.proposition,
                    "side": [c.proposition for c in statement.side_conditions]}
+        left, _, right = statement.goal.partition(" = ")
+        if left == right:
+            # a real number seen as a complex one: Lanky has no such step, so nothing is left
+            record["stage"] = "says nothing"
+            continue
         proof = script(entry["theorem"], claim)
         record["proof"] = proof
         number = len(records) - 1
@@ -208,7 +213,7 @@ def report(records: list[dict]) -> None:
     total = len(records)
     stages = collections.Counter(r["stage"] for r in records)
     print(f"looked at {total}")
-    fits = sum(n for stage, n in stages.items() if stage not in ("gap", "refused"))
+    fits = sum(n for stage, n in stages.items() if stage in ("accepted", "not proved"))
     once = [r for r in records if r["stage"] == "accepted" and "repeats" not in r]
     print(f"accepted, each claim once: {len(once)} ({len(once) / total:.1%})")
     print(f"fits {fits} ({fits / total:.1%}), accepted {stages['accepted']}"

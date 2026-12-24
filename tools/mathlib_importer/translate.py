@@ -14,6 +14,7 @@ from fractions import Fraction
 #: Mathlib's name of a function Lanky has, and Lanky's.
 TODAY = {"Real.exp": "exp", "Real.log": "log", "Real.sqrt": "sqrt"}
 TODAY |= {"Complex.exp": "exp", "Complex.log": "log"}
+TODAY |= {"Complex.re": "real", "Complex.im": "imag"}
 TODAY |= {"abs": "abs", "Norm.norm": "abs", "Max.max": "max", "Min.min": "min"}
 #: What the experiment on definitions adds.
 ADDED = {"Real.sin": "sin", "Real.cos": "cos", "Real.pi": "pi"}
@@ -57,7 +58,7 @@ MISSING = [
     (r"^(intervalIntegral|MeasureTheory|IntervalIntegrable|Measurable|AEMeasurable"
      r"|StronglyMeasurable|AEStronglyMeasurable|ProbabilityTheory|Measure)", "integral, measure"),
     (r"^(ConvexOn|ConcaveOn|StrictConvexOn|StrictConcaveOn|Convex)", "convex, concave"),
-    (r"^(Set\.|Set$|Subtype|IsExtr|IsCompact|IsConnected|IsPreconnected|Top\.|Bot\.|Membership|HasSubset|Insert|Singleton|Union|Inter|SDiff|Compl|setOf|IsOpen|IsClosed"
+    (r"^(Set\.|Set$|Subtype|IsExtr|IsCompact|IsConnected|IsPreconnected|Top\.|Bot\.|Membership|HasSubset|Insert|Singleton|Union|Inter|SDiff|Compl$|Compl\.|setOf|IsOpen|IsClosed"
      r"|closure|interior|IsGreatest|IsLeast|IsMaxOn|IsMinOn|IsLocal|Bdd|sSup|sInf|iSup|iInf|upper"
      r"|Dense|IsLUB|IsGLB)", "set of numbers, supremum"),
     (r"^(Finset\.prod)", "product over a range"),
@@ -96,6 +97,11 @@ MISSING = [
      "function as an object"),
     (r"^(sort|instance|NormedSpace|Inner|EuclideanSpace|Matrix|Module|SMul|HSMul|Star|IsSelfAdj"
      r"|cfc|CFC|RCLike|Type|Submodule|Units|Monoid|MonoidHom|IsUnit)", "abstract space or algebra"),
+    (r"^(Orientation|EuclideanGeometry|InnerProductGeometry|Dist|Metric|circleIntegral|DiffCont"
+     r"|dslope|FourierTransform|NumberField|AffineSubspace|Triangle)",
+     "geometry, distance, circle integrals, Fourier"),
+    (r"^(LE\.le|LT\.lt|GE\.ge|Eq$|Ne$|Iff|Bool\.|id$|abs_pos|Real\.two_pi_pos|Real\.sin_mem)",
+     "function as an object"),
 ]
 MISSING = [(re.compile(pattern), words) for pattern, words in MISSING]
 
@@ -238,6 +244,10 @@ class Translator:
                 digits = digits.rjust(shift + 1, "0")
                 return f"{digits[:-shift]}.{digits[-shift:]}", 9
             return str(int(digits) * 10**shift), 9
+        if c == "Complex.I":
+            return "1j", 9
+        if c == "DFunLike.coe" and a[0].get("c") == "starRingEnd" and len(a) == 2:
+            return f"conj({self.value(a[1])})", 9
         if c in self.functions:
             word = self.functions[c]
             if word == "pi":
@@ -490,7 +500,7 @@ class Translator:
 # {{{ plain names
 
 SMALL = {2: "half", 3: "third", 4: "quarter", 6: "sixth"}
-SPOKEN = {"sqrt": "square_root", "abs": "size", "max": "larger", "min": "smaller"}
+SPOKEN = {"sqrt": "square_root", "max": "larger", "min": "smaller"}
 JOINED = {"HAdd.hAdd": "plus", "HSub.hSub": "minus", "HMul.hMul": "times", "HDiv.hDiv": "over"}
 
 
@@ -536,6 +546,8 @@ def words(t: Translator, e: dict) -> str:
         return t.value(e).replace(".", "_")
     if c == "Finset.sum":
         return "a_sum"
+    if c == "Complex.I":
+        return "i"
     return "value"
 
 
@@ -605,6 +617,9 @@ def related(t: Translator, e: dict) -> str:
         return "there_is_one"
     if c == "HasSum":
         return f"series_for_{words(t, a[1])}"
+    if c == "Membership.mem" and a[0].get("c") in INTERVALS and len(a[0]["a"]) == 2:
+        low, high = a[0]["a"]
+        return f"{words(t, a[1])}_between_{words(t, low)}_and_{words(t, high)}"
     if c not in RELATIONS or a[0].get("t") == "Prop":
         return "fact"
     left, right = strip(a[0]), strip(a[1])
@@ -686,9 +701,13 @@ def plain_name(entry: dict, t: Translator, parameters: list, goal: str) -> str:
         named = [x for x in sides if x.get("c") in t.functions and x.get("a")]
         side = (named or sides or [{}])[0]
         if side.get("c") == "abs" and strip(side["a"][0]).get("c") == "HSub.hSub":
-            text = f"{words(t, strip(side['a'][0])['a'][0])}_approximated"
+            first = strip(side["a"][0])
+            while first.get("c") in ("HSub.hSub", "HAdd.hAdd"):
+                first = strip(first["a"][0])
+            text = f"{words(t, first)}_approximated"
         else:
-            text = f"bound_on_{words(t, side)}"
+            end = "upper" if side is sides[0] and len(sides) == 2 or side == strip(a[0]) else "lower"
+            text = f"{end}_bound_on_{words(t, side)}"
     if any(kind == "Complex" for _, kind in parameters):
         text = f"when_complex_{text[5:]}" if text.startswith("when_") else f"complex_{text}"
     text = re.sub(r"[^A-Za-z0-9_]", "", text)
