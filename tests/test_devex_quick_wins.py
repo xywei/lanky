@@ -487,9 +487,9 @@ def test_readme_first_snippet_is_copy_paste_runnable() -> None:
     snippet = text[start:end]
     ns: dict[str, object] = {}
     exec(compile(snippet, "<readme>", "exec"), ns)
-    assert "gauss" in ns
-    ledger = lanky.check(ns["gauss"], no_lean=True, no_cas=True)
-    assert any(f.owner == "gauss" and f.status is Status.TESTED for f in ledger)
+    assert "no_new_extremum" in ns
+    ledger = lanky.check(ns["no_new_extremum"], no_lean=True, no_cas=True)
+    assert any(f.owner == "no_new_extremum" and f.status is Status.TESTED for f in ledger)
 
 
 def test_gauss_example_preserves_lines_and_fixes_docstring() -> None:

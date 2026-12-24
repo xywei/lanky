@@ -3060,8 +3060,8 @@ def test_claims_a_factory_names_apart_are_two_facts(tmp_path, monkeypatch, capsy
 # }}}
 
 
-def test_the_quickstart_shows_the_ledger_citation_prints(capsys) -> None:
-    """The quickstart's table for ``examples/citation.py`` is the real one.
+def test_the_documentation_shows_the_ledger_citation_prints(capsys) -> None:
+    """The documentation's table for ``examples/citation.py`` is the real one.
 
     Every statement in the file has a sum in it, which core Lean cannot print,
     so the table is the same with Lean and without it, and both CI jobs hold
@@ -3071,7 +3071,7 @@ def test_the_quickstart_shows_the_ledger_citation_prints(capsys) -> None:
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    lines = (root / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
+    lines = (root / "docs" / "citations.md").read_text(encoding="utf-8").splitlines()
     start = lines.index("$ uv run lanky check examples/citation.py")
     shown = []
     for line in lines[start + 1 :]:

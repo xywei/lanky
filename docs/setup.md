@@ -54,6 +54,34 @@ LANKY_LEAN_MATHLIB=~/mathlib LANKY_LEAN_JOBS=4 python -m pytest
 Four Mathlib sessions fill those 8 GB, so raise `LANKY_LEAN_MATHLIB_JOBS` only
 where there is more memory.
 
+## Common commands
+
+Check a subset of claims, or diagnose failures in one pass:
+
+```sh
+# Filter claims before dispatching to oracles (fast iteration on large files)
+lanky check examples/online_softmax.py -k sink_step --explain
+
+# Disable Lean or SymPy for quick property-test runs, or fail CI on unproved claims
+lanky check examples/gauss.py --no-lean
+lanky check examples/gauss.py --no-cas
+lanky check examples/gauss.py --strict
+
+# Explain open or refuted obligations across one or more files (text or JSON)
+lanky explain examples/gauss.py examples/upwind.py
+lanky explain examples/gauss.py -k gauss --format json
+```
+
+From Python, with the claims of `examples/gauss.py` imported:
+
+```python
+import lanky
+
+ledger = lanky.check(gauss)                  # a single @claim
+ledger = lanky.check([gauss, scan_monotone]) # a sequence of @claim / @condition objects
+ledger = lanky.check("examples/gauss.py")    # or a file path
+```
+
 ## CLI flags and environment variables
 
 Common `lanky check` / `lanky explain` flags:
@@ -84,7 +112,19 @@ Environment variables recognized by the built-in oracles:
 ## Read a claim file
 
 A file can use `from __future__ import annotations` for symbolic sizes, or
-declare reusable dimension tokens with `Dim` / `dims("n m")` (for example
-`n, m = dims("n m")`) to satisfy static checkers without suppressing `F821`.
+declare its sizes with `Dim` / `dims`, which also satisfies static checkers
+without suppressing `F821`:
+
+```python
+from lanky import Fin, Fn, Nat, Real, claim, dims
+
+n, m = dims("n m")
+
+
+@claim
+def bounded(a: Fn[Fin[n], Fin[m], Real]) -> n + m >= 0:
+    ...
+```
+
 The checker loads Python code, including helpers used by its annotations.
 Use a trusted checkout when running an example.

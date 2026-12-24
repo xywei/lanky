@@ -1,0 +1,42 @@
+# Where things are
+
+A map of the repository for someone about to change it. See
+[CONTRIBUTING.md](../CONTRIBUTING.md) for how to add a fact, and
+[plugin evidence](plugin-evidence.md) for how to add a checker.
+
+| what | where |
+|---|---|
+| terms, `Dim`/`dims`, the scope, annotation evaluation, binder tracing and what a plugin that traces asks of it (`current_trace`, `asked_by_if_clause`) | `src/lanky/terms.py` |
+| sorts, `Fin`, `Fn`, refinement | `src/lanky/prelude.py` |
+| `Status`, `Fact`, `Ledger`, and what a fact rests on | `src/lanky/ledger.py` |
+| the seven plugin protocols (`Theory`, `Oracle`, `Executor`, `Verb`, `LemmaLibrary`, `TacticStrategy`, `ProvenanceClassifier`) and the registry | `src/lanky/plugins.py` |
+| `@claim`, `@claim(cite=...)`, `@claim(under=...)`, `Claim` and `CitedClaim`, and the refusals of lanky 0.5's `@theorem` and `@axiom` | `src/lanky/theory.py` |
+| `@condition`, `with` in its three forms, `name.conditions` and `ConditionNotMet` | `src/lanky/conditions.py` |
+| `by(...)`, the claim's tree (`name.conclusion`, `.domain`, a point) and the refusals of lanky 0.5's proof forms | `src/lanky/surface.py` |
+| `@rewrite`, `Rewrite`, `RewriteTerm` and `rewrite_fact` | `src/lanky/rewrites.py` |
+| samplers and the property tester | `src/lanky/testing.py` |
+| a claim's reading, checked by running its annotations again at drawn values | `src/lanky/faithful.py` |
+| where the readings still differ: division by zero, `log`, `sqrt` | `src/lanky/semantics.py` |
+| the Lean printer, core Lean's dialect and Mathlib's | `src/lanky/lean.py` |
+| Mathlib mode: the pinned project and its setup | `src/lanky/mathlib/`, `src/lanky/mathlib-project/` |
+| induction over families: the search for a certificate, and the script Lean checks | `src/lanky/induction.py`, `src/lanky/oracles/lean.py` |
+| exchanging finite sums: the order Python finds, and the script Lean checks | `src/lanky/sums.py`, `src/lanky/oracles/lean.py` |
+| the proof lanky found, said back in Python: `--proofs` and `--steps` | `src/lanky/outline.py` |
+| the oracles | `src/lanky/oracles/` |
+| `lanky.check`, `check_path`, the CLI, and child-process streaming | `src/lanky/check.py`, `src/lanky/cli.py`, `src/lanky/_subproc.py` |
+| reverse-mapped proof-failure diagnostics, missing-hypothesis suggestions, and `lanky explain` | `src/lanky/diagnostics.py`, `src/lanky/explain.py` |
+| written proofs: the trace, the native run, the Lean they compile to, and the report at the Python line | `src/lanky/proofs/` |
+| a family over the naturals filled in from its hypotheses, for the native run | `src/lanky/proofs/filled.py` |
+| a written proof, lanky #140's `every_box` | `examples/every_box.py` |
+| the CFL condition, named once, and what holds under it | `examples/upwind.py` |
+| the pytential demonstration, and its rule engine | `examples/pytential_skie.py`, `examples/layer_potentials.py` |
+| the bridge to sympy, and the CAS oracle | `src/lanky/cas.py`, `src/lanky/oracles/cas.py` |
+| the sumpy demonstration, and its `mpmath` oracle | `examples/sumpy_recurrence.py` |
+| sum factorization on hexahedra, grudge's tensor-product operators | `examples/sum_factorization.py` |
+| the line-Taylor expansion pytential's QBX evaluates with | `examples/line_taylor.py` |
+| FlashAttention's online softmax, split-K merge, and attention sinks | `examples/online_softmax.py` |
+| what lanky knows: library facts under plain names, and their Lean proofs | `src/lanky/known.py`, `src/lanky/oracles/known.py` |
+| the axiom audit, and the screen for Lean text lanky did not write | `src/lanky/audit.py` |
+| the known facts that fit a claim, by shape | `src/lanky/suggest.py` |
+| `log|alpha|` with no square root, by two known facts | `examples/log_of_the_modulus.py` |
+| Nicomachus's theorem, by a known fact over a family, and the same taken on a citation | `examples/nicomachus.py`, `examples/citation.py` |
