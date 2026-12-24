@@ -75,6 +75,16 @@ def test_a_fraction_python_rounds_is_a_gap(tool):
     assert not translate.translate(entry(half, real("x")), translate.TODAY).gaps
 
 
+def test_a_complex_version_of_a_real_claim_is_seen(tool):
+    importer, _ = tool
+    real = "(x: Real) -> (sin(x) != 0) == all(k * pi != x for k in Int):\n    ...\n"
+    twin = "(z: Complex) -> (sin(z) != 0) == all(z != n * pi for n in Int):\n    ...\n"
+    real, twin = "@claim\ndef when_sin_is_not_zero" + real, "@claim\ndef complex_sin" + twin
+    alone = "@claim\ndef periodic(x: Complex) -> exp(x + 2 * pi * 1j) == exp(x):\n    ...\n"
+    records = [{"source": text} for text in (real, twin, alone)]
+    assert importer.complex_twins(records) == [records[1]]
+
+
 def test_a_claim_python_cannot_evaluate_is_seen(tool):
     importer, _ = tool
     wrong = "@claim\ndef log_of_0() -> log(0) == 0:\n    ...\n"

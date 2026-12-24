@@ -1,4 +1,9 @@
-"""Facts about exp, log and sqrt, written from Mathlib by importer.py. Nobody edited them."""
+"""Raw output of importer.py, for whoever picks and names facts. This is not a page to read.
+
+Claims from Mathlib's theorems, with no edit by hand. A program made
+the names. Some say less than the claim: a condition may be missing from the name. Read the
+claim, not the name, and give a fact a name by hand before it goes into ``lanky.known``.
+"""
 
 from __future__ import annotations
 

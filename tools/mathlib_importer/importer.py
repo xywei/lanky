@@ -1,9 +1,9 @@
-"""From Mathlib's theorems to a page of Lanky claims, each proved by Lean from its theorem.
+"""From Mathlib's theorems to raw Lanky claims, each proved by Lean from its theorem.
 
     lake env lean extract.lean                       # writes theorems.jsonl
     python importer.py write theorems.jsonl OUT      # writes OUT/check_*.lean and the counts
     python importer.py read OUT                      # reads what Lean said, writes the report
-    python importer.py page OUT                      # writes page.py and its proofs, page.json
+    python importer.py raw OUT                       # writes raw_claims.py and raw_claims.json
 
 ``--today`` keeps to the functions Lanky has now. Without it sine, cosine and pi are
 added here, inside this tool only, to see what they would bring.
@@ -12,6 +12,7 @@ added here, inside this tool only, to see what they would bring.
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
 import itertools
 import json
@@ -245,6 +246,36 @@ def read(out: Path) -> None:
     report(records)
 
 
+def _says(source: str) -> str:
+    """What a claim says, whatever its name, its variables' names and the sides of ``==``."""
+    (written,) = ast.parse(source).body
+    names = {a.arg: f"v{k}" for k, a in enumerate(written.args.args)}
+    for node in ast.walk(written.returns):
+        if isinstance(node, ast.comprehension):
+            names.setdefault(node.target.id, f"v{len(names)}")
+
+    class Plain(ast.NodeTransformer):
+        def visit_Name(self, node: ast.Name) -> ast.Name:
+            return ast.Name(names.get(node.id, node.id), node.ctx)
+
+        def visit_Compare(self, node: ast.Compare) -> ast.Compare:
+            self.generic_visit(node)
+            if len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq | ast.NotEq):
+                left, right = sorted((node.left, *node.comparators), key=ast.dump)
+                return ast.Compare(left, node.ops, [right])
+            return node
+
+    parts = [*(a.annotation for a in written.args.args), written.returns]
+    return " ".join(ast.dump(Plain().visit(part)) for part in parts)
+
+
+def complex_twins(once: list[dict]) -> list[dict]:
+    """The claims about complex numbers that are also there for real ones, word for word."""
+    real = {_says(r["source"]) for r in once if "Complex" not in r["source"]}
+    return [r for r in once if "Complex" in r["source"]
+            and _says(r["source"].replace("Complex", "Real")) in real]
+
+
 def report(records: list[dict]) -> None:
     """The counts, and what is missing by how many theorems it blocks."""
     total = len(records)
@@ -252,7 +283,9 @@ def report(records: list[dict]) -> None:
     print(f"looked at {total}")
     fits = sum(n for stage, n in stages.items() if stage in ("accepted", "not proved"))
     once = [r for r in records if r["stage"] == "accepted" and "repeats" not in r]
-    print(f"accepted, each claim once: {len(once)} ({len(once) / total:.1%})")
+    print(f"accepted, no exact repeats: {len(once)} ({len(once) / total:.1%})")
+    left = len(once) - len(complex_twins(once))
+    print(f"and no complex version of a real claim: {left} ({left / total:.1%})")
     print(f"fits {fits} ({fits / total:.1%}), accepted {stages['accepted']}"
           f" ({stages['accepted'] / total:.1%})", dict(stages))
     blocks = collections.Counter(g for r in records for g in r["gaps"])
@@ -274,8 +307,20 @@ def report(records: list[dict]) -> None:
         print(f"  + {best:55} +{n:4}  {fits / total:.1%}")
 
 
-def page(out: Path) -> None:
+#: What the raw output says about itself.
+RAW = """\
+Raw output of importer.py, for whoever picks and names facts. This is not a page to read.
+
+Claims from Mathlib's theorems, with no edit by hand. A program made
+the names. Some say less than the claim: a condition may be missing from the name. Read the
+claim, not the name, and give a fact a name by hand before it goes into ``lanky.known``.
+"""
+
+
+def raw(out: Path) -> None:
     """Write the accepted claims, each once, as one Python file, with the proofs beside it.
+
+    A person has to choose from it and to name what is kept.
 
     A claim with no value in Python at an input it allows is left out.
     """
@@ -287,20 +332,20 @@ def page(out: Path) -> None:
     body = "\n\n".join(r["source"].strip() for r in kept)
     words = "Complex Fn Fin Int Nat Real conj cos exp has_sum imag log pi real sin sqrt".split()
     used = sorted(w for w in words if re.search(rf"\b{w}\b", body))
-    (out / "page.py").write_text(
-        '"""Facts about real functions, written from Mathlib by a tool."""\n\n'
+    (out / "raw_claims.py").write_text(
+        f'"""{RAW}"""\n\n'
         "from __future__ import annotations\n\n"
         f"from lanky import {', '.join(['claim', *used])}\n\n\n" + body.replace("\n\n@", "\n\n\n@")
         + "\n")
     proofs = {r["name"]: {"theorem": r["theorem"], "proof": r["proof"]} for r in kept}
-    (out / "page.json").write_text(json.dumps(proofs, indent=1, ensure_ascii=False) + "\n")
+    (out / "raw_claims.json").write_text(json.dumps(proofs, indent=1, ensure_ascii=False) + "\n")
     print(f"{len(kept)} claims")
 
 
 def main() -> None:
     """Run one step."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=["write", "read", "page"])
+    parser.add_argument("step", choices=["write", "read", "raw"])
     parser.add_argument("paths", nargs="+", type=Path)
     parser.add_argument("--today", action="store_true")
     parser.add_argument("--all", action="store_true", help="every file, not only the home files")
@@ -310,7 +355,7 @@ def main() -> None:
     elif options.step == "read":
         read(*options.paths)
     else:
-        page(*options.paths)
+        raw(*options.paths)
 
 
 if __name__ == "__main__":
