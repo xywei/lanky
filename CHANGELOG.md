@@ -6,6 +6,16 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Lean proves how far a polynomial is from `exp` on an interval**, from the claim alone:
+  `abs(exp(x) - p(x)) <= 0.0004` for `0 <= x <= 1 / 8`. The interval has to lie in
+  `[-1, 1]`. See `examples/fast_exp.py`. The claim is about real numbers: the rounding
+  of `p` in floating point is not part of it.
+- **A bound can be written as Python writes it**, `0 <= x <= 1 / 8`. Before, a chained
+  comparison of variables in an annotation was refused.
+- **Fixed: a real number that the conditions keep between two numbers is drawn from between
+  them.** Before, only fractions with a denominator up to 4 were drawn, so that a claim for
+  `x` from 0 to 1/8 was tested at 0 alone, and a false one could read `tested`.
+- A refuted bound on `exp` says the numbers: `0.000335953 <= 0.0003`.
 - **A citation file**, `CITATION.cff`, for citing lanky in a paper.
 - **Fixed: sums and quantifiers read in several threads at once keep their own `for`
   clauses.** Before, a clause could go to a generator that another thread was reading,

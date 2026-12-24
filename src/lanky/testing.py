@@ -1188,6 +1188,29 @@ def _make_goal_checker(
     return _check_plain
 
 
+def _stated_intervals(variables: Any, hypotheses: Any) -> dict[str, tuple[Fraction, Fraction]]:
+    """The interval each real variable is kept in, where the hypotheses name both its ends."""
+    from lanky.exp_bounds import interval
+
+    found = {}
+    for name, sort in variables:
+        if isinstance(sort, Sort) and sort.name == "Real":
+            ends = interval(name, hypotheses)
+            if ends is not None:
+                found[name] = ends
+    return found
+
+
+def _hard_points(variables: Any, hypotheses: Any, goal: Any) -> list[Fraction]:
+    """Where a bound on ``exp`` is closest to breaking, to be tried first; often empty."""
+    from lanky.exp_bounds import hard_points, read
+
+    if len(variables) != 1 or getattr(variables[0][1], "name", "") != "Real":
+        return []
+    problem = read(variables[0][0], hypotheses, goal)
+    return [] if problem is None else hard_points(problem)
+
+
 def _sample_draws(
     variables: Any, hypotheses: Any, goal: Any, samples: int, seed: int, budget: _PointBudget
 ) -> TestReport:
@@ -1219,6 +1242,9 @@ def _sample_draws(
     var_specs = tuple(
         (name, sort, maximum if name in limited else MAX_NAT) for name, sort in variables
     )
+    intervals = _stated_intervals(variables, hypotheses)
+    hard = _hard_points(variables, hypotheses, goal)
+    watched = bool(hard)
     undecided_reason = ""
     unsampleable_reason = ""
     decided: dict[str, dict[str, Any]] = {}
@@ -1233,7 +1259,13 @@ def _sample_draws(
         sampler = sort_sampler(rng, context)
         try:
             for name, sort, max_int in var_specs:
-                context[name] = sample_value(sort, rng, context, name, largest_integer=max_int)
+                if hard:
+                    context[name] = hard.pop(0)
+                elif name in intervals:
+                    low, high = intervals[name]
+                    context[name] = low + (high - low) * Fraction(rng.randrange(65), 64)
+                else:
+                    context[name] = sample_value(sort, rng, context, name, largest_integer=max_int)
             if def_plan:
                 _run_definitions(def_plan, context, sorts, sampler)
         except _WalkLimit as exc:
@@ -1281,6 +1313,8 @@ def _sample_draws(
             found = {**context, **{k: v for k, v in witness.items() if k not in context}}
             report.counterexample = {k: _describe(v) for k, v in found.items()}
             report.reason = _refutation_reason(failing)
+            if watched:
+                report.reason += _sides(goal, context)
             return report
     if report.valid == 0:
         if report.undecided:
@@ -1446,6 +1480,23 @@ def _refutation_reason(failing: Any) -> str:
             f"{why}"
         )
     return "the goal is false at this assignment"
+
+
+def _sides(goal: Any, context: dict[str, Any]) -> str:
+    """The numbers of a broken bound, as ``: 0.000335953 <= 0.0003`` is what it says there."""
+    for part in _conjuncts_of([goal]):
+        if truth_value(evaluate(part, context), part):
+            continue
+        left, right = (_decimal(evaluate(side, context)) for side in (part.left, part.right))
+        return f", where it says {left} {part.operator} {right}"
+    return ""
+
+
+def _decimal(value: Any) -> str:
+    """A number for a reader: six digits of a rational, or of the middle of an enclosure."""
+    if isinstance(value, Interval):
+        value = (value.lo + value.hi) / 2
+    return f"{float(value):.6g}"
 
 
 def _constant_report(goal: Any) -> TestReport:

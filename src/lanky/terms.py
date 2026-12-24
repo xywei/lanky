@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import builtins
 import cmath
 import dataclasses
@@ -1755,6 +1756,42 @@ def _is_builtin(name: str) -> bool:
     return not name.startswith("_") and hasattr(builtins, name)
 
 
+_ORDER = (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)
+
+
+class _Chains(ast.NodeTransformer):
+    """Write ``a <= b <= c`` as ``(a <= b) & (b <= c)``, which is what it says.
+
+    Python asks the first link for its truth value, and a symbolic one has none.
+    """
+
+    found = False
+
+    def visit_Compare(self, node: ast.Compare) -> ast.expr:
+        self.generic_visit(node)
+        if len(node.ops) < 2 or not all(isinstance(op, _ORDER) for op in node.ops):
+            return node
+        self.found = True
+        terms = [node.left, *node.comparators]
+        links = [
+            ast.copy_location(ast.Compare(terms[k], [op], [terms[k + 1]]), node)
+            for k, op in enumerate(node.ops)
+        ]
+        whole: ast.expr = links[0]
+        for link in links[1:]:
+            whole = ast.copy_location(ast.BinOp(whole, ast.BitAnd(), link), node)
+        return whole
+
+
+def _compiled(annotation: str) -> Any:
+    """The code of an annotation's text, a chained comparison read as all of its links."""
+    code = compile(annotation, "<string>", "eval")
+    tree = ast.parse(annotation, "<string>", "eval")
+    chains = _Chains()
+    tree = chains.visit(tree)
+    return compile(tree, "<string>", "eval") if chains.found else code
+
+
 def evaluate_annotations(
     fn: Any, values: dict[str, Any] | None = None, *, quantified: Collection[str] = (),
 ) -> dict[str, Any]:
@@ -1779,7 +1816,7 @@ def evaluate_annotations(
             continue
         # eval strips the spaces and tabs a string starts with, and compile
         # does not
-        code = compile(annotation.lstrip(" \t"), "<string>", "eval")
+        code = _compiled(annotation.lstrip(" \t"))
         _refuse_a_shadowed_override(fn, name, code, namespace, own)
         with _reading(code), (_binding_literals() if name in quantified else nullcontext()):
             try:

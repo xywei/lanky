@@ -115,6 +115,7 @@ ledger = lanky.check("examples/gauss.py")    # or a file path
 | If you want to… | Start here |
 | --- | --- |
 | Run a claim as a property test, find a counterexample, or inspect a Lean proof | [Worked quickstart](https://github.com/xywei/lanky/blob/main/docs/quickstart.md) |
+| Bound the error of a fast `exp` on an interval | [Fast exp](https://github.com/xywei/lanky/blob/main/examples/fast_exp.py) |
 | Check a finite sum with a proof written in Python | [Sum of cubes](https://github.com/xywei/lanky/blob/main/examples/nicomachus.py) |
 | Prove a kernel's streaming loop exact: FlashAttention's online softmax, split-K merge and attention sinks | [Online softmax](https://github.com/xywei/lanky/blob/main/examples/online_softmax.py) |
 | See how a rule engine uses cited mathematical assumptions | [Layer-potential example](https://github.com/xywei/lanky/blob/main/examples/pytential_skie.py) |
