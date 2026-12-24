@@ -465,7 +465,11 @@ class Ledger:
         """
         said = fact.provenance
         if fact.status is Status.REFUTED:
-            return f"is false: {_broken(fact)}." if _breaks_at(fact) else "is false."
+            from lanky.definitions import rounded_pi
+
+            instead = rounded_pi(fact.term)
+            broken = f"is false: {_broken(fact)}." if _breaks_at(fact) else "is false."
+            return f"{broken} {instead}" if instead else broken
         if said.get("unfaithful"):
             reading = self._facts.get(str(said.get("faithful")))
             point = reading.provenance.get("counterexample") if reading is not None else None

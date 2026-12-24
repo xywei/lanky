@@ -273,11 +273,17 @@ def test_a_sympy_expression_becomes_lanky_terms(cas) -> None:
     assert from_sympy(sx, {"x": named}) is named
 
 
-@pytest.mark.parametrize("expression", ["pi", "Float(0.1)", "sin(x)", "oo", "zoo"])
+@pytest.mark.parametrize("expression", ["EulerGamma", "Float(0.1)", "gamma(x)", "oo", "zoo"])
 def test_what_has_no_lanky_counterpart_is_refused(cas, expression) -> None:
     sympy = cas
     with pytest.raises(Untranslatable):
         from_sympy(sympy.sympify(expression, locals={"x": sympy.Symbol("x")}))
+
+
+def test_a_function_of_the_library_is_handed_back_by_name(cas) -> None:
+    x = cas.Symbol("x", real=True)
+    assert render(from_sympy(cas.sin(x))) == "sin(x)"
+    assert render(from_sympy(cas.pi)) == "pi"
 
 
 def test_a_fully_substituted_sympy_expression_has_its_numeric_value(cas) -> None:

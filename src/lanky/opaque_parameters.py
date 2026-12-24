@@ -38,14 +38,21 @@ def symbols_of(term: Any) -> tuple[OpaqueFunction, ...]:
     stack = [term]
     while stack:
         node = stack.pop()
-        if isinstance(node, OpaqueCall):
+        if isinstance(node, OpaqueCall) and node.symbol.lean_name is None:
             found[node.symbol] = None
         stack.extend(reversed(_parts(node)))
     return tuple(found)
 
 
+def names_a_definition(term: Any) -> bool:
+    """Whether ``term`` applies a function of the library, whose first facts Mathlib knows."""
+    if isinstance(term, OpaqueCall) and term.symbol.lean_name is not None:
+        return True
+    return any(map(names_a_definition, _parts(term)))
+
+
 def _replace(node: Any, names: dict[OpaqueFunction, Var]) -> Any:
-    if isinstance(node, OpaqueCall):
+    if isinstance(node, OpaqueCall) and node.symbol.lean_name is None:
         return Call(names[node.symbol], _replace(node.arguments, names))
     parts = _parts(node)
     new = tuple(_replace(part, names) for part in parts)
