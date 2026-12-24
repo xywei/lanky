@@ -498,7 +498,7 @@ def _cached_cited_entry(theorem: Any, mathlib: bool) -> tuple[LeanStatement, Sha
     shape = _shape_from_statement(stmt)
     if use_cache:
         if len(_CITED_CACHE) >= _CITED_CACHE_MAX:
-            _CITED_CACHE.pop(next(iter(_CITED_CACHE)))
+            _CITED_CACHE.clear()
         _CITED_CACHE[key] = (theorem, goal, variables, hypotheses, stmt, shape)
     return stmt, shape, has_opaque
 
@@ -1047,7 +1047,7 @@ class _Compiler:
             statement = replace(statement, name=f"{statement.name}.claim")
             if use_cache:
                 if len(_CITED_CACHE) >= _CITED_CACHE_MAX:
-                    _CITED_CACHE.pop(next(iter(_CITED_CACHE)))
+                    _CITED_CACHE.clear()
                 _CITED_CACHE[key] = (
                     theorem,
                     goal,

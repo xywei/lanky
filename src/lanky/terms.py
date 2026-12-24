@@ -1273,12 +1273,15 @@ class _Trace:
         return LogicalAnd(tuple(self.guards))
 
 
-_TRACE_STACK: list[_Trace] = []
+#: The generators being read here, outermost first. Each thread and each task has its
+#: own, so that a ``for`` clause binds in the generator it stands in.
+_READING: ContextVar[tuple[_Trace, ...]] = ContextVar("lanky_reading", default=())
 
 
 def current_trace() -> _Trace | None:
     """The innermost binder trace, or ``None`` outside tracing."""
-    return _TRACE_STACK[-1] if _TRACE_STACK else None
+    reading = _READING.get()
+    return reading[-1] if reading else None
 
 
 def asked_by_if_clause(frame: Any, prop: Any) -> bool:
@@ -1392,11 +1395,8 @@ def _code_binder_names(code: Any) -> tuple[str, ...]:
 def _drive(gen: Iterable[Any]) -> _Driven:
     """Run ``gen`` to exhaustion once with binder tracing active."""
     trace = _Trace(_binder_names(gen), getattr(gen, "gi_code", None))
-    _TRACE_STACK.append(trace)
-    try:
+    with override(_READING, (*_READING.get(), trace)):
         values = list(gen)
-    finally:
-        _TRACE_STACK.pop()
     return _Driven(trace, values)
 
 
@@ -1670,12 +1670,8 @@ def _holds_symbolic(value: Any) -> bool:
 @contextmanager
 def _untraced() -> Iterator[None]:
     """Suspend binder tracing while the block runs, whatever generator is being traced."""
-    saved = list(_TRACE_STACK)
-    _TRACE_STACK.clear()
-    try:
+    with override(_READING, ()):
         yield
-    finally:
-        _TRACE_STACK[:] = saved
 
 
 class BuiltinName(Var):
