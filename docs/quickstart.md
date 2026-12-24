@@ -218,7 +218,7 @@ the rest of the notation.
 | [Write a proof](proofs.md) | The whole notation on one card, what a failing step prints, and what Lanky refuses. |
 | [What Lanky knows](known.md) | The facts that ship with Lanky, and how a proof cites them. |
 | [Proofs checked by Lean](lean.md) | What is recorded of a proof, Mathlib setup, and three worked cases from numerical codes. |
-| [Decide an identity with computer algebra](computer-algebra.md) | What SymPy can settle, on sumpy's Taylor recurrences. |
+| [Decide an identity with computer algebra](computer-algebra.md) | Polynomials, which Lanky settles alone, and what SymPy can add. |
 | [Take a result on a citation](citations.md) | Results from the literature, and a derivation checked against them. |
 | [Unusual claims](unusual-claims.md) | False, empty and misspelt claims, and what Lanky says to each. |
 | [Installation and optional tools](setup.md) | Extras, Lean, Mathlib, flags and environment variables. |

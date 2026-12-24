@@ -288,6 +288,8 @@ def report_missing(ledger: Ledger) -> None:
         for fact in ledger:
             if fact.is_condition:
                 continue  # a condition is assumed, and never proved by anyone
+            if fact.kind == "claim" and fact.status is Status.DECIDED and not fact.is_heuristic:
+                continue  # it holds, and Lean would add nothing to that
             try:
                 pieces = oracle.missing(fact)
             except Exception:  # noqa: BLE001 - a line under the table must not stop the check

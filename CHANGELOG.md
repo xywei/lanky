@@ -50,6 +50,14 @@ All notable changes to lanky are recorded here. The format follows
   known. It says `holds` only of what was proved or decided for certain; what SymPy
   simplifies to true is `not proved`. What `check(...)` returns prints the same lines, and
   `check` also takes a module, as in `check(lanky.known)`.
+- **An equation of polynomials holds on a plain install.** Lanky expands both sides with
+  exact numbers: `(a + b) * (a - b) == a**2 - b**2 holds: exact algebra decided it.` It
+  said `not proved` without Lean before. Sums over a fixed range, entries of small
+  matrices and quotients are read too, where an assumption says that a divisor is not
+  zero: `x / x == 1` holds under `x != 0`, and stays not proved without it. A false
+  equation comes with numbers that break it, and one too long to expand is `not settled`.
+  With Mathlib, Lean still answers first. `examples/octant_transform.py` shows it on the
+  sign and turn tricks of fast multipole codes.
 - **The table of `lanky check` comes with `--table`**, with the notes that followed it.
 - **The documentation starts with what you write and how you run it.** The README opens
   with the CFL condition as a claim you can save and check, and says after that who checks

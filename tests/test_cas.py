@@ -121,7 +121,9 @@ def test_the_oracle_says_why_it_is_not_there(monkeypatch) -> None:
 def test_a_check_without_the_oracle_reads_as_it_did(tmp_path, monkeypatch) -> None:
     """With the oracle off, an identity sympy decides is the property tester's, as before."""
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
-    path = write(tmp_path, "@claim\ndef double(x: Real) -> x + x == 2 * x:\n    pass\n")
+    path = write(
+        tmp_path, "@claim\ndef double(x: Real) -> exp(x) + exp(x) == 2 * exp(x):\n    pass\n"
+    )
     (fact,) = claims(check_path(path))
     assert (fact.status, fact.decided_by) == (Status.TESTED, "property-test")
     assert "declined" not in fact.provenance
@@ -690,7 +692,9 @@ def test_a_check_leaves_a_square_root_of_what_may_be_negative_to_the_tester(
 
 def test_a_check_with_the_oracle_off_says_so(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("LANKY_CAS_DISABLE", "1")
-    path = write(tmp_path, "@claim\ndef double(x: Real) -> x + x == 2 * x:\n    pass\n")
+    path = write(
+        tmp_path, "@claim\ndef double(x: Real) -> exp(x) + exp(x) == 2 * exp(x):\n    pass\n"
+    )
     assert cli.main(["check", "--table", path, "--verbose"]) == 0
     assert "cas (heuristic): unavailable: disabled by LANKY_CAS_DISABLE" in capsys.readouterr().out
 
@@ -699,20 +703,21 @@ def test_a_counterexample_overrules_a_wrong_simplification(cas, tmp_path, monkey
     """A simplifier that took every difference to zero is overruled by the tester's draw."""
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
     monkeypatch.setattr(cas, "simplify", lambda expression: 0)
-    path = write(tmp_path, "@claim\ndef wrong(x: Real) -> x + 1 == x:\n    pass\n")
+    path = write(tmp_path, "@claim\ndef wrong(x: Real) -> exp(x) + 1 == exp(x):\n    pass\n")
     (fact,) = claims(check_path(path))
     assert (fact.status, fact.decided_by) == (Status.REFUTED, "property-test")
     assert fact.provenance["overruled"] == "cas, a heuristic, decided it"
 
 
 def test_a_decline_is_kept_when_the_tester_settles_the_fact(cas, tmp_path, monkeypatch) -> None:
-    """``x + 1 == x``: sympy leaves ``1``, and the tester refutes it, with the decline kept."""
+    """Sympy leaves ``1``, and the tester refutes the claim, with the decline kept."""
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
-    path = write(tmp_path, "@claim\ndef off_by_one(x: Real) -> x + 1 == x:\n    pass\n")
+    path = write(tmp_path, "@claim\ndef off_by_one(x: Real) -> exp(x) + 1 == exp(x):\n    pass\n")
     (fact,) = claims(check_path(path))
     assert (fact.status, fact.decided_by) == (Status.REFUTED, "property-test")
     assert fact.provenance["declined"] == (
-        "cas: sympy simplifies the difference of the sides of x + 1 == x to 1, not 0"
+        "cas: sympy simplifies the difference of the sides of "
+        "exp(x) + 1 == exp(x) to 1, not 0"
     )
 
 

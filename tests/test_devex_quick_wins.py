@@ -431,11 +431,11 @@ def test_programmatic_lanky_check_single_sequence_and_path(tmp_path: Path) -> No
     single = lanky.check(add_zero, no_lean=True, no_cas=True)
     assert isinstance(single, Ledger)
     assert add_zero.fact_id in single
-    assert single[add_zero.fact_id].status is Status.TESTED
+    assert single[add_zero.fact_id].status is Status.DECIDED
     assert single[add_zero.fact_id].provenance.get("faithful") in single
 
     seq = lanky.check([add_zero, bad_inc], no_lean=True, no_cas=True)
-    assert seq[add_zero.fact_id].status is Status.TESTED
+    assert seq[add_zero.fact_id].status is Status.DECIDED
     assert seq[bad_inc.fact_id].status is Status.REFUTED
 
     path = tmp_path / "prog.py"

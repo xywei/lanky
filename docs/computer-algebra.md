@@ -1,5 +1,65 @@
 # Decide an identity with a computer algebra system
 
+## Polynomials need nothing installed
+
+Lanky settles an equation of polynomials alone. It expands both sides with exact
+numbers, and they are equal everywhere exactly when the expanded forms are the same.
+Save this as `squares.py`:
+
+```python
+from __future__ import annotations
+
+from lanky import Real, claim
+
+
+@claim
+def difference_of_squares(a: Real, b: Real) -> (a + b) * (a - b) == a**2 - b**2:
+    pass
+
+
+@claim
+def square_of_a_sum(a: Real, b: Real) -> (a + b) ** 2 == a**2 + b**2:
+    pass
+
+
+@claim
+def cancels(x: Real, y: Real, apart: x != y) -> (x**2 - y**2) / (x - y) == x + y:
+    pass
+
+
+@claim
+def cancels_everywhere(x: Real, y: Real) -> (x**2 - y**2) / (x - y) == x + y:
+    pass
+```
+
+```console
+$ lanky check squares.py
+difference_of_squares holds: exact algebra decided it.
+square_of_a_sum is false: it breaks at a = 1 and b = 1.
+cancels holds: exact algebra decided it.
+cancels_everywhere is not proved: true at all 200 points tried here.
+```
+
+The last claim has no value at `x == y`, so it does not hold there. With Mathlib
+installed, Lean answers first.
+
+What it reads:
+
+- Variables that are integers, real or complex numbers, and entries such as `T[0, 2]` of
+  a family of fixed size. A float is the binary number it is: `0.1` is not a tenth.
+- `+`, `-`, `*`, powers with a fixed integer, `real`, `imag` and `conj`, and `sum` and
+  `all` over a fixed range. [octant_transform.py](../examples/octant_transform.py) checks
+  the sign transform on eight octants this way.
+- A division, where an assumption shows that the divisor is not zero, such as `x != 0`,
+  `x > 0` or `x != y`. Assumptions are used for nothing else.
+
+What it does not read: a size, an expansion order or an exponent that is a variable,
+derivatives, inequalities, `abs`, and functions such as `exp`. Those go to the other
+checkers, as before. A claim that takes too long to expand is `not settled`. The answer
+is about exact numbers. It says nothing about the rounding of a computed result.
+
+## What SymPy adds
+
 Between a sample and a proof there is a third kind of evidence: a computer
 algebra system that simplifies the difference of two formulas to zero, which
 is how a test of a numerical code usually checks an identity at a fixed size.

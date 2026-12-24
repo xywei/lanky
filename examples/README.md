@@ -34,6 +34,7 @@ New here? Read `upwind.py`, then `gauss.py`, then `nicomachus.py`.
 | File | What it is about | Also needs |
 | --- | --- | --- |
 | [sum_factorization.py](sum_factorization.py) | A tensor-product operator on a hexahedron, applied as three one-axis passes. | |
+| [octant_transform.py](octant_transform.py) | The three passes of the 8 x 8 sign transform, and turning an axis, in a fast multipole code. Holds on a plain install. | |
 | [online_softmax.py](online_softmax.py) | FlashAttention's softmax, computed block by block, is exact over the reals. | |
 | [line_taylor.py](line_taylor.py) | The expansion pytential uses to evaluate a layer potential on its own surface, at every order. | sumpy |
 | [sumpy_recurrence.py](sumpy_recurrence.py) | sumpy's compressed Taylor coefficients of the 2-D Laplace kernel, checked against sumpy's own code. | sumpy |

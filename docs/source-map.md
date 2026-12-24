@@ -30,6 +30,7 @@ A map of the repository for someone about to change it. See
 | a written proof, lanky #140's `every_box` | `examples/every_box.py` |
 | the CFL condition, named once, and what holds under it | `examples/upwind.py` |
 | the pytential demonstration, and its rule engine | `examples/pytential_skie.py`, `examples/layer_potentials.py` |
+| equations of polynomials, decided by expanding both sides | `src/lanky/polynomials.py`, `src/lanky/oracles/polynomials.py`, `examples/octant_transform.py` |
 | the bridge to sympy, and the CAS oracle | `src/lanky/cas.py`, `src/lanky/oracles/cas.py` |
 | the sumpy demonstration, and its `mpmath` oracle | `examples/sumpy_recurrence.py` |
 | sum factorization on hexahedra, grudge's tensor-product operators | `examples/sum_factorization.py` |

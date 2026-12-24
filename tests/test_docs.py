@@ -406,6 +406,18 @@ def test_the_readme_checks_print_what_it_shows(tmp_path, capsys, monkeypatch) ->
     _run_session(README, "upwind.py", source, tmp_path / "session", monkeypatch)
 
 
+def test_the_equations_of_polynomials_read_as_shown(monkeypatch, tmp_path, capsys) -> None:
+    """``squares.py`` on a plain install: what holds, what is false, and what is left open."""
+    monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
+    page = ROOT / "docs" / "computer-algebra.md"
+    source = next(block for block in _blocks(page, "python") if "cancels_everywhere" in block)
+    command, *shown = next(
+        block.splitlines() for block in _blocks(page, "console") if "squares.py" in block
+    )
+    assert command == "$ lanky check squares.py"
+    assert _check(tmp_path / "plain", "squares.py", source, capsys, 1, "--no-cas") == shown
+
+
 def test_the_quickstart_calls_answer_as_shown(tmp_path, monkeypatch) -> None:
     """``cfl(nu=0.5)`` and ``cfl(nu=3)``, beside ``upwind_step.py`` as the reader has it."""
     _run_session(QUICKSTART, "upwind_step.py", _green(), tmp_path / "session", monkeypatch)
