@@ -160,27 +160,27 @@ step the claim takes on a citation:
 
 ```console
 $ uv run lanky check --table examples/sumpy_recurrence.py
-STATUS                                 EFFECTIVE            BY      WHERE                     OWNER              STATEMENT
--------------------------------------  -------------------  ------  ------------------------  -----------------  ---------------------------------------------------------------------------------------------------
-decided (heuristic)                    tested               cas     sumpy_recurrence.py:154   harmonic           x : Real, y : Real
-                                                                                                                 | away: x**2 + y**2 > 0
-                                                                                                                 |- (1 - 2*x**2 / (x**2 + y**2)) / (x**2 + y**2) + (1 - 2*y**2 / (x**2 + y**2)) / (x**2 + y**2) == 0
-tested                                 tested               python  sumpy_recurrence.py:154   harmonic           the term computes what the annotations compute
-tested                                 tested               mpmath  sumpy_recurrence.py:1039  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-decided (heuristic)                    decided (heuristic)  cas     sumpy_recurrence.py:1039  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
-                                                                                                                   == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
-assumed                                assumed              -       sumpy_recurrence.py:1039  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
-                                                                                                                   diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b,
-                                                                                                                   with G = log(sqrt(x**2 + y**2)): harmonic differentiated a times in x and b times in y
-assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:1039  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
-                                                                                                                   by reconstructed(a + 2, b) == -reconstructed(a, b + 2)
-assumed under harmonic at every order  assumed              -       sumpy_recurrence.py:1039  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
-                                                                                                                   by reconstructed(a + 2, b) == -reconstructed(a, b + 2) inside it
+STATUS                                 EFFECTIVE            BY           WHERE                     OWNER              STATEMENT
+-------------------------------------  -------------------  -----------  ------------------------  -----------------  ---------------------------------------------------------------------------------------------------
+decided                                tested               polynomials  sumpy_recurrence.py:154   harmonic           x : Real, y : Real
+                                                                                                                      | away: x**2 + y**2 > 0
+                                                                                                                      |- (1 - 2*x**2 / (x**2 + y**2)) / (x**2 + y**2) + (1 - 2*y**2 / (x**2 + y**2)) / (x**2 + y**2) == 0
+tested                                 tested               python       sumpy_recurrence.py:154   harmonic           the term computes what the annotations compute
+tested                                 tested               mpmath       sumpy_recurrence.py:1039  compressed_taylor  at 20 points: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
+decided (heuristic)                    decided (heuristic)  cas          sumpy_recurrence.py:1039  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- reconstructed(a, b)
+                                                                                                                        == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= 6
+assumed                                assumed              -            sumpy_recurrence.py:1039  compressed_taylor  x : Real, y : Real | x**2 + y**2 > 0 |- every order:
+                                                                                                                        diff(G, x, a + 2, y, b) + diff(G, x, a, y, b + 2) == 0 for every a, b,
+                                                                                                                        with G = log(sqrt(x**2 + y**2)): harmonic differentiated a times in x and b times in y
+assumed under harmonic at every order  assumed              -            sumpy_recurrence.py:1039  compressed_taylor  every order: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for every a, b,
+                                                                                                                        by reconstructed(a + 2, b) == -reconstructed(a, b + 2)
+assumed under harmonic at every order  assumed              -            sumpy_recurrence.py:1039  compressed_taylor  every order p: reconstructed(a, b) == diff(log(sqrt(x**2 + y**2)), x, a, y, b) for a + b <= p,
+                                                                                                                        by reconstructed(a + 2, b) == -reconstructed(a, b + 2) inside it
 
 7 facts: 3 assumed, 2 decided, 2 tested
 
-WITHOUT LEAN: harmonic and compressed_taylor are not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
-WITHOUT MATHLIB: harmonic and compressed_taylor are not proved, since only Lean with Mathlib can state them. To have Lean prove them: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
+WITHOUT LEAN: compressed_taylor is not proved. To have Lean prove what it can: pip install "lanky[lean]", and Lean v4.29.1 from elan (elan default leanprover/lean4:v4.29.1).
+WITHOUT MATHLIB: compressed_taylor is not proved, since only Lean with Mathlib can state it. To have Lean prove it: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 
 WARNING compressed_taylor at sumpy_recurrence.py:1039: hypotheses never satisfied in 4000 draws
   no oracle could show them inconsistent, so the claim may be vacuous
@@ -207,8 +207,8 @@ NOT CHECKED harmonic at sumpy_recurrence.py:154: without Lean, each step of its 
       return by()
   ```
 
-  Without Lean the CAS oracle decides it, and the `NOT CHECKED` line says that
-  each step was tested at drawn points instead; with Mathlib Lean proves it
+  Without Lean the `polynomials` oracle decides it by exact algebra, and the
+  `NOT CHECKED` line says that each step was tested at drawn points instead; with Mathlib Lean proves it
   (see [A claim for every order](lean.md#a-claim-for-every-order)). Its reading is
   `tested`: the annotation, sympy's Laplacian included, run again as Python
   at drawn points, computes what its term does.

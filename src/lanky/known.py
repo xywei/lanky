@@ -15,6 +15,7 @@ __all__ = [
     "abs_of_negative",
     "abs_of_positive",
     "blocked_sum",
+    "blocks_and_a_remainder",
     "collect",
     "complex_triangle_inequality",
     "distribute",
@@ -25,6 +26,8 @@ __all__ = [
     "geometric_sum",
     "log_of_a_power",
     "log_of_a_product",
+    "lower_triangle_covered_once",
+    "lower_triangle_in_bounds",
     "modulus_of_a_product",
     "modulus_squared",
     "one_more_block",
@@ -34,6 +37,8 @@ __all__ = [
     "rescaled_recurrence",
     "rescaled_running_sum",
     "rescaled_running_sum_between",
+    "rows_covered_once",
+    "rows_in_bounds",
     "running_sum",
     "running_sum_between",
     "shifted_sum",
@@ -45,6 +50,8 @@ __all__ = [
     "triangle_inequality",
     "triangle_inequality_for_sums",
     "two_passes",
+    "upper_triangle_covered_once",
+    "upper_triangle_in_bounds",
 ]
 
 # {{{ logarithms, exponentials and roots
@@ -161,6 +168,20 @@ def blocked_sum(
     is indexed by integers, but both sums read only 0 through n - 1. The
     equality holds over the reals. Floating-point partial sums may round
     differently.
+    """
+
+
+@claim
+def blocks_and_a_remainder(n: Nat, width: Nat, f: Fn[Int, Real], positive: width > 0) -> (
+    sum(f[k] for k in Fin[n])
+    == sum(sum(f[b * width + j] for j in Fin[width]) for b in Fin[n // width])
+    + sum(f[n // width * width + j] for j in Fin[n % width])
+):
+    """Full blocks, then the terms left over, take every term exactly once
+    (Mathlib: Finset.sum_nbij', Finset.sum_range_add).
+
+    The shape of a loop unrolled or vectorized by width, with a scalar loop
+    for its tail. blocked_sum keeps the tail as a last block with a guard.
     """
 
 
@@ -471,6 +492,95 @@ def power_of_two_moves_range(
     With high == low + 1 for the largest entry of a column, this picks the k that brings
     that entry to a size from 2**low to 2**(low + 1). power_of_two_keeps_digits says
     which of the other entries keep all their digits.
+    """
+
+
+# }}}
+
+
+# {{{ places in a buffer
+
+
+@claim
+def rows_in_bounds(
+    starts: Fn[Nat, Int],
+    rows: Nat,
+    b: Nat,
+    a_row: b < rows,
+    in_order: all(starts[k] <= starts[k + 1] for k in Fin[rows]),
+) -> starts[b + 1] <= starts[rows]:
+    """Rows laid end to end stay inside the buffer: none ends after the last one
+    (Mathlib: Int.le_induction).
+
+    The row starts of a CSR matrix, or the first point of each box of a tree.
+    """
+
+
+@claim
+def rows_covered_once(
+    starts: Fn[Nat, Int],
+    rows: Nat,
+    place: Nat,
+    from_zero: starts[0] == 0,
+    in_order: all(starts[b] <= starts[b + 1] for b in Fin[rows]),
+    in_buffer: place < starts[rows],
+) -> sum(1 for b in Fin[rows] if (starts[b] <= place) & (place < starts[b + 1])) == 1:
+    """Rows laid end to end leave no gap and never overlap: exactly one row holds
+    each place of the buffer (Mathlib: Finset.card_eq_one, by induction on the rows).
+
+    An empty row holds no place, and is allowed.
+    """
+
+
+@claim
+def lower_triangle_in_bounds(
+    i: Nat, j: Nat, size: Nat, in_triangle: (j <= i) & (i < size)
+) -> i * (i + 1) // 2 + j < size * (size + 1) // 2:
+    """A lower triangle packed row after row stays inside its buffer
+    (Mathlib: Int.ediv_mul_cancel, Int.even_mul_succ_self).
+
+    Row i holds i + 1 cells, so i * (i + 1) // 2 cells come before it.
+    """
+
+
+@claim
+def lower_triangle_covered_once(
+    size: Nat, place: Nat, in_buffer: place < size * (size + 1) // 2
+) -> sum(1 for i in Fin[size] for j in Fin[i + 1] if i * (i + 1) // 2 + j == place) == 1:
+    """A lower triangle packed row after row fills its buffer: exactly one cell is
+    stored at each place (Mathlib: Finset.card_eq_one, by induction on the rows).
+
+    No two cells share a place, and no place is left empty.
+    """
+
+
+@claim
+def upper_triangle_in_bounds(
+    i: Nat, j: Nat, size: Nat, in_triangle: (i <= j) & (j < size)
+) -> i * (2 * size - i + 1) // 2 + (j - i) < size * (size + 1) // 2:
+    """An upper triangle packed row after row stays inside its buffer
+    (Mathlib: Int.ediv_mul_cancel, Int.even_mul_succ_self).
+
+    Row i holds size - i cells, so i * (2 * size - i + 1) // 2 cells come before it.
+    """
+
+
+@claim
+def upper_triangle_covered_once(
+    size: Nat, place: Nat, in_buffer: place < size * (size + 1) // 2
+) -> (
+    sum(
+        1
+        for i in Fin[size]
+        for j in Fin[size]
+        if (i <= j) & (i * (2 * size - i + 1) // 2 + (j - i) == place)
+    )
+    == 1
+):
+    """An upper triangle packed row after row fills its buffer: exactly one cell is
+    stored at each place (Mathlib: Finset.card_eq_one, by induction on the rows).
+
+    No two cells share a place, and no place is left empty.
     """
 
 

@@ -41,6 +41,11 @@ All notable changes to lanky are recorded here. The format follows
   more digits: `at x = 1, exp(x) is 2.7182818284590452`.
 - **`sin` from `math` or NumPy in a claim is named in one line**, with the import to write
   instead, and so is the rounded `math.pi` in a claim it makes false.
+- **Facts about places in a buffer** in `lanky.known` (#290): rows laid end to end, as in
+  a CSR matrix, and packed lower and upper triangles stay inside their buffer, and use
+  every place exactly once. `blocks_and_a_remainder` says that full blocks and the terms
+  left over take each term once. `docs/known.md` lists them, and shows that a 32-bit
+  address of a full array needs no fact.
 - **The facts of `lanky.known` hold without Lean.** Lean proves each one when lanky is
   released, and a plain install says so where it said `tested`. With
   Mathlib, the same check proves it again and says so. A fact whose statement, proof or

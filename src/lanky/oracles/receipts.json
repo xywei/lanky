@@ -29,6 +29,15 @@
     "propext"
    ]
   },
+  "blocks_and_a_remainder": {
+   "statement": "c03a630e852e448ac048eb5d61e4af8f66fe9c3360b100d09ca768867be76836",
+   "proof": "f07828c8b2006593cb280aacbac44aa7416ee823cae01baf371560ebc1cade10",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
   "collect": {
    "statement": "860ae0a69b4e5e08a8f2dbaac1c4d2bade483f06709538266beb96684508ac07",
    "proof": "8af71e45ce7a02ba2682ce91c113274c4e5f09a01913a3cdff23a5015897b848",
@@ -119,6 +128,24 @@
     "propext"
    ]
   },
+  "lower_triangle_covered_once": {
+   "statement": "82162b7cd37e2adfbdf478061c5afecc341c9bb9b5ce937a5552182cf6c2c69c",
+   "proof": "57cce85b44ce6191cd3d6bda72e17eaf82238022f99ef4484bcf88ff22884fb9",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "lower_triangle_in_bounds": {
+   "statement": "946e3831697d1bdf2e508d40996c6996fdbd68291ba8f04e91fb171dab8d5628",
+   "proof": "9346c8132d0e071918be6c30091cdd79c2dd88a4ebbc6438cb409e80679ac073",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
   "modulus_of_a_product": {
    "statement": "60a6e4f25cf5aa6e212b72102977b6d82a78b6a91217a0ed758ba1c36439784f",
    "proof": "aba7428f7131c0f6746ae2af21353c8d001a389330bf910b1b0f887614fe4908",
@@ -194,6 +221,24 @@
   "rescaled_running_sum_between": {
    "statement": "fefc265321abfbeb31a44180fac4484e1c5ae910a09bf09910fa52cdff88ac60",
    "proof": "37f7f40d05c36f5f813b2b672ae5f0a4d77ae58d1a6ba4a8821ec914f7d61ef0",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "rows_covered_once": {
+   "statement": "7c18ef27876fc782dd57fefb5e9bc5e082d7c804b659960841535a40f138f0b8",
+   "proof": "e092bc8118988e8141ebb84492ebf29ec949be832dcacbea994c51e302269b92",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "rows_in_bounds": {
+   "statement": "1053893bdf668ac5ff57b5a2cd65332dd357eda83fc5aad1dae66bc443ba304b",
+   "proof": "f83576f30d99aa20c509a7dbaa74eddcd8666509eec54f98ed3a526683e930ec",
    "axioms": [
     "Classical.choice",
     "Quot.sound",
@@ -293,6 +338,24 @@
   "two_passes": {
    "statement": "6f3ba36745db233674a91b359e44c98d133af486a161371345d20d9790b4eec1",
    "proof": "957acbcc4fc5564d78f59f46555263a33b167642904d9a75b6336d9173478aff",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "upper_triangle_covered_once": {
+   "statement": "0d5d4cb03f52ff00a143cbfde5141498032ba08c500601ba015862b7e37ea0c1",
+   "proof": "d12791357442ac8696da8288cd892fe6329b4dc9a55d976e7cc218d0e1c76df5",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "upper_triangle_in_bounds": {
+   "statement": "9ba035c4b547404bb8c5b97f5196ad47f4660cc31ec93bf5397fe8dcc7e7193e",
+   "proof": "d4172f1c424ae24d3c95d904ad6b395ac8c1e841f74ae4c7fa066957248b180a",
    "axioms": [
     "Classical.choice",
     "Quot.sound",
