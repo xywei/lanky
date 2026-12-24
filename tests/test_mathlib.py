@@ -1740,7 +1740,7 @@ def test_identities_rounding_broke_are_tested(tmp_path) -> None:
     from lanky.check import check_path
 
     assert [fact.status for fact in claims(check_path(str(path)))] == [Status.TESTED, Status.TESTED]
-    assert cli.main(["check", str(path)]) == 0
+    assert cli.main(["check", "--table", str(path)]) == 0
 
 
 def test_a_false_real_identity_is_still_refuted() -> None:
@@ -2409,10 +2409,10 @@ def test_the_quickstarts_mathlib_ledger_is_the_one_check_prints(
     from lanky import cli
 
     monkeypatch.setenv("LANKY_LEAN_MATHLIB", mathlib_project)
-    assert cli.main(["check", str(ROOT / "examples" / "gauss.py")]) == 0
+    assert cli.main(["check", "--table", str(ROOT / "examples" / "gauss.py")]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     lines = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
-    command = "$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/gauss.py"
+    command = "$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/gauss.py"
     at = lines.index(command)
     shown = []
     for line in lines[at + 1 :]:

@@ -181,7 +181,7 @@ def test_with_mathlib_the_sums_are_proved_and_the_quickstart_shows_it(
         assert flattening.provenance["lean_side_conditions"]
     else:
         assert (flattening.status, flattening.decided_by) == (Status.TESTED, "property-test")
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     if has_radix_plugin:
         cmd = "LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sum_factorization.py"

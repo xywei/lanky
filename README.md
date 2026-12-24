@@ -64,7 +64,7 @@ and the proof depends on that reading.
 <summary>See the ledger with core Lean installed</summary>
 
 ```console
-$ lanky check examples/gauss.py
+$ lanky check --table examples/gauss.py
 STATUS  EFFECTIVE  BY             WHERE        OWNER          STATEMENT
 ------  ---------  -------------  -----------  -------------  -------------------------------------------------------------------------
 tested  tested     property-test  gauss.py:31  gauss          n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)

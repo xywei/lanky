@@ -1,0 +1,258 @@
+{
+ "lean": "v4.29.1",
+ "mathlib": "v4.29.1 (5e932f97dd25535344f80f9dd8da3aab83df0fe6)",
+ "facts": {
+  "abs_of_negative": {
+   "statement": "272eb21167e7f3f50a475483fa6fa05cbaff0e709cd8b92dfe9cf39c2d73e0eb",
+   "proof": "e645fc2b15f62eae3bcdea171b29a4f6a0d06de2e4ccef2507b44fbcc97cf950",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "abs_of_positive": {
+   "statement": "922ac1576e954dd6af2759bcee502185770e71ef1d6512c170a3226de08f2cbe",
+   "proof": "f48b503c12e631dd2dbc0e61d637d5b889e8bcb09884cbfb52feab6017b1d502",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "blocked_sum": {
+   "statement": "f8b8ada07b159c75ae9dcb0ecf68a85ff2cca2899b723c5a5f4f10bbbcaef5de",
+   "proof": "ff814b0a461e0c173e04eb7149145a95883a2f37dfd52c67ef782e6817e1ee0e",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "collect": {
+   "statement": "860ae0a69b4e5e08a8f2dbaac1c4d2bade483f06709538266beb96684508ac07",
+   "proof": "8af71e45ce7a02ba2682ce91c113274c4e5f09a01913a3cdff23a5015897b848",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "complex_triangle_inequality": {
+   "statement": "97df3f379aae0903bdf33c511aecb1406254d8a4276ca9d47e035b656c57bdbe",
+   "proof": "ab476d93340de24cac85235a8207019231aa482494f98a85a485c854adbbcd1a",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "distribute": {
+   "statement": "6497b2d9841db9cd5dee9ad058c2f59d7fdcf2bac683e9b32ffd72869f811956",
+   "proof": "b4440016bc3cf8ebbca67570d1018f0e4416e2bd6dd694830e2e3941c64739ef",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "exp_of_a_sum": {
+   "statement": "f05cc061c83095bf334658a5d366ed85a9f4f232a90559453da6ae994c5ad684",
+   "proof": "1b922da8d65fe7f4ca047e0ff498c9e5ea7a9b0f28690ef782bd7f735ebbb178",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "fiber_exchange": {
+   "statement": "0f6a116ec43b2ed7370500c3cc943ca8b6ee23b1b6f289836815271d561e7620",
+   "proof": "08a57ae6de673a402f664f2cfbd59b394f3bfd28a43a649a31222721819837b6",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "geometric_sum": {
+   "statement": "5ae6496991f6ca9978d93c8ec00e4720424cfdf0b8805c5ae89da75f3b2bc451",
+   "proof": "16c00e75c4f0141b0ece9e50fc7308b75ac29e4c0ff2ab76a55bfbcefaac750b",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "log_of_a_power": {
+   "statement": "069002a6d7761b75ce4f312783f35d6cd79f26fc7ecbba98d669f683ce16cec4",
+   "proof": "50c5ef40f718e8856724324aef61449c50fb94f45937ebafd641ed01f97ac743",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "log_of_a_product": {
+   "statement": "95b0863e62b40a36d16b7777e7c82f04dff6cfeb24d2e050cdb80e8bc6a8a645",
+   "proof": "a683922354cda9c8a3fe247d64eeeb75b5c0e59221b4019d16cbb4c6271d3b9b",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "modulus_of_a_product": {
+   "statement": "60a6e4f25cf5aa6e212b72102977b6d82a78b6a91217a0ed758ba1c36439784f",
+   "proof": "aba7428f7131c0f6746ae2af21353c8d001a389330bf910b1b0f887614fe4908",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "modulus_squared": {
+   "statement": "f2b4f6936291ab0782747500b64738574404c7f116594e4b43ec850417c0035c",
+   "proof": "63c7a354cb50cf5245817a0996d33097ad6b0a40282b84d1a376aa395e6992ba",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "one_more_block": {
+   "statement": "3a00940b4838f29848dd9a9dd8100474146eb34edc3d7a0f2136da97d45f3c63",
+   "proof": "409930fb5fdc2cbd05f8ba770dd32d517c6bd4625f72a9e873f0b162e62f7afc",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "one_more_term": {
+   "statement": "25320cae1504832c32e6193475930c71bbe10b25c2b29b25b789a440c675b0fe",
+   "proof": "337024d9da2f57a85430c139c0e7f51064fbdab6f72f79e38ebd3062100c3be2",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "rescaled_running_sum": {
+   "statement": "83383616b3bec883383f81690dd69c8dcd8e1755d9e162ca95608f32b7feab86",
+   "proof": "1ab62f771b146cf3a1fd0accc5937f0cb6308f3b9f5ffa50b635d05350be6b06",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "rescaled_running_sum_between": {
+   "statement": "fefc265321abfbeb31a44180fac4484e1c5ae910a09bf09910fa52cdff88ac60",
+   "proof": "37f7f40d05c36f5f813b2b672ae5f0a4d77ae58d1a6ba4a8821ec914f7d61ef0",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "running_sum": {
+   "statement": "385af77cd196a15773679b15d8e715c378b8011b0da3e7f9a6dd5fbeb60d0573",
+   "proof": "9166030e7d80daef57f0586259559c0aa1e13837e692bad0290f9726dca7996b",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "running_sum_between": {
+   "statement": "8a60b070b096533d956358bd1bdfd408fece0fffa8a0ec312975e89c8944e0f4",
+   "proof": "fc0a14d79107aa4fe7e5bc6e4406a9d41191328457841a41e8206a75d2988ca1",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "shifted_sum": {
+   "statement": "3eb00c189f25b623d362e82dc67bd1bbd979591b07ad7c5442598a982333b39d",
+   "proof": "f04d86d80e5349eaec29f80b070858d40b9f3ab43472ff09834a2d8cd593a7fb",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "square_root_squared": {
+   "statement": "6fb9fcdaab81ec3bd9c04e6e81bef8a899c18d0e7d3983415b12b95dc432cdb6",
+   "proof": "e5fdbc349df9de33a8ba2654efc3fa81c1623abef1ef8d15d5eb375b5a72451c",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "sum_exchange": {
+   "statement": "399fa8ddcf244f03c9facc8f6e9237a33c79d711bd6485b9efa7b16b9c963820",
+   "proof": "e804835c58039ce0f046968623710bfcd6f24cf844fda103b61c77766d30c4b6",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "sum_of_a_constant": {
+   "statement": "56c32b9afcde6c226398dac2f7dfe07c48c4879bac0f8baf4117e00ebacb949a",
+   "proof": "4ef972490d80d7d8126316825c266f68c6beaaa536dbbd5b50779c5389611e0e",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "sum_of_sums": {
+   "statement": "7cde1e1320cf43909edeffd5ea52c8fdc4cd54bd24187fb8afca55ccd70022bb",
+   "proof": "301e26559e360a4158ef3357ae674b3315db8be0fa49f183e1f6317d830f9538",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "triangle_exchange": {
+   "statement": "dd8b3cde7dff704e86d345cb74a3d1a58b07a5b400f85e24d5f09d2c32c7af11",
+   "proof": "9e349d209d0eccfff1968d5467a1905ff002cbe084a4b78e94ce681364408208",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "triangle_inequality": {
+   "statement": "1dbfed0272d563368861dbd7a3fbf42718b0405ebc2d5252d6c1fbb171eb3d9b",
+   "proof": "0c1121ac747d42d851f928b1cfe7abba0e5dbe8aef7eb6dad91b7126b97faaf8",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "triangle_inequality_for_sums": {
+   "statement": "5608cbf0397241f25ab7ab13de71fa094d36968f4af86455e7ecf2c6e99cf76c",
+   "proof": "acc1ac4f377216a4e08d603bfc074ea065e4843d7b15bdc6ad18b0e61365fe4b",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "two_passes": {
+   "statement": "6f3ba36745db233674a91b359e44c98d133af486a161371345d20d9790b4eec1",
+   "proof": "957acbcc4fc5564d78f59f46555263a33b167642904d9a75b6336d9173478aff",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  }
+ }
+}

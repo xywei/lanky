@@ -228,7 +228,7 @@ def test_check_k_filters_before_oracle_dispatch(
     import lanky.check as check_module
 
     monkeypatch.setattr(check_module, "establish", spy_establish)
-    code = main(["check", str(path), "-k", "alpha", "--no-lean"])
+    code = main(["check", "--table", str(path), "-k", "alpha", "--no-lean"])
     out = capsys.readouterr().out
     assert code == 0
     assert "alpha_claim" in out
@@ -253,7 +253,7 @@ def test_check_explain_reuses_already_computed_ledger(
         return real_check_path(*args, **kwargs)
 
     monkeypatch.setattr("lanky.cli.check_path", counting_check_path)
-    code = main(["check", str(path), "--explain", "--no-lean"])
+    code = main(["check", "--table", str(path), "--explain", "--no-lean"])
     out = capsys.readouterr().out
     assert code == 1
     assert calls == 1
@@ -280,7 +280,7 @@ def ok_add(n: Nat) -> n + 0 == n:
 """,
         encoding="utf-8",
     )
-    code = main(["check", str(path), "--no-lean", "--no-cas", "--verbose"])
+    code = main(["check", "--table", str(path), "--no-lean", "--no-cas", "--verbose"])
     out = capsys.readouterr().out
     assert code == 0
     assert "disabled by LANKY_LEAN_DISABLE" in out
@@ -360,9 +360,9 @@ def id_add(n: Nat) -> n + 0 == n:
 """,
         encoding="utf-8",
     )
-    assert main(["check", str(path), "--no-lean"]) == 0
+    assert main(["check", "--table", str(path), "--no-lean"]) == 0
     capsys.readouterr()
-    assert main(["check", str(path), "--no-lean", "--strict"]) == 1
+    assert main(["check", "--table", str(path), "--no-lean", "--strict"]) == 1
     assert "STRICT:" in capsys.readouterr().out
 
 

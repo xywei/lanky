@@ -16,7 +16,7 @@ import pytest
 
 import lanky
 from conftest import claims
-from lanky import Real, Var, claim, cos, evaluate, exp, functions, pi, render, sin
+from lanky import Real, Var, claim, cos, evaluate, exp, functions, pi, render, sin, tan
 from lanky.check import check_path
 from lanky.cli import main
 from lanky.definitions import Constant, Definition, definition, library
@@ -26,6 +26,7 @@ from lanky.ledger import Status
 from lanky.oracles.lean import LeanOracle, LeanSession
 from lanky.terms import exact_reading
 
+WRONG = "below_the_parabola is false: at t = 1, cos(t) is 0.540302 and 1 - t**2 / 2 is 0.5."
 PAGE = Path(__file__).resolve().parent.parent / "examples" / "alternating_current.py"
 
 
@@ -123,6 +124,132 @@ def test_the_enclosure_holds_the_value_and_is_narrow(name: str) -> None:
 # }}}
 
 
+# {{{ the value is the body's
+
+#: Points of every sign and size, and one on each side of the tangent's jump at pi / 2.
+POINTS = (0.0, 0.5, -2.5, 1 / 3, 1.57, 1.58, 40.0, -1000.0)
+
+
+def wrong_values(value: Definition | Constant) -> list[tuple[float, ...]]:
+    """The points where Python's value is not the one the body has, to 13 digits."""
+    made, wrong = of(value), []
+    width = len(made.parameters)
+    turned = [(POINTS[i:] + POINTS[:i])[:width] for i in range(len(POINTS))]
+    for point in turned if width else [()]:
+        exact = made.value(tuple(map(Fraction, point)), exact=True)
+        lo, hi = (exact.lo, exact.hi) if isinstance(exact, Interval) else (exact, exact)
+        given = Fraction(float(made(*point) if width else value))
+        slack = Fraction(1, 10**13) * max(1, abs(lo), abs(hi))
+        if not lo - slack <= given <= hi + slack:
+            wrong.append(point)
+    return wrong
+
+
+@pytest.mark.parametrize("name", sorted(library()))
+def test_what_python_computes_is_what_the_body_says(name: str) -> None:
+    """Lean checks the body, so a value from anywhere else would carry its label unearned."""
+    assert wrong_values(library()[name]) == []
+
+
+def test_a_value_that_is_not_the_bodys_is_caught() -> None:
+    def half(x: Real) -> Real:
+        """The sine in a statement, and 7 in a program."""
+        return 7.0 if isinstance(x, float) else functions.sin(x)
+
+    half.__module__ = "lanky.functions"
+    planted = definition(half)
+    assert planted(0.5) == 7.0 and render(planted.unfold(Var("x"))) == "sin(x)"
+    assert wrong_values(planted) == [(x,) for x in POINTS]
+
+
+# }}}
+
+
+# {{{ the same names from elsewhere
+
+
+def _checked(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], imports: str, body: str
+) -> str:
+    file = tmp_path / "page.py"
+    file.write_text(
+        f"from __future__ import annotations\n{imports}\nfrom lanky import Real, claim\n\n\n"
+        f"def turn(x):\n    return {body}\n\n\n"
+        "@claim\ndef same(x: Real) -> turn(x) == turn(x + 1):\n    pass\n",
+        encoding="utf-8",
+    )
+    assert main(["check", "--no-lean", "--no-cas", str(file)]) == 1
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("imports", "body", "home"),
+    [
+        ("from math import sin", "sin(x)", "math"),
+        ("from numpy import sin", "sin(x)", "numpy"),
+        ("import math", "2 * math.sin(x)", "math"),
+        ("import numpy as np", "np.sin(x) + 1", "numpy"),
+    ],
+)
+def test_a_sine_from_elsewhere_is_answered_in_one_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], imports: str, body: str, home: str
+) -> None:
+    pytest.importorskip(home)
+    assert _checked(tmp_path, capsys, imports, body) == (
+        f"lanky check: page.py:7: sin comes from {home} here and works on numbers only. "
+        "Write: from lanky import sin\n"
+    )
+
+
+def test_a_sine_from_elsewhere_in_the_claim_itself() -> None:
+    from lanky.terms import NumbersOnly
+
+    def small(x: Real) -> (sin(x) <= math.pi) & (math.cos(x) <= 1):
+        """One from lanky, one from math."""
+
+    with pytest.raises(NumbersOnly, match="cos comes from math here and works on numbers"):
+        claim(small)
+
+
+def test_another_mistake_in_a_statement_keeps_its_own_message() -> None:
+    def broken(x: Real) -> sin(x, x) == math.pi:
+        """Two angles."""
+
+    with pytest.raises(TypeError, match=r"sin\(x\) got 2 arguments"):
+        claim(broken)
+
+
+@pytest.mark.parametrize("home", ["math", "numpy"])
+def test_a_rounded_pi_is_named_where_it_breaks_a_claim(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], home: str
+) -> None:
+    pytest.importorskip(home)
+    file = tmp_path / "page.py"
+    file.write_text(
+        f"from __future__ import annotations\nfrom {home} import pi\n"
+        "from lanky import Real, claim, sin\n\n\n"
+        "@claim\ndef same(x: Real) -> sin(x + 2 * pi) == sin(x):\n    pass\n",
+        encoding="utf-8",
+    )
+    for table in ((), ("--table",)):
+        assert main(["check", "--no-lean", "--no-cas", *table, str(file)]) == 1
+        printed = capsys.readouterr().out
+        assert "The pi here is rounded to 16 digits. Write: from lanky import pi\n" in printed
+        if not table:
+            assert printed.startswith("same is false: ") and printed.count("\n") == 1
+
+
+def test_two_sides_that_look_the_same_are_told_apart_or_left_out() -> None:
+    from lanky.ledger import sides
+
+    x = Var("x")
+    assert sides(exp(x) <= 2.7182818284, {"x": 1}) == "at x = 1, exp(x) is 2.7182818284590451"
+    assert sides(exp(x) == exp(x) + 0, {"x": 1}) == ""
+
+
+# }}}
+
+
 # {{{ adding one
 
 
@@ -198,12 +325,21 @@ def test_sympy_does_not_dispute_a_body(name: str) -> None:
 # {{{ the page
 
 
+@pytest.mark.parametrize("table", [(), ("--table",)])
 def test_the_wrong_claim_is_refuted_with_the_numbers_that_break_it(
+    table: tuple[str, ...],
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
-    assert main(["check", str(PAGE)]) == 1
+    assert main(["check", *table, str(PAGE)]) == 1
     printed = capsys.readouterr().out
+    if not table:
+        assert printed.splitlines() == [
+            "repeats_every_half_turn is not proved: true at all 200 points tried here.",
+            "at_most_one_half is not proved: true at all 200 points tried here.",
+            WRONG,
+        ]
+        return
     assert "  at t = 1, cos(t) is 0.540302 and 1 - t**2 / 2 is 0.5" in printed
     assert "UNPROVED" not in printed
 
@@ -225,7 +361,7 @@ def test_a_proof_whose_last_line_is_the_claim_needs_no_closing_line(
         "    assert (x - 1) ** 2 >= 0\n",
         encoding="utf-8",
     )
-    main(["check", str(file)])
+    main(["check", "--table", str(file)])
     printed = capsys.readouterr().out
     assert "UNPROVED unfinished" in printed and "no closing line" in printed
     assert "UNPROVED finished" not in printed
@@ -266,7 +402,10 @@ def test_with_mathlib_lean_proves_that_the_body_is_its_function(
 
 
 def test_with_mathlib_the_page_is_proved_and_refuted(
-    mathlib_oracle: LeanOracle, mathlib_project: str, monkeypatch: pytest.MonkeyPatch
+    mathlib_oracle: LeanOracle,
+    mathlib_project: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setenv("LANKY_LEAN_MATHLIB", mathlib_project)
     found = {fact.owner: fact.status for fact in claims(check_path(str(PAGE)))}
@@ -275,6 +414,31 @@ def test_with_mathlib_the_page_is_proved_and_refuted(
         "at_most_one_half": Status.PROVED,
         "below_the_parabola": Status.REFUTED,
     }
+    assert main(["check", str(PAGE)]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "repeats_every_half_turn holds: Lean proved it.",
+        "at_most_one_half holds: Lean proved it.",
+        WRONG,
+    ]
+
+
+def test_with_mathlib_a_claim_where_python_has_no_value_does_not_hold(
+    mathlib_oracle: LeanOracle, mathlib_project: str, monkeypatch: pytest.MonkeyPatch, cas: object
+) -> None:
+    """``tan(x) * cos(x) == sin(x)`` read ``holds``, and Lean proves that it fails at pi / 2."""
+    monkeypatch.setenv("LANKY_LEAN_MATHLIB", mathlib_project)
+
+    @claim
+    def slope(x: Real) -> tan(x) * cos(x) == sin(x):
+        """Not at a quarter turn, where Python's tangent has no exact value."""
+
+    @claim
+    def quarter(x: Real) -> tan(pi / 2) == 0:
+        """Lean's convention, and no value of Python's."""
+
+    printed = repr(lanky.check([slope, quarter]))
+    assert "slope is not proved: SymPy simplifies it to true." in printed
+    assert "holds" not in printed
 
 
 # }}}

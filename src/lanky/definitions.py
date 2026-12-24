@@ -21,9 +21,11 @@ compiles :meth:`Definition.unfold`, which is arithmetic, ``exp``, ``log`` and ``
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import importlib
 import inspect
+import linecache
 import math
 import numbers
 import operator
@@ -283,40 +285,59 @@ def named(name: str) -> Definition | None:
 _ELSEWHERE = ("math", "cmath", "numpy")
 
 
-def numbers_only(exc: BaseException, claimed: Any) -> str | None:
-    """What to write instead, where ``exc`` came of ``math.sin`` or the like in a statement."""
+def numbers_only(exc: BaseException, claimed: Any, annotation: str) -> str | None:
+    """What to write instead, where ``exc`` is ``math.sin`` or the like applied in a statement."""
     found, trace = None, exc.__traceback__
     while trace is not None:
-        package = str(trace.tb_frame.f_globals.get("__name__")).partition(".")[0]
-        if package not in ("lanky", "pymbolic") or trace.tb_frame.f_code.co_filename == "<string>":
-            found = trace
-        trace = trace.tb_next
+        frame, trace = trace, trace.tb_next
+        package = str(frame.tb_frame.f_globals.get("__name__")).partition(".")[0]
+        if package not in ("lanky", "pymbolic") or frame.tb_frame.f_code.co_filename == "<string>":
+            found = frame
     if found is None:
         return None
-    code, scope = found.tb_frame.f_code, found.tb_frame.f_globals
-    ours = {name for name, value in library().items() if isinstance(value, Definition)}
-    ours |= {"exp", "log", "sqrt"}
-    values = [dict.get(scope, name) for name in code.co_names]
-    names: dict[str, str] = {}
-    for value in values:
-        if inspect.ismodule(value) and value.__name__ in _ELSEWHERE:
-            names |= {n: value.__name__ for n in code.co_names if n in ours and hasattr(value, n)}
-            continue
-        home = getattr(value, "__module__", None) or type(value).__module__
-        if callable(value) and home in _ELSEWHERE and getattr(value, "__name__", None) in ours:
-            names[value.__name__] = home
-    if not names:
-        return None
+    code = found.tb_frame.f_code
     path, line = code.co_filename, found.tb_lineno
+    text = annotation.splitlines()
     if path == "<string>":
         path, line = claimed.__code__.co_filename, claimed.__code__.co_firstlineno
-    many = len(names) > 1
+    else:
+        text = linecache.getlines(path)
+    called = _called(found, text)
+    if called is None:
+        return None
+    name, home = called
+    if name not in {"exp", "log", "sqrt"} and not isinstance(library().get(name), Definition):
+        return None
     return (
-        f"{os.path.basename(path)}:{line}: {' and '.join(sorted(names))} "
-        f"{'come' if many else 'comes'} from {' and '.join(sorted(set(names.values())))} here and "
-        f"{'work' if many else 'works'} on numbers only. "
-        f"Write: from lanky import {', '.join(sorted(names))}"
+        f"{os.path.basename(path)}:{line}: {name} comes from {home} here and works on numbers "
+        f"only. Write: from lanky import {name}"
     )
+
+
+def _called(trace: Any, text: list[str]) -> tuple[str, str] | None:
+    """The function of math or NumPy whose call failed here: its name and where it is from."""
+    code, scope = trace.tb_frame.f_code, trace.tb_frame.f_globals
+    first, last, start, end = list(code.co_positions())[trace.tb_lasti // 2]
+    if None in (first, last, start, end) or last > len(text):
+        return None
+    lines = [line.encode() for line in text[first - 1 : last]]
+    lines[-1] = lines[-1][:end]
+    lines[0] = lines[0][start:]
+    try:
+        call = ast.parse(b"".join(lines).decode().strip(), mode="eval").body
+    except (SyntaxError, ValueError):
+        return None
+    function = call.func if isinstance(call, ast.Call) else None
+    if isinstance(function, ast.Attribute) and isinstance(function.value, ast.Name):
+        value = getattr(dict.get(scope, function.value.id), function.attr, None)
+    elif isinstance(function, ast.Name):
+        value = dict.get(scope, function.id)
+    else:
+        return None
+    home = getattr(value, "__module__", None) or type(value).__module__
+    if not callable(value) or home not in _ELSEWHERE:
+        return None
+    return value.__name__, home
 
 
 def rounded_pi(term: Any) -> str:

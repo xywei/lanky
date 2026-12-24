@@ -17,6 +17,7 @@ __all__ = [
     "Status",
     "Support",
     "fact_id",
+    "sides",
     "statement_lines",
     "wrap",
 ]
@@ -361,7 +362,7 @@ class Ledger:
         self, fact: Fact, support: Support, owners: Counter, missing: dict[str, str]
     ) -> str:
         """The status column of one row: the status, its marks, and what it is under."""
-        cell = fact.status.value
+        cell = _status_word(fact)
         if fact.is_cited:
             cell += " (cited)"
         if fact.is_heuristic:
@@ -430,7 +431,8 @@ class Ledger:
                 ).rstrip()
             )
             lines += [" " * indent + line for line in more]
-        summary = ", ".join(f"{n} {name}" for name, n in sorted(self.counts().items()))
+        counts = Counter(_status_word(fact) for fact in facts)
+        summary = ", ".join(f"{n} {name}" for name, n in sorted(counts.items()))
         vacuous = len(self.vacuous())
         if vacuous:
             summary += f"; {vacuous} vacuous"
@@ -438,8 +440,213 @@ class Ledger:
         return "\n".join(lines)
 
     def __repr__(self) -> str:
-        """Summarize the ledger by status counts."""
-        return f"Ledger({len(self)} facts, {self.counts()})"
+        """The answer in words, a line for each claim (see :meth:`sentence`)."""
+        lines = [self.sentence(fact) for fact in self if not fact.is_reading]
+        return "\n".join(lines) or "nothing to check"
+
+    def sentence(self, fact: Fact) -> str:
+        """One plain line for a fact: it holds and who checked it, or where it breaks."""
+        said = self._said(fact)
+        if fact.provenance.get("duplicate_claims"):
+            said += " Another claim of the same name was not checked."
+        return f"{self._name(fact)} {said}"
+
+    def _name(self, fact: Fact) -> str:
+        """What a line calls a fact: its owner, and its statement where the owner has several."""
+        name = _short(fact.owner)
+        if not name:
+            return _one_line(fact.statement)
+        same = [other for other in self if not other.is_reading and _short(other.owner) == name]
+        return name if len(same) < 2 else f"{name} ({_one_line(fact.statement)})"
+
+    def _said(self, fact: Fact) -> str:
+        """What the line says after the name. It says ``holds`` only for what was proved, or
+        decided by a method that cannot be wrong, with all it rests on.
+        """
+        said = fact.provenance
+        if fact.status is Status.REFUTED:
+            from lanky.definitions import rounded_pi
+
+            instead = rounded_pi(fact.term)
+            broken = f"is false: {_broken(fact)}." if _breaks_at(fact) else "is false."
+            return f"{broken} {instead}" if instead else broken
+        if said.get("unfaithful"):
+            reading = self._facts.get(str(said.get("faithful")))
+            point = reading.provenance.get("counterexample") if reading is not None else None
+            at = f" at {_point(point)}" if isinstance(point, dict) and point else ""
+            return f"is not settled: lanky misreads it{at}."
+        if fact.is_vacuous:
+            return "says nothing: no input meets its conditions."
+        if fact.is_cited:
+            return "is taken from its source, not proved."
+        unmet = said.get("unsatisfied") or said.get("goal_unreached")
+        if fact.is_condition:
+            met = fact.status is Status.TESTED and not unmet
+            return "can be met." if met else "is not met by any input tried here."
+        refused = said.get("tactic_refused")
+        if isinstance(refused, dict):
+            return f"is not proved: {_one_line(refused.get('reason') or 'its script is refused')}."
+        who = _WHO.get(str(fact.decided_by), str(fact.decided_by))
+        done = {Status.DECIDED: f"{who} decided it"}.get(fact.status, f"{who} proved it")
+        proof = said.get("proof")
+        proof = proof if isinstance(proof, dict) else {}
+        proved = fact.status in (Status.PROVED, Status.CERTIFIED)
+        if proof.get("closed") is False and not proved:
+            return f"is not proved: {_failed_step(proof)}."
+        if proof.get("closed") == "holes" and not proved:
+            holes = ", ".join(map(str, proof.get("holes") or ()))
+            return f"is not proved: its proof is left open at {holes}."
+        if said.get("semantics_disagreement"):
+            point = said.get("semantics_counterexample")
+            at = f" at {_point(point)}" if isinstance(point, dict) and point else ""
+            return f"is not settled: {done}, but in Python it breaks{at}."
+        if fact.is_heuristic:
+            if fact.decided_by == "cas":
+                return "is not proved: SymPy simplifies it to true."
+            return f"is not proved: {who} agrees with it, which is no proof."
+        if said.get("semantics_undecided"):
+            return "is not settled: Python has no answer at any input tried here."
+        open_facts = self._not_established(fact)
+        if open_facts:
+            return f"is not settled: it rests on {open_facts}."
+        if proved or fact.status is Status.DECIDED:
+            if said.get("proved_at_release"):
+                done += " when this version was made"
+            if any(entry.status in (Status.ASSUMED, Status.CHECKED) for entry in self._used(fact)):
+                done += ", given what the program checks when it runs"
+            if unmet:
+                done += ", but no input tried here meets its conditions"
+            if proof.get("closed") is False:
+                done += f", but not by the proof written here: {_failed_step(proof)}"
+            return f"holds: {done}."
+        if unmet:
+            return "is not proved: no input tried here meets its conditions."
+        if fact.status is Status.CHECKED:
+            return "is not proved: it is checked when the program runs."
+        valid = said.get("valid")
+        if fact.status is Status.TESTED and valid:
+            points = f"all {valid} points" if valid != 1 else "the one point"
+            why = f"{said['release_refused']}, but it is " if said.get("release_refused") else ""
+            return f"is not proved: {why}true at {points} tried here."
+        if fact.status is Status.TESTED:
+            return "is not proved: it was only tried on numbers."
+        if proof.get("closed") is None and proof.get("said"):
+            return f"is not proved: {_one_line(proof['said'])}."
+        return "is not settled: nothing here could prove it or try it."
+
+    def _used(self, fact: Fact) -> list[Fact]:
+        """The facts of this ledger that ``fact`` rests on, but for readings and conditions."""
+        reached = [self._facts[entry] for entry in self._reached(fact.rests_on) if entry in self]
+        return [held for held in reached if not held.is_reading and not held.is_condition]
+
+    def _not_established(self, fact: Fact) -> str:
+        """What keeps ``fact`` from holding though its own row is settled; empty for nothing."""
+        under = self.support(fact).under
+        if any(entry in self and self._facts[entry].is_reading for entry in under):
+            return "Lean's reading of it, which could not be compared with Python's here"
+        # a fact assumed and not in ``under`` is one the program checks before this one counts
+        names = [entry for entry in under if entry not in self._facts]
+        names += [
+            held.id
+            for held in self._used(fact)
+            if held.id in under
+            or held.is_heuristic
+            or held.status not in (*_SETTLED, Status.ASSUMED, Status.CHECKED)
+        ]
+        if not names:
+            return ""
+        missing = _missing_claim_labels({name for name in names if name not in self}, set())
+        said = _joined([missing.get(name) or self._name(self._facts[name]) for name in names])
+        return f"{said}, which {'is' if len(names) == 1 else 'are'} not proved here"
+
+
+#: The statuses that let another fact hold.
+_SETTLED = (Status.DECIDED, Status.PROVED, Status.CERTIFIED)
+
+#: What a line calls who checked a fact.
+_WHO = {"lean": "Lean", "cas": "SymPy"}
+
+
+def _short(owner: str) -> str:
+    """An owner without the function it was defined in."""
+    return owner.rsplit("<locals>.", 1)[-1]
+
+
+def _breaks_at(fact: Fact) -> bool:
+    point = fact.provenance.get("counterexample")
+    return isinstance(point, dict) and bool(point or sides(fact.term, point))
+
+
+def _broken(fact: Fact) -> str:
+    """Where a refuted fact breaks, with the numbers that break it."""
+    point = fact.provenance["counterexample"]
+    return sides(fact.term, point) or f"it breaks at {_point(point)}"
+
+
+def _failed_step(proof: dict) -> str:
+    """The first step of a written proof that fails, with its line and its numbers."""
+    failures = [entry for entry in proof.get("failures") or () if isinstance(entry, dict)]
+    if not failures:
+        return f"its proof at {proof.get('where')} does not hold"
+    first = failures[0]
+    said = _one_line(first.get("headline") or "its proof does not hold")
+    said += f" ({first.get('where') or proof.get('where')})"
+    lines = first.get("lines") or ()
+    if first.get("kind") in ("false", "raised") and lines:
+        said += f". {_one_line(lines[0])}"
+    return said.rstrip(".")
+
+
+def sides(term: Any, point: Any) -> str:
+    """The two sides of a claim at the point that breaks it, where it applies a function."""
+    import pymbolic.primitives as prim
+
+    from lanky.terms import Elementary, Forall, OpaqueCall, evaluate, free_variables, init_args
+    from lanky.terms import render as shown
+
+    goal = term.body if isinstance(term, Forall) else term
+    if not isinstance(goal, prim.Comparison) or not isinstance(point, dict):
+        return ""
+
+    def applied(node: Any) -> bool:
+        if isinstance(node, tuple):
+            return any(map(applied, node))
+        return isinstance(node, Elementary | OpaqueCall) or (
+            isinstance(node, prim.ExpressionNode) and applied(init_args(node))
+        )
+
+    if not applied(goal):
+        return ""
+    both = (goal.left, goal.right)
+    try:
+        values = [float(evaluate(side, dict(point))) for side in both]
+    except Exception:  # noqa: BLE001 - a line of help is never worth failing a report over
+        return ""
+    if f"{values[0]:.17g}" == f"{values[1]:.17g}" and goal.operator != "!=":
+        return ""  # they differ by less than a float shows
+    digits = 6 if f"{values[0]:.6g}" != f"{values[1]:.6g}" else 17
+    said = " and ".join(
+        f"{shown(side)} is {value:.{digits}g}"
+        for side, value in zip(both, values, strict=True)
+        if applied(side) or free_variables(side)
+    )
+    return f"at {_point(point)}, {said}" if point else said
+
+
+def _status_word(fact: Fact) -> str:
+    """A status as the table and its summary print it."""
+    released = fact.status is Status.PROVED and fact.provenance.get("proved_at_release")
+    return "proved at release" if released else fact.status.value
+
+
+def _point(values: dict) -> str:
+    """``x = -7/3 and n = 2``: the inputs of a counterexample."""
+    return _joined([f"{name} = {value}" for name, value in values.items()])
+
+
+def _joined(parts: list[str]) -> str:
+    """``a, b and c``."""
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
 def _locations(facts: list[Fact]) -> list[str]:

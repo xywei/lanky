@@ -180,7 +180,7 @@ def _file(tmp_path, name: str, body: str):
 
 def _failed(path, owner: str, capsys) -> tuple[dict, str]:
     """Check ``path``: ``lanky check`` exits 1, ``owner`` is not proved; its proof's account."""
-    code = lanky_main(["check", str(path)])
+    code = lanky_main(["check", "--table", str(path)])
     out = capsys.readouterr().out
     assert code == 1, out
     fact = {fact.owner: fact for fact in claims(check_path(path))}[owner]
@@ -327,7 +327,7 @@ def test_a_claim_that_would_drop_its_condition_is_refused(
     else:
         monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
     path = _file(tmp_path, "dropped", case)
-    code = lanky_main(["check", str(path)])
+    code = lanky_main(["check", "--table", str(path)])
     captured = capsys.readouterr()
     assert code == 1
     assert said in captured.out + captured.err

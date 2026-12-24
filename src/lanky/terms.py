@@ -1817,10 +1817,10 @@ def evaluate_annotations(
                         value = eval(code, scope, None)
                     except Exception:  # noqa: BLE001 - the first refusal is the one to name
                         raise mixed from None
-            except (TypeError, UnsupportedExpressionError) as exc:
+            except Exception as exc:
                 from lanky.definitions import numbers_only
 
-                said = None if isinstance(exc, SymbolicBoolError) else numbers_only(exc, fn)
+                said = numbers_only(exc, fn, annotation.lstrip(" \t"))
                 if said is None:
                     raise
                 raise NumbersOnly(said) from None

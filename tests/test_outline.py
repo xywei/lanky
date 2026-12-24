@@ -526,7 +526,7 @@ def test_a_file_given_to_proofs_is_checked(tmp_path, capsys) -> None:
         '    """Adding nothing."""\n',
         encoding="utf-8",
     )
-    assert cli.main(["check", "--proofs", str(path)]) == 0
+    assert cli.main(["check", "--table", "--proofs", str(path)]) == 0
     printed = capsys.readouterr().out
     assert "plus_zero" in printed
     assert "PROOF " in printed
@@ -547,11 +547,11 @@ def test_files_are_checked_in_the_order_the_command_names_them(tmp_path, capsys)
             encoding="utf-8",
         )
         names.append(str(path))
-    assert cli.main(["check", "--proofs", *names]) == 0
+    assert cli.main(["check", "--table", "--proofs", *names]) == 0
     printed = capsys.readouterr().out
     assert printed.index(f"==> {names[0]} <==") < printed.index(f"==> {names[1]} <==")
     # and with the value attached to the option
-    assert cli.main(["check", f"--proofs={names[0]}", names[1]]) == 0
+    assert cli.main(["check", "--table", f"--proofs={names[0]}", names[1]]) == 0
     printed = capsys.readouterr().out
     assert printed.index(f"==> {names[0]} <==") < printed.index(f"==> {names[1]} <==")
 

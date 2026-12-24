@@ -2231,7 +2231,7 @@ def test_the_ledger_names_what_lean_did_not_prove_and_shows_the_lean(
         owner="kernel",
     )
     alone = lean.establish(alone).with_status(Status.DECIDED, "isl")
-    CheckVerb._report(Ledger([proved, unproved, alone]), show_lean="")
+    CheckVerb._report(Ledger([proved, unproved, alone]), table=True, show_lean="")
     out = capsys.readouterr().out
     assert (
         "LEAN proved 1 of the 3 facts isl decided; 1 is NOT PROVED below; 1 is not "
@@ -2248,7 +2248,7 @@ def test_the_ledger_names_what_lean_did_not_prove_and_shows_the_lean(
     assert "    theorem Lanky.kernel_S0" in out
     assert "  part S1 (x + 1 < n): not proved: no script closed it" in out
     # the rows a text names, and only those
-    CheckVerb._report(Ledger([proved, unproved]), show_lean="S1")
+    CheckVerb._report(Ledger([proved, unproved]), table=True, show_lean="S1")
     shown = capsys.readouterr().out.split("\nLEAN kernel ", 1)[1]
     assert shown.startswith("at kernel.py:2")
 

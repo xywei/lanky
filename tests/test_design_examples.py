@@ -729,7 +729,7 @@ def test_the_cfl_story_red_names_the_condition_and_green_holds_under_it(tmp_path
         "with cfl as (nu, stable)."
     )
     assert fact.provenance["suggestion"] == [suggestion]
-    assert cli.main(["check", str(red)]) == 1
+    assert cli.main(["check", "--table", str(red)]) == 1
     printed = capsys.readouterr().out.splitlines()
     at = next(index for index, text in enumerate(printed) if text.startswith("REFUTED"))
     assert f"  {suggestion}" in printed[at:]

@@ -128,7 +128,7 @@ def test_without_mathlib_the_ode_is_decided_and_the_claim_for_every_order_assume
     cas, capsys
 ) -> None:
     """The ODE decided by the CAS oracle, the claim ``assumed``, sumpy's decided; nothing cited."""
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = capsys.readouterr().out
     # a row whose statement is wrapped goes on under it, on lines of its own
     rows = [line for line in printed.splitlines() if not line.startswith(" ")]
@@ -205,7 +205,7 @@ def test_with_mathlib_the_ode_and_the_claim_for_every_order_are_proved(
         Status.DECIDED,
         "cas",
     )
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     _same_table(
         _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py"), printed

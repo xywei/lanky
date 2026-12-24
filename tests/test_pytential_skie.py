@@ -245,7 +245,7 @@ def test_lanky_check_decides_each_verdict_under_the_axioms_it_applied() -> None:
 
 
 def test_lanky_check_exits_0_and_shows_every_citation(capsys) -> None:
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     out = capsys.readouterr().out
     cited = [line for line in out.splitlines() if line.startswith("CITED ")]
     assert [line.split()[1] for line in cited] == AXIOMS
@@ -284,7 +284,7 @@ def test_the_quickstart_shows_the_ledger_the_demo_prints(capsys) -> None:
     compared cell by cell.
     """
     lines = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
-    start = lines.index("$ uv run lanky check examples/pytential_skie.py")
+    start = lines.index("$ uv run lanky check --table examples/pytential_skie.py")
     shown = []
     for line in lines[start + 1 :]:
         if line.startswith(("$ ", "```")):
@@ -293,7 +293,7 @@ def test_the_quickstart_shows_the_ledger_the_demo_prints(capsys) -> None:
     proved = any(fact.status is Status.PROVED for fact in claims(check_path(DEMO)))
     if proved:
         shown = [_with_lean(line) for line in without_lean_line(shown)]
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     assert len(shown) == len(printed)
     for doc, real in zip(shown, printed, strict=True):
@@ -527,7 +527,7 @@ def test_a_jump_relation_copied_down_wrong_refutes_the_rewrite(tmp_path, capsys)
     # the operator is still of the second kind, and worth what it rests on
     assert verdict.status is Status.DECIDED
     assert ledger.support(verdict).effective is Status.REFUTED
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     out = capsys.readouterr().out
     assert "REFUTED dirichlet at claims.py:" in out
     assert (
@@ -615,7 +615,7 @@ def test_a_verdict_the_rules_decline_says_why_under_the_table(tmp_path, capsys) 
         "depends on its value"
     )
     assert verdict.provenance["declined"] == reason
-    assert cli.main(["check", str(path)]) == 0
+    assert cli.main(["check", "--table", str(path)]) == 0
     out = capsys.readouterr().out
     block = re.search(r"^DECLINED depends_on_eta at claims\.py:\d+: (.*)\n(.*)\n", out, re.M)
     assert block is not None, out

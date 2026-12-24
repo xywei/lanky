@@ -58,6 +58,7 @@ where there is more memory.
 
 Common `lanky check` / `lanky explain` flags:
 
+- `--table`: print the table of every fact, who decided it, and what is missing, in `lanky check`. Without it there is one plain line for each claim.
 - `-k SUBSTRING` / `--fact SUBSTRING`: filter facts before oracle dispatch (in `lanky check`) or select matching facts (in `lanky explain`).
 - `--explain`: print reverse-mapped diagnostics and missing-hypothesis suggestions for failing or open facts directly from the checked ledger without re-running oracles.
 - `--no-lean` / `--no-cas`: disable the Lean or SymPy oracle for a single invocation.

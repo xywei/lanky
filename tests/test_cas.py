@@ -654,7 +654,7 @@ def test_a_check_decides_an_identity_and_says_it_is_a_heuristic(
     assert product.provenance["trust_class"] == "heuristic"
     assert (order.status, order.decided_by) == (Status.TESTED, "property-test")
     assert "declined" not in order.provenance
-    assert cli.main(["check", path, "--verbose"]) == 0
+    assert cli.main(["check", "--table", path, "--verbose"]) == 0
     printed = capsys.readouterr().out
     assert f"cas (heuristic): available (sympy {cas.__version__})" in printed
     rows = [line for line in printed.splitlines() if "product" in line and "|-" in line]
@@ -691,7 +691,7 @@ def test_a_check_leaves_a_square_root_of_what_may_be_negative_to_the_tester(
 def test_a_check_with_the_oracle_off_says_so(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("LANKY_CAS_DISABLE", "1")
     path = write(tmp_path, "@claim\ndef double(x: Real) -> x + x == 2 * x:\n    pass\n")
-    assert cli.main(["check", path, "--verbose"]) == 0
+    assert cli.main(["check", "--table", path, "--verbose"]) == 0
     assert "cas (heuristic): unavailable: disabled by LANKY_CAS_DISABLE" in capsys.readouterr().out
 
 
