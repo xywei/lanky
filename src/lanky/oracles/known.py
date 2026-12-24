@@ -22,6 +22,55 @@ __all__ = [
 #: The module whose facts this table proves.
 MODULE = "lanky.known"
 
+#: The two lemmas behind both facts on where a downward recurrence starts. The value
+#: at 0 is a mix of two neighbours, by the solution v that rises from 0 and 1; and the
+#: cross product of two solutions shrinks by b at each step.
+_DOWNWARD = """have dual : ∀ y : ℤ → ℝ,
+    (∀ n : ℤ, 0 ≤ n → n < N → y n = a (n + 1) * y (n + 1) - b (n + 1) * y (n + 2)) →
+    ∀ k : ℕ, (k : ℤ) ≤ N → y 0 = v (k + 1) * y k - b k * v k * y (k + 1) := by
+  intro y steps k
+  induction k with
+  | zero =>
+    intro _
+    simp [zero, one]
+  | succ k earlier =>
+    intro within
+    push_cast at within ⊢
+    rw [earlier (by omega), steps k (by omega) (by omega),
+      show (k : ℤ) + 1 + 1 = k + 2 by ring, up k (by omega) (by omega)]
+    ring
+have cross : ∀ j : ℕ, (j : ℤ) ≤ N →
+    f (N - j + 1) * t (N - j) - f (N - j) * t (N - j + 1) = tail (N - j + 1) := by
+  intro j
+  induction j with
+  | zero =>
+    intro _
+    simp [‹t N = 1›, ‹t (N + 1) = 0›, last_tail]
+  | succ j earlier =>
+    intro within
+    push_cast at within ⊢
+    have before := earlier (by omega)
+    have f_step := wanted (N - (j + 1)) (by omega) (by omega)
+    have t_step := computed (N - (j + 1)) (by omega) (by omega)
+    have tail_step := down (N - (j + 1)) (by omega) (by omega)
+    rw [show N - ((j : ℤ) + 1) + 1 = N - j by ring,
+      show N - ((j : ℤ) + 1) + 2 = N - j + 1 by ring] at f_step t_step tail_step
+    rw [show N - ((j : ℤ) + 1) + 1 = N - j by ring, tail_step, ← before, f_step, t_step]
+    ring
+have identity : ∀ n : ℤ, 0 ≤ n → n < N + 2 → t 0 * f n - f 0 * t n = v n * tail n := by
+  intro n first held
+  obtain ⟨k, rfl⟩ := Int.eq_ofNat_of_zero_le first
+  rcases Nat.eq_zero_or_pos k with none | some
+  · subst none
+    simp [zero, mul_comm]
+  · obtain ⟨i, rfl⟩ : ∃ i, k = i + 1 := ⟨k - 1, by omega⟩
+    push_cast at held ⊢
+    have here := cross (N - i).toNat (by omega)
+    rw [Int.toNat_of_nonneg (by omega), show N - (N - (i : ℤ)) = i by ring] at here
+    rw [dual t computed i (by omega), dual f wanted i (by omega), ← here]
+    ring
+"""
+
 #: The Lean proof of each fact of :mod:`lanky.known`, by its Python name.
 PROOFS: dict[str, str] = {
     # {{{ logarithms, exponentials and roots
@@ -237,6 +286,163 @@ PROOFS: dict[str, str] = {
         "rw [Finset.mem_Ico] at held ⊢\n"
         "exact ⟨by omega, by simp_all⟩"
     ),
+    # }}}
+    # {{{ recurrences that run downward
+    "downward_recurrence_tail": (
+        """have wanted :=
+  ‹∀ n : Int, 0 ≤ n → n < N → f n = a (n + 1) * f (n + 1) - b (n + 1) * f (n + 2)›
+have computed :=
+  ‹∀ n : Int, 0 ≤ n → n < N → t n = a (n + 1) * t (n + 1) - b (n + 1) * t (n + 2)›
+have up := ‹∀ n : Int, 0 ≤ n → n < N → v (n + 2) = a (n + 1) * v (n + 1) - b n * v n›
+have down := ‹∀ n : Int, 0 ≤ n → n < N → tail (n + 1) = b (n + 1) * tail (n + 2)›
+have zero := ‹v 0 = 0›
+have one := ‹v 1 = 1›
+have last_tail := ‹tail (N + 1) = f (N + 1)›
+"""
+        + _DOWNWARD
+        + """exact identity"""
+    ),
+    "downward_recurrence_start": (
+        """have wanted :=
+  ‹∀ n : Int, 0 ≤ n → n < N → f n = a (n + 1) * f (n + 1) - b (n + 1) * f (n + 2)›
+have computed :=
+  ‹∀ n : Int, 0 ≤ n → n < N → t n = a (n + 1) * t (n + 1) - b (n + 1) * t (n + 2)›
+have within_steps :=
+  ‹∀ n : Int, 0 ≤ n → n < N → |a (n + 1)| ≤ A (n + 1) ∧ |b (n + 1)| ≤ B (n + 1)›
+let g : ℕ → ℝ × ℝ :=
+  fun n => Nat.rec (0, 1) (fun k p => (p.2, a (k + 1) * p.2 - b k * p.1)) n
+let v : ℤ → ℝ := fun n => (g n.toNat).1
+let r : ℕ → ℝ := fun n => Nat.rec (f (N + 1)) (fun k p => b (N - k) * p) n
+let tail : ℤ → ℝ := fun n => r (N + 1 - n).toNat
+have zero : v 0 = 0 := rfl
+have one : v 1 = 1 := rfl
+have up : ∀ n : ℤ, 0 ≤ n → n < N → v (n + 2) = a (n + 1) * v (n + 1) - b n * v n := by
+  intro n first _
+  obtain ⟨k, rfl⟩ := Int.eq_ofNat_of_zero_le first
+  rfl
+have last_tail : tail (N + 1) = f (N + 1) := by
+  change r (N + 1 - (N + 1)).toNat = _
+  simp [r]
+have down : ∀ n : ℤ, 0 ≤ n → n < N → tail (n + 1) = b (n + 1) * tail (n + 2) := by
+  intro n first held
+  change r (N + 1 - (n + 1)).toNat = _ * r (N + 1 - (n + 2)).toNat
+  have next : (N + 1 - (n + 1)).toNat = (N + 1 - (n + 2)).toNat + 1 := by omega
+  rw [next]
+  change b (N - ((N + 1 - (n + 2)).toNat : ℤ)) * _ = _
+  rw [Int.toNat_of_nonneg (by omega), show N - (N + 1 - (n + 2)) = n + 1 by ring]
+"""
+        + _DOWNWARD
+        + """have rises :=
+  ‹∀ n : Int, 0 ≤ n → n < N → V (n + 2) ≥ A (n + 1) * V (n + 1) + B n * V n›
+have shrinks := ‹∀ n : Int, 0 ≤ n → n < N → T (n + 1) ≥ B (n + 1) * T (n + 2)›
+have v_small : ∀ k : ℕ, (k : ℤ) ≤ N → |v k| ≤ V k ∧ |v (k + 1)| ≤ V (k + 1) := by
+  intro k
+  induction k with
+  | zero =>
+    intro _
+    simpa [zero, one, ‹V 0 = 0›] using ‹V 1 ≥ 1›
+  | succ k earlier =>
+    intro within
+    push_cast at within ⊢
+    obtain ⟨low, high⟩ := earlier (by omega)
+    refine ⟨high, ?_⟩
+    rw [show (k : ℤ) + 1 + 1 = k + 2 by ring, up k (by omega) (by omega)]
+    have a_small := (within_steps k (by omega) (by omega)).1
+    have first : |a (k + 1) * v (k + 1)| ≤ A (k + 1) * V (k + 1) := by
+      rw [abs_mul]
+      exact mul_le_mul a_small high (abs_nonneg _) ((abs_nonneg _).trans a_small)
+    have second : |b k * v k| ≤ B k * V k := by
+      rcases Nat.eq_zero_or_pos k with none | some
+      · subst none
+        simp [zero, ‹V 0 = 0›]
+      · obtain ⟨i, rfl⟩ : ∃ i, k = i + 1 := ⟨k - 1, by omega⟩
+        push_cast at within low ⊢
+        have b_small := (within_steps i (by omega) (by omega)).2
+        rw [abs_mul]
+        exact mul_le_mul b_small low (abs_nonneg _) ((abs_nonneg _).trans b_small)
+    exact (abs_sub _ _).trans ((add_le_add first second).trans (rises k (by omega) (by omega)))
+have tail_small : ∀ j : ℕ, (j : ℤ) ≤ N → |tail (N - j + 1)| ≤ T (N - j + 1) := by
+  intro j
+  induction j with
+  | zero =>
+    intro _
+    simpa [last_tail] using ‹T (N + 1) ≥ |f (N + 1)|›
+  | succ j earlier =>
+    intro within
+    push_cast at within ⊢
+    have before := earlier (by omega)
+    have tail_step := down (N - (j + 1)) (by omega) (by omega)
+    have T_step := shrinks (N - (j + 1)) (by omega) (by omega)
+    have b_small := (within_steps (N - (j + 1)) (by omega) (by omega)).2
+    rw [show N - ((j : ℤ) + 1) + 2 = N - j + 1 by ring] at tail_step T_step
+    rw [tail_step, abs_mul]
+    exact (mul_le_mul b_small before (abs_nonneg _)
+      ((abs_nonneg _).trans b_small)).trans T_step
+intro n first held
+have t_nonzero := ‹t 0 ≠ 0›
+have size : 0 < |t 0| := abs_pos.mpr t_nonzero
+have small := ‹∀ n : Int, 0 ≤ n → n < last + 1 → V n * T n ≤ tol * |t 0|› n first held
+have product : |v n * tail n| ≤ V n * T n := by
+  obtain ⟨k, rfl⟩ := Int.eq_ofNat_of_zero_le first
+  rcases Nat.eq_zero_or_pos k with none | some
+  · subst none
+    simp [zero, ‹V 0 = 0›]
+  · have v_here := (v_small k (by omega)).1
+    have tail_here := tail_small (N + 1 - k).toNat (by omega)
+    rw [Int.toNat_of_nonneg (by omega), show N - (N + 1 - (k : ℤ)) + 1 = k by ring] at tail_here
+    rw [abs_mul]
+    exact mul_le_mul v_here tail_here (abs_nonneg _) ((abs_nonneg _).trans v_here)
+have split : f n - t n * f 0 / t 0 = (t 0 * f n - f 0 * t n) / t 0 := by
+  field_simp
+rw [split, identity n first (by omega), abs_div, div_le_iff₀ size]
+exact product.trans small"""
+    ),
+    "rescaled_recurrence": """have computed :=
+  ‹∀ n : Int, 0 ≤ n → n < N → t n = a (n + 1) * t (n + 1) - b (n + 1) * t (n + 2)›
+have rescales :=
+  ‹∀ n : Int, 0 ≤ n → n < N → c (n + 1) * w (n + 1) = a (n + 1) * w n ∧
+    d (n + 1) * w (n + 2) = b (n + 1) * w n›
+have keeps :=
+  ‹∀ n : Int, 0 ≤ n → n < N → kept n = c (n + 1) * kept (n + 1) - d (n + 1) * kept (n + 2)›
+have both : ∀ j : ℕ, (j : ℤ) ≤ N →
+    kept (N - j) = w (N - j) * t (N - j) ∧ kept (N - j + 1) = w (N - j + 1) * t (N - j + 1) := by
+  intro j
+  induction j with
+  | zero =>
+    intro _
+    simpa using ⟨‹kept N = w N * t N›, ‹kept (N + 1) = w (N + 1) * t (N + 1)›⟩
+  | succ j earlier =>
+    intro within
+    push_cast at within ⊢
+    obtain ⟨here, above⟩ := earlier (by omega)
+    have t_step := computed (N - (j + 1)) (by omega) (by omega)
+    have kept_step := keeps (N - (j + 1)) (by omega) (by omega)
+    obtain ⟨c_step, d_step⟩ := rescales (N - (j + 1)) (by omega) (by omega)
+    rw [show N - ((j : ℤ) + 1) + 1 = N - j by ring] at t_step kept_step c_step d_step ⊢
+    rw [show N - ((j : ℤ) + 1) + 2 = N - j + 1 by ring] at t_step kept_step d_step
+    refine ⟨?_, here⟩
+    rw [kept_step, here, above, t_step]
+    linear_combination t (N - j) * c_step - t (N - j + 1) * d_step
+intro n first held
+rcases eq_or_lt_of_le (show n ≤ N + 1 by omega) with top | below
+· rw [top]
+  exact ‹kept (N + 1) = w (N + 1) * t (N + 1)›
+· have here := (both (N - n).toNat (by omega)).1
+  rwa [Int.toNat_of_nonneg (by omega), show N - (N - n) = n by ring] at here""",
+    # }}}
+    # {{{ scaling by powers of two
+    "power_of_two_keeps_digits": """rw [Int.toNat_add ‹0 ≤ e› ‹0 ≤ k›]
+push_cast
+rw [pow_add]
+field_simp""",
+    "power_of_two_moves_range": """have low_bound := ‹(2 : Int) ^ (low + k).toNat ≤ |x|›
+have high_bound := ‹|x| < (2 : Int) ^ (high + k).toNat›
+rw [Int.toNat_add ‹0 ≤ low› ‹0 ≤ k›] at low_bound
+rw [Int.toNat_add ‹0 ≤ high› ‹0 ≤ k›] at high_bound
+push_cast at low_bound high_bound ⊢
+have size : (0 : ℝ) < 2 ^ k.toNat := by positivity
+rw [abs_div, abs_of_pos size, le_div_iff₀ size, div_lt_iff₀ size, ← pow_add, ← pow_add]
+exact ⟨low_bound, high_bound⟩""",
     # }}}
 }
 

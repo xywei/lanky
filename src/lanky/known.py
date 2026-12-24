@@ -18,6 +18,8 @@ __all__ = [
     "collect",
     "complex_triangle_inequality",
     "distribute",
+    "downward_recurrence_start",
+    "downward_recurrence_tail",
     "exp_of_a_sum",
     "fiber_exchange",
     "geometric_sum",
@@ -27,6 +29,9 @@ __all__ = [
     "modulus_squared",
     "one_more_block",
     "one_more_term",
+    "power_of_two_keeps_digits",
+    "power_of_two_moves_range",
+    "rescaled_recurrence",
     "rescaled_running_sum",
     "rescaled_running_sum_between",
     "running_sum",
@@ -329,6 +334,143 @@ def fiber_exchange(n: Nat, m: Nat, c: Fn[Fin[n], Fin[m]], y: Fn[Fin[n], Real]) -
     (Mathlib: Finset.sum_fiberwise_of_maps_to).
 
     The scatter of an assembly loop: c[i] is where term i goes.
+    """
+
+
+# }}}
+
+
+# {{{ recurrences that run downward
+
+# All three are about y[n - 1] = a[n] * y[n] - b[n] * y[n + 1], for n from N down to 1.
+
+
+@claim
+def downward_recurrence_tail(
+    N: Nat,
+    a: Fn[Nat, Real],
+    b: Fn[Nat, Real],
+    f: Fn[Nat, Real],
+    t: Fn[Nat, Real],
+    v: Fn[Nat, Real],
+    tail: Fn[Nat, Real],
+    wanted: all(f[n] == a[n + 1] * f[n + 1] - b[n + 1] * f[n + 2] for n in Fin[N]),
+    computed: all(t[n] == a[n + 1] * t[n + 1] - b[n + 1] * t[n + 2] for n in Fin[N]),
+    starts: (t[N] == 1) & (t[N + 1] == 0),
+    rises: (v[0] == 0)
+    & (v[1] == 1)
+    & all(v[n + 2] == a[n + 1] * v[n + 1] - b[n] * v[n] for n in Fin[N]),
+    shrinks: (tail[N + 1] == f[N + 1])
+    & all(tail[n + 1] == b[n + 1] * tail[n + 2] for n in Fin[N]),
+) -> all(t[0] * f[n] - f[0] * t[n] == v[n] * tail[n] for n in Fin[N + 2]):
+    """What a downward recurrence leaves out when it starts from 1 and 0 at index N
+    (Mathlib: linear_combination, by induction on n).
+
+    f is the solution you want and t is what Miller's loop computes. t[n] * f[0] / t[0]
+    differs from f[n] by v[n] * tail[n] / t[0], where tail[n] is the product
+    b[n] * ... * b[N] * f[N + 1]. No size of a or b is assumed: the tail is small where
+    that product is. Olver (1967, J. Res. NBS 71B, eq. 5.01) and Gautschi (1967, SIAM
+    Review 9, eq. 3.15) have the error in other forms. Exact numbers, no rounding.
+    """
+
+
+@claim
+def downward_recurrence_start(
+    N: Nat,
+    last: Nat,
+    tol: Real,
+    a: Fn[Nat, Real],
+    b: Fn[Nat, Real],
+    f: Fn[Nat, Real],
+    t: Fn[Nat, Real],
+    A: Fn[Nat, Real],
+    B: Fn[Nat, Real],
+    V: Fn[Nat, Real],
+    T: Fn[Nat, Real],
+    wanted: all(f[n] == a[n + 1] * f[n + 1] - b[n + 1] * f[n + 2] for n in Fin[N]),
+    computed: all(t[n] == a[n + 1] * t[n + 1] - b[n + 1] * t[n + 2] for n in Fin[N]),
+    starts: (t[N] == 1) & (t[N + 1] == 0),
+    steps: all(
+        (abs(a[n + 1]) <= A[n + 1]) & (abs(b[n + 1]) <= B[n + 1]) for n in Fin[N]
+    ),
+    rises: (V[0] == 0)
+    & (V[1] >= 1)
+    & all(V[n + 2] >= A[n + 1] * V[n + 1] + B[n] * V[n] for n in Fin[N]),
+    shrinks: (T[N + 1] >= abs(f[N + 1]))
+    & all(T[n + 1] >= B[n + 1] * T[n + 2] for n in Fin[N]),
+    before: last <= N,
+    nonzero: t[0] != 0,
+    small: all(V[n] * T[n] <= tol * abs(t[0]) for n in Fin[last + 1]),
+) -> all(abs(f[n] - t[n] * f[0] / t[0]) <= tol for n in Fin[last + 1]):
+    """N is a good start: the downward recurrence gives f[0], ..., f[last] within tol
+    (Mathlib: mul_le_mul, div_le_iff₀).
+
+    A and B bound the sizes of a and b, so one check covers a whole range of points. Two
+    conditions carry it. small: B[n] * ... * B[N] has to beat the growth V[n]. shrinks:
+    f[N + 1] has a known bound. That one names the solution: one that grows with n has no
+    such bound, and a downward loop does not find it. Exact numbers, no rounding.
+    """
+
+
+@claim
+def rescaled_recurrence(
+    N: Nat,
+    a: Fn[Nat, Real],
+    b: Fn[Nat, Real],
+    t: Fn[Nat, Real],
+    w: Fn[Nat, Real],
+    c: Fn[Nat, Real],
+    d: Fn[Nat, Real],
+    kept: Fn[Nat, Real],
+    computed: all(t[n] == a[n + 1] * t[n + 1] - b[n + 1] * t[n + 2] for n in Fin[N]),
+    rescales: all(
+        (c[n + 1] * w[n + 1] == a[n + 1] * w[n]) & (d[n + 1] * w[n + 2] == b[n + 1] * w[n])
+        for n in Fin[N]
+    ),
+    starts: (kept[N] == w[N] * t[N]) & (kept[N + 1] == w[N + 1] * t[N + 1]),
+    keeps: all(kept[n] == c[n + 1] * kept[n + 1] - d[n + 1] * kept[n + 2] for n in Fin[N]),
+) -> all(kept[n] == w[n] * t[n] for n in Fin[N + 2]):
+    """A downward recurrence kept at any scale: with the coefficients a[n] * w[n - 1] / w[n]
+    and b[n] * w[n - 1] / w[n + 1] every value is w[n] times the old one
+    (Mathlib: linear_combination, by induction on n).
+
+    The scale may move at every step, for example to keep the numbers of a loop in range.
+    """
+
+
+# }}}
+
+
+# {{{ scaling by powers of two
+
+# Numbers are counted in units of the smallest one a format has. A number of the format is
+# then m * 2**e, with a whole number m of limited length, the digits, and e >= 0.
+
+
+@claim
+def power_of_two_keeps_digits(m: Int, e: Nat, k: Nat) -> (m * 2 ** (e + k)) / 2**k == m * 2**e:
+    """Scaled down by 2**k, a number keeps its digits m, and only the exponent moves
+    (Mathlib: pow_add).
+
+    The exponent has to have room for it, e + k >= k: 3 / 2 is not a whole number of
+    units. Read from right to left it is scaling up, which always has room below.
+    """
+
+
+@claim
+def power_of_two_moves_range(
+    x: Real,
+    low: Nat,
+    high: Nat,
+    k: Nat,
+    within: (2 ** (low + k) <= abs(x)) & (abs(x) < 2 ** (high + k)),
+) -> (2**low <= abs(x / 2**k)) & (abs(x / 2**k) < 2**high):
+    """Scaled down by 2**k, sizes from 2**(low + k) to 2**(high + k) become sizes from
+    2**low to 2**high (Mathlib: le_div_iff₀, div_lt_iff₀).
+
+    With high == low + 1 for the largest entry of a column, this picks the k that brings
+    that entry to a size from 2**low to 2**(low + 1). power_of_two_keeps_digits says
+    which of the other entries keep all their digits.
     """
 
 

@@ -58,6 +58,11 @@ All notable changes to lanky are recorded here. The format follows
   equation comes with numbers that break it, and one too long to expand is `not settled`.
   With Mathlib, Lean still answers first. `examples/octant_transform.py` shows it on the
   sign and turn tricks of fast multipole codes.
+- **Where a downward recurrence may start.** `lanky.known.downward_recurrence_start` says
+  when Miller's loop, started from 1 and 0 at index N, gives the values you want within a
+  tolerance, for exact numbers. `downward_recurrence_tail` is the exact amount it leaves
+  out. `rescaled_recurrence`, `power_of_two_keeps_digits` and `power_of_two_moves_range`
+  are about scaling by powers of two. Lean proves all five. Rounding is not part of them.
 - **The table of `lanky check` comes with `--table`**, with the notes that followed it.
 - **The documentation starts with what you write and how you run it.** The README opens
   with the CFL condition as a claim you can save and check, and says after that who checks

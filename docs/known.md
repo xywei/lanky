@@ -58,13 +58,13 @@ proved:
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table src/lanky/known.py
 STATUS  EFFECTIVE  BY      WHERE         OWNER                         STATEMENT
 ------  ---------  ------  ------------  ----------------------------  ------------------------------------------
-proved  tested     lean    known.py:48   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
-tested  tested     python  known.py:48   log_of_a_power                the term computes what the annotations ...
+proved  tested     lean    known.py:53   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
+tested  tested     python  known.py:53   log_of_a_power                the term computes what the annotations ...
 ...
-proved  tested     lean    known.py:88   modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
+proved  tested     lean    known.py:93   modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
 ...
 
-56 facts: 28 proved, 28 tested
+66 facts: 33 proved, 33 tested
 ```
 
 You need neither Lean nor Mathlib to use the library. Lean proved each fact
@@ -224,3 +224,20 @@ tested  tested     python  lanky.known       one_more_term  the term computes wh
 
 8 facts: 4 proved, 4 tested
 ```
+
+## Where a downward recurrence starts
+
+Some functions, such as Bessel functions of high order, are computed by a recurrence
+that runs downward, `y[n - 1] = a[n] * y[n] - b[n] * y[n + 1]`. Miller's method starts
+it far up, from 1 and 0, and divides by `y[0]` at the end. How far up? Two facts say it
+for exact numbers:
+
+- `downward_recurrence_tail` is the exact error. The start leaves out
+  `b[n] * ... * b[N]` times the value at `N + 1`, times a growth factor that you
+  compute upward.
+- `downward_recurrence_start` turns it into a check with bounds on `a` and `b`, so that
+  one start serves a whole range of points.
+
+Each asks for a bound on the function you want above the start. That is how it knows
+which solution you mean: the one that grows with `n` has no such bound, and the loop
+does not find it. What rounding adds is a separate question.
