@@ -65,6 +65,24 @@
     "propext"
    ]
   },
+  "downward_recurrence_start": {
+   "statement": "2c4044c37771eb34dca11ac894f07e62c7a06a3aded0f3eec5b688cb36646d57",
+   "proof": "02416c91e4e65285ddddcd5f9c6283979ad99f168d120a3c9db55bf67b826885",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "downward_recurrence_tail": {
+   "statement": "32655d24cca911ec9d13003bbef25db8d4061b33c21001a39da22668c23f1649",
+   "proof": "596e9edaebe6940c855ec7b2719902cb0759a23a3d817cba40b1f7f888b0404e",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
   "exp_of_a_sum": {
    "statement": "f05cc061c83095bf334658a5d366ed85a9f4f232a90559453da6ae994c5ad684",
    "proof": "1b922da8d65fe7f4ca047e0ff498c9e5ea7a9b0f28690ef782bd7f735ebbb178",
@@ -158,6 +176,33 @@
   "one_more_term": {
    "statement": "25320cae1504832c32e6193475930c71bbe10b25c2b29b25b789a440c675b0fe",
    "proof": "337024d9da2f57a85430c139c0e7f51064fbdab6f72f79e38ebd3062100c3be2",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "power_of_two_keeps_digits": {
+   "statement": "a757f398e90ce63a273a130ba9b530a0756c6bc3318c9661517a87225c21682f",
+   "proof": "e734f4b231b7f88209cd7af82582aa1decf724503b06ada19370cf9254525990",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "power_of_two_moves_range": {
+   "statement": "ce76940d2f5390d80f1167d750b5b43bc1a4b72aeac392d318fde30780259908",
+   "proof": "814f6662d5ae5174cfc72e48806e4f08f27ef4e833cb308c41444b81ba83362b",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "rescaled_recurrence": {
+   "statement": "05afcc3b084e16dc50c5d609d5aa05f02ca5e923f68c703872b2e27cc73ec401",
+   "proof": "04ab677cdd03ae731bf35dd14ef8692b3f1a059afb075290951c0546640cf7df",
    "axioms": [
     "Classical.choice",
     "Quot.sound",
