@@ -627,7 +627,7 @@ sumpy's own expansion through order 6, compared with the closed form, which
 ties the claim to the code pytential runs. Without Mathlib the claim for
 every order reads `assumed`. The property tester draws a value at each index it
 visits. None of its sampled families met the coefficient recurrence in this run.
-`line_ode` reads `decided (heuristic)`, by the CAS oracle.
+`line_ode` reads `decided`, by exact algebra.
 
 ### The proof lanky found
 

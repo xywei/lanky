@@ -127,14 +127,14 @@ def test_python_runs_the_demo_and_the_documentation_shows_what_it_prints() -> No
 def test_without_mathlib_the_ode_is_decided_and_the_claim_for_every_order_assumed(
     cas, capsys
 ) -> None:
-    """The ODE decided by the CAS oracle, the claim ``assumed``, sumpy's decided; nothing cited."""
+    """The ODE decided by exact algebra, the claim ``assumed``, sumpy's decided; nothing cited."""
     assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = capsys.readouterr().out
     # a row whose statement is wrapped goes on under it, on lines of its own
     rows = [line for line in printed.splitlines() if not line.startswith(" ")]
     statuses = [_cells(line)[0] for line in rows[2:7]]
     assert statuses == [
-        "decided (heuristic)",
+        "decided",
         "tested",
         "assumed",
         "tested",

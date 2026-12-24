@@ -25,7 +25,7 @@ Run it as ``gauss.py`` and ``pytential_skie.py`` are run, where sumpy imports.
     a wrangler of order ``p`` makes and a kernel of that order can cite,
     proved the same way. Above them is the kernel's harmonicity,
     ``harmonic``, ``proved`` by Lean with Mathlib by the proof written in
-    its body, and ``decided (heuristic)`` by the CAS oracle without it.
+    its body, and ``decided`` by exact algebra without it.
 
 The mathematics. A Taylor expansion of a kernel ``G`` needs every derivative
 ``d^(a+b) G / dx^a dy^b`` with ``a + b`` up to the order. When ``G`` satisfies a

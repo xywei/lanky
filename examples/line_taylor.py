@@ -14,10 +14,10 @@ Run it as ``gauss.py`` and ``sumpy_recurrence.py`` are run, where sumpy imports.
     for every order, are ``proved`` by Lean where Mathlib is installed (see
     :mod:`lanky.mathlib`). Without it, ``line_taylor`` reads ``assumed``,
     since no sampled family met the coefficient recurrence. Without
-    Mathlib, ``line_ode`` and sumpy's own coefficients through ``ORDER`` are
-    ``decided (heuristic)`` by the CAS oracle (the ``cas`` extra), or
-    ``tested`` by the property tester, which evaluates the same equations
-    exactly, without it.
+    Mathlib, ``line_ode`` is ``decided`` by exact algebra. sumpy's own
+    coefficients through ``ORDER`` are ``decided (heuristic)`` by the CAS
+    oracle (the ``cas`` extra), or ``tested`` by the property tester, which
+    evaluates the same equations exactly, without it.
 
 The mathematics. QBX evaluates a layer potential at a target ``t`` on the
 surface through an expansion about a center ``c`` off it. For the 2-D Laplace
