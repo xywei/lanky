@@ -1049,7 +1049,7 @@ def test_a_claim_built_on_a_cited_claim_reads_under_it(tmp_path, capsys) -> None
     assert rows["moves"].is_cited
     assert ledger.support(rows["twice"]).under == (rows["moves"].id,)
     assert ledger.support(rows["below"]).under == ()
-    cli.main(["check", str(path)])
+    cli.main(["check", "--table", str(path)])
     printed = capsys.readouterr().out
     assert "under moves" in next(line for line in printed.splitlines() if " twice " in line)
 
@@ -1317,7 +1317,7 @@ def test_a_refuted_claim_names_the_condition_that_excludes_its_failing_draws(
         "with cfl as (nu, stable)."
     )
     assert fact.provenance["suggestion"] == [line]
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     printed = capsys.readouterr().out.splitlines()
     at = next(index for index, text in enumerate(printed) if text.startswith("REFUTED"))
     assert f"  {line}" in printed[at:]
@@ -1354,12 +1354,12 @@ def upwind_between() -> all(
 # }}}
 
 
-# {{{ the quickstart's example
+# {{{ the documentation's example
 
 
 def _shown(command: str) -> list[str]:
-    """The lines the quickstart shows under ``$ command``, up to the end of its block."""
-    lines = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
+    """The lines the documentation shows under ``$ command``, up to the end of its block."""
+    lines = (ROOT / "docs" / "conditions.md").read_text(encoding="utf-8").splitlines()
     start = lines.index(f"$ {command}")
     shown = []
     for line in lines[start + 1 :]:
@@ -1369,7 +1369,7 @@ def _shown(command: str) -> list[str]:
     return shown
 
 
-def test_the_quickstart_shows_what_the_upwind_example_prints() -> None:
+def test_the_documentation_shows_what_the_upwind_example_prints() -> None:
     printed = subprocess.run(
         [sys.executable, str(ROOT / "examples" / "upwind.py")],
         capture_output=True,
@@ -1379,14 +1379,14 @@ def test_the_quickstart_shows_what_the_upwind_example_prints() -> None:
     assert _shown("uv run python examples/upwind.py") == printed
 
 
-def test_the_quickstart_shows_the_ledger_of_the_upwind_example(capsys, monkeypatch) -> None:
+def test_the_documentation_shows_the_ledger_of_the_upwind_example(capsys, monkeypatch) -> None:
     """The table and its summary, which read the same with core Lean and without Lean."""
     from lanky import cli
 
     monkeypatch.delenv("LANKY_LEAN_MATHLIB", raising=False)
-    assert cli.main(["check", str(ROOT / "examples" / "upwind.py")]) == 0
+    assert cli.main(["check", "--table", str(ROOT / "examples" / "upwind.py")]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
-    shown = _shown("uv run lanky check examples/upwind.py")
+    shown = _shown("uv run lanky check --table examples/upwind.py")
     assert printed[: len(shown)] == shown
 
 

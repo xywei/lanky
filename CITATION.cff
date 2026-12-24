@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use lanky in your work, please cite it with the data below."
 type: software
 title: "lanky"
-abstract: "Python for math you can check. A Lean-hosted proof language, shaped like mypy."
+abstract: "Write mathematics as Python and run it. Statements are tested, decided or proved, and the answer says which."
 authors:
   - name: "The Lanky maintainers"
 version: "0.11.0"

@@ -52,8 +52,8 @@ def _cells(line: str) -> list[str]:
 
 
 def _shown(command: str) -> list[str]:
-    """The lines the quickstart shows under ``$ command``, up to the end of its block."""
-    lines = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
+    """The lines the documentation shows under ``$ command``, up to the end of its block."""
+    lines = (ROOT / "docs" / "lean.md").read_text(encoding="utf-8").splitlines()
     start = lines.index(f"$ {command}")
     shown = []
     for line in lines[start + 1 :]:
@@ -112,7 +112,7 @@ def test_lean_is_left_the_claim_for_every_order_and_not_the_one_through_the_orde
         assert demo.line_taylor.fact().id not in oracle.declines
 
 
-def test_python_runs_the_demo_and_the_quickstart_shows_what_it_prints() -> None:
+def test_python_runs_the_demo_and_the_documentation_shows_what_it_prints() -> None:
     run = subprocess.run(
         [sys.executable, str(DEMO)], capture_output=True, text=True, cwd=ROOT, timeout=600
     )
@@ -128,7 +128,7 @@ def test_without_mathlib_the_ode_is_decided_and_the_claim_for_every_order_assume
     cas, capsys
 ) -> None:
     """The ODE decided by the CAS oracle, the claim ``assumed``, sumpy's decided; nothing cited."""
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = capsys.readouterr().out
     # a row whose statement is wrapped goes on under it, on lines of its own
     rows = [line for line in printed.splitlines() if not line.startswith(" ")]
@@ -205,8 +205,9 @@ def test_with_mathlib_the_ode_and_the_claim_for_every_order_are_proved(
         Status.DECIDED,
         "cas",
     )
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     _same_table(
-        _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py"), printed
+        _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/line_taylor.py"),
+        printed,
     )

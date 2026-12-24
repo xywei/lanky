@@ -151,7 +151,7 @@ def test_a_vacuous_pass_is_assumed_in_the_ledger(tmp_path, oracles, capsys) -> N
     assert fact.provenance["unsatisfied"] == "hypotheses never satisfied in 4000 draws"
     assert not fact.is_vacuous
     assert "assumed" in ledger.render()
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "WARNING vacuous at vacuous.py:7: hypotheses never satisfied in 4000 draws" in printed
     assert "VACUOUS" not in printed
@@ -189,7 +189,7 @@ def test_a_proof_from_inconsistent_hypotheses_is_marked_vacuous(
     assert "2 facts: 1 proved, 1 tested; 1 vacuous" in rendered
 
     out_json = tmp_path / "ledger.json"
-    assert cli.main(["check", path, "--json", str(out_json)]) == 1
+    assert cli.main(["check", "--table", path, "--json", str(out_json)]) == 1
     printed = capsys.readouterr().out
     assert "VACUOUS vacuous at vacuous.py:7: n : Nat | n > 2 and n < 1 |- n == n + 1" in printed
     assert "the hypotheses are inconsistent: proved by stub-kernel" in printed
@@ -210,7 +210,7 @@ def test_a_satisfiable_hypothesis_under_a_proved_goal_carries_no_flag(
     assert not fact.is_vacuous
     assert "unsatisfied" not in fact.provenance
     assert "semantics_disagreement" not in fact.provenance
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "WARNING" not in printed
     assert "VACUOUS" not in printed
@@ -230,7 +230,7 @@ def test_hypotheses_no_oracle_can_refute_leave_a_warning(tmp_path, oracles, caps
     assert fact.status is Status.PROVED
     assert not fact.is_vacuous
     assert fact.provenance["unsatisfied"] == "hypotheses never satisfied in 4000 draws"
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "WARNING vacuous at vacuous.py:7: hypotheses never satisfied in 4000 draws" in printed
     assert "no oracle could show them inconsistent" in printed
@@ -273,7 +273,7 @@ def test_an_axiom_with_inconsistent_hypotheses_is_vacuous(tmp_path, oracles, cap
     assert fact.provenance["vacuous_by"] == "stub-kernel"
     assert fact.provenance["unsatisfied"] == "hypotheses never satisfied in 4000 draws"
     assert fact.provenance["cite"] == "a textbook, with a hypothesis copied down wrong"
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
     printed = capsys.readouterr().out
     assert "assumed (cited) (vacuous)  -" in printed
     assert "VACUOUS miscopied at vacuous.py:7:" in printed
@@ -289,7 +289,7 @@ def test_an_axiom_whose_hypotheses_no_draw_satisfied_is_warned_about(
     assert fact.status is Status.ASSUMED
     assert not fact.is_vacuous
     assert "valid" not in fact.provenance
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "WARNING miscopied at vacuous.py:7: hypotheses never satisfied in 4000 draws" in printed
     # a satisfiable axiom leaves nothing of its sampling behind
@@ -323,7 +323,7 @@ def test_a_goal_no_oracle_can_state_does_not_hide_vacuous_hypotheses(
     (fact,) = claims(check_path(path))
     assert fact.status is Status.ASSUMED
     assert fact.is_vacuous
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
     assert "assumed (vacuous)" in capsys.readouterr().out
 
 
@@ -361,7 +361,7 @@ def test_a_family_with_nowhere_to_put_its_values_is_an_inconsistent_hypothesis(
     )
     (fact,) = claims(check_path(path))
     assert fact.provenance["unsatisfied"] == "hypotheses never satisfied in 4000 draws"
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "WARNING vacuous at vacuous.py:7" in capsys.readouterr().out
     f = Var("f")
     assert has_hypotheses(Forall(((f, Fn[Fin[2], Fin[3]]),), f(0) >= 0))
@@ -391,7 +391,7 @@ def test_a_refinement_that_never_evaluates_is_undecided_not_unsatisfied(
     assert not fact.is_vacuous
     assert "unsatisfied" not in fact.provenance
     assert "cannot be evaluated" in fact.provenance["semantics_undecided"]
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "VACUOUS" not in printed
     assert "WARNING" not in printed
@@ -435,7 +435,7 @@ def test_a_sort_the_tester_cannot_draw_is_not_unsatisfied_hypotheses(
             "no draw could be completed: cannot tabulate a family over Opaque"
         )
         assert fact.provenance["unsampleable"] == 4000
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "WARNING" not in printed
     assert "VACUOUS" not in printed
@@ -460,7 +460,7 @@ def test_inconsistent_hypotheses_over_a_sort_the_tester_cannot_draw_are_vacuous(
     (fact,) = claims(check_path(path))
     assert fact.is_vacuous
     assert "unsatisfied" not in fact.provenance
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
     printed = capsys.readouterr().out
     assert "VACUOUS vacuous at vacuous.py:7" in printed
     assert "  no draw could be completed: cannot tabulate a family over Opaque" in printed
@@ -480,7 +480,7 @@ def test_a_refutation_under_a_stronger_proof_is_recorded(tmp_path, oracles, caps
     assert fact.status is Status.PROVED
     assert "semantics" not in fact.provenance
     assert fact.provenance["semantics_counterexample"]["n"] in (3, 4, 5)
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "SEMANTICS vacuous at vacuous.py:7" in capsys.readouterr().out
 
 
@@ -1285,7 +1285,7 @@ def test_a_file_with_a_goalless_theorem_does_not_import(tmp_path, capsys) -> Non
         '    """No return annotation."""\n',
         encoding="utf-8",
     )
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     printed = capsys.readouterr().out
     assert "could not be imported" in printed
     assert "TypeError: goalless at goalless.py:7: a claim needs a goal" in printed
@@ -1767,7 +1767,7 @@ def test_a_guard_no_draw_passes_leaves_the_fact_assumed(tmp_path, oracles, capsy
     assert fact.decided_by is None
     assert fact.provenance["valid"] == 0
     assert "no draw of Nat passed the guard k > 100" in fact.provenance["untested"]
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "assumed" in capsys.readouterr().out
 
 
@@ -1875,7 +1875,7 @@ def test_a_sampled_universal_that_is_not_asserted_is_never_refuted(
     assert "assumes or denies it" in facts["negated"].provenance["untested"]
     assert "assumes or denies it" in facts["assumed_bound"].provenance["untested"]
     assert "sum over draws is not the sum" in facts["summed"].provenance["untested"]
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "REFUTED" not in capsys.readouterr().out
 
 
@@ -2107,7 +2107,7 @@ def test_a_goal_whose_guard_never_holds_is_warned_about(tmp_path, oracles, capsy
     assert fact.provenance["goal_reached"] == 0
     assert fact.provenance["goal_unreached"] == FLIPPED_WARNING
     assert not fact.is_vacuous
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert f"WARNING flipped at scan_guard.py:7: {FLIPPED_WARNING}" in printed
     assert "no oracle could show it empty, so the goal may be vacuous" in printed
@@ -2139,7 +2139,7 @@ def test_a_proof_of_a_goal_whose_guard_is_empty_is_vacuous(tmp_path, oracles, ca
     assert fact.provenance["goal_unreached"] == FLIPPED_WARNING
     assert "proved (vacuous)  tested     stub-kernel" in ledger.render()
     out_json = tmp_path / "ledger.json"
-    assert cli.main(["check", path, "--json", str(out_json)]) == 1
+    assert cli.main(["check", "--table", path, "--json", str(out_json)]) == 1
     printed = capsys.readouterr().out
     assert "VACUOUS flipped at scan_guard.py:7:" in printed
     assert (
@@ -2161,7 +2161,7 @@ def test_a_goal_guard_no_oracle_can_show_empty_leaves_a_warning(tmp_path, oracle
     assert fact.status is Status.PROVED
     assert not fact.is_vacuous
     assert fact.provenance["goal_unreached"] == FLIPPED_WARNING
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert f"WARNING flipped at scan_guard.py:7: {FLIPPED_WARNING}" in printed
     assert "(vacuous)" not in printed
@@ -2187,7 +2187,7 @@ def test_a_guard_empty_only_for_some_outer_values_is_never_flagged(
     assert not fact.is_vacuous
     assert fact.provenance["goal_reached"] > 0
     assert "goal_unreached" not in fact.provenance
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "WARNING" not in printed
     assert "VACUOUS" not in printed
@@ -2219,7 +2219,7 @@ def test_a_guard_a_point_got_through_at_an_undecided_draw_is_not_empty(
     assert fact.status is Status.TESTED
     assert fact.provenance["undecided"] > 0
     assert fact.provenance["goal_reached"] > 0
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "WARNING" not in capsys.readouterr().out
 
 
@@ -2247,7 +2247,7 @@ def test_a_proof_of_a_universal_goal_is_sampled_for_a_disagreement(
     point = fact.provenance["semantics_counterexample"]
     assert point["i"] >= 1
     assert point["n"] > point["i"]
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert (
         "SEMANTICS vacuous at vacuous.py:7: property-test refutes this statement "
@@ -2279,7 +2279,7 @@ def test_a_proof_over_the_reals_is_not_contradicted_by_rounding(
     assert fact.status is Status.PROVED
     assert "semantics_disagreement" not in fact.provenance
     assert "semantics_counterexample" not in fact.provenance
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "SEMANTICS" not in capsys.readouterr().out
 
 
@@ -2294,7 +2294,7 @@ def test_a_goal_whose_domain_is_always_empty_is_vacuous_too(tmp_path, oracles, c
     assert fact.status is Status.TESTED
     unreached = "the goal's quantifier reached no point of its domain in 200 valid draws"
     assert fact.provenance["goal_unreached"] == unreached
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert f"WARNING vacuous at vacuous.py:7: {unreached}" in capsys.readouterr().out
     oracles(ProvesEverything(), TestOracle())
     (fact,) = claims(check_path(path))
@@ -2302,7 +2302,7 @@ def test_a_goal_whose_domain_is_always_empty_is_vacuous_too(tmp_path, oracles, c
     assert fact.provenance["vacuous"].startswith(
         "the goal's domain is empty wherever the hypotheses hold"
     )
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
 
 
 def test_a_sampled_goal_whose_guard_is_empty_is_vacuous_under_a_proof(
@@ -2328,13 +2328,13 @@ def test_a_sampled_goal_whose_guard_is_empty_is_vacuous_under_a_proof(
     assert shown == ["claim", "goal-guard"]
     assert fact.is_vacuous
     assert "goal_unreached" not in fact.provenance
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
     oracles(TestOracle())
     (fact,) = claims(check_path(path))
     assert fact.status is Status.ASSUMED
     assert "passed the guard" in fact.provenance["untested"]
     assert fact.provenance["goal_reached"] == 0
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "WARNING" not in capsys.readouterr().out
 
 
@@ -2350,7 +2350,7 @@ def test_an_axiom_whose_goal_guard_is_empty_is_vacuous(tmp_path, oracles, capsys
     assert shown == ["goal-guard"]
     assert fact.status is Status.ASSUMED
     assert fact.is_vacuous
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
     assert "assumed (cited) (vacuous)  -" in capsys.readouterr().out
 
 
@@ -2452,7 +2452,7 @@ def test_a_cross_check_hears_a_later_testers_goal_count(tmp_path, oracles, capsy
     assert fact.provenance["vacuous"] == (
         "the goal's guard is empty wherever the hypotheses hold: proved by stub-kernel"
     )
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
     assert "VACUOUS flipped at scan_guard.py:7:" in capsys.readouterr().out
 
 
@@ -2551,7 +2551,7 @@ def test_a_parameterless_theorems_goal_is_read_as_its_goal(tmp_path, oracles, ca
         held = getattr(module, owner)
         assert isinstance(held, Claim)
         assert held.report().reason == facts[owner].provenance["untested"]
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "hypotheses never satisfied" not in printed
     assert "WARNING" not in printed
@@ -2585,7 +2585,7 @@ def test_a_parameterless_theorems_empty_goal_guard_is_the_goals(tmp_path, oracle
     assert nested.provenance["goal_reached"] > 0
     assert "hypotheses" not in shown
     assert shown.count("goal-guard") == 2
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
     printed = capsys.readouterr().out
     assert "VACUOUS closed_flipped at closed.py:7:" in printed
     assert "VACUOUS closed_nested" not in printed
@@ -2733,7 +2733,7 @@ def test_a_guard_the_annotation_would_drop_fails_the_import(tmp_path, capsys) ->
     not import, and the traceback names the ways to keep the condition.
     """
     path = _write(tmp_path, DROPPED_GUARD, "probe_guard.py")
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
     printed = capsys.readouterr().out
     assert "could not be imported" in printed
     assert "SymbolicBoolError: this sum(...) walks a concrete domain" in printed
@@ -2774,7 +2774,7 @@ def test_a_refinement_over_a_sampled_domain_skips_the_draw(tmp_path, oracles, ca
         "Nat & (forall k in Nat. k < n + 100) cannot be evaluated at this draw"
     )
     assert fact.provenance["undecided"] == fact.provenance["samples"]
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "WARNING" not in capsys.readouterr().out
 
 
@@ -2801,7 +2801,7 @@ def test_a_refinement_a_draw_breaks_rejects_that_draw(tmp_path, oracles, capsys)
     (fact,) = claims(check_path(path))
     assert fact.status is Status.ASSUMED
     assert fact.provenance["unsatisfied"] == "hypotheses never satisfied in 200 draws"
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "WARNING refined at refined.py:7" in capsys.readouterr().out
 
     path = _write(
@@ -2898,7 +2898,7 @@ def test_a_pass_on_thin_evidence_says_so_and_stays_tested(tmp_path, oracles, cap
     assert gap.provenance["undecided"] > 0
     assert "reason" not in gap.provenance
     out_json = tmp_path / "ledger.json"
-    assert cli.main(["check", path, "--json", str(out_json)]) == 0
+    assert cli.main(["check", "--table", path, "--json", str(out_json)]) == 0
     printed = capsys.readouterr().out
     assert (
         "\nWARNING exp_neg at thin.py:7: the pass rests on thin evidence: "
@@ -2927,7 +2927,7 @@ def test_a_proof_says_nothing_about_a_thin_sample(tmp_path, oracles, capsys) -> 
     for fact in claims(check_path(path)):
         assert fact.status is Status.PROVED
         assert "reason" not in fact.provenance
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "thin evidence" not in capsys.readouterr().out
 
 
@@ -3005,7 +3005,7 @@ def test_an_ordinary_pass_says_nothing_about_thin_evidence(tmp_path, oracles, ca
     for fact in claims(check_path(path)):
         assert fact.status is Status.TESTED, fact.owner
         assert "reason" not in fact.provenance, fact.owner
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "WARNING" not in capsys.readouterr().out
 
 

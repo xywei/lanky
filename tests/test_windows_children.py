@@ -49,14 +49,14 @@ def test_active_check_and_its_lean_process_tree_end(tmp_path, mode):
     )
     if mode == "parent exit":
         command = subprocess.Popen(
-            [sys.executable, "-m", "lanky.cli", "check", str(slow), str(other)],
+            [sys.executable, "-m", "lanky.cli", "check", "--table", str(slow), str(other)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
     else:
         spec = tmp_path / "spec.json"
         spec.write_text(json.dumps({
             "parent": os.getpid(), "path": sys.path, "argv": sys.argv,
-            "files": [str(slow)], "verbose": False, "facts": False,
+            "files": [str(slow)], "verbose": False, "table": True, "facts": False,
             "results": str(tmp_path / "result.json"),
         }))
         command = cli._start_child(spec)
@@ -99,7 +99,7 @@ def test_background_writer_does_not_hold_up_the_next_root(tmp_path, capsys):
     next_root.write_text("print('next root reached')\n")
     started = time.monotonic()
     try:
-        assert cli.main(["check", str(publisher), str(next_root)]) == 0
+        assert cli.main(["check", "--table", str(publisher), str(next_root)]) == 0
         assert time.monotonic() - started < 30
         before, after = capsys.readouterr().out.split(f"==> {next_root} <==")
         assert "root wrote " + "x" * 90000 in before

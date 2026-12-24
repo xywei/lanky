@@ -241,7 +241,7 @@ def test_every_example_of_79_80_and_88_is_refuted_and_never_proved(
     named = pairs["named"][1].provenance
     assert named["python_answer"].startswith("raises AttributeError")
 
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
     printed = capsys.readouterr().out
     assert printed.count("REFUTED ") == len(FIRST_POINT)
     block = printed.split("REFUTED identity at claims.py:", 1)[1].splitlines()
@@ -428,7 +428,7 @@ def test_a_true_claim_is_proved_as_before_under_a_tested_reading(
         assert "open" not in reading.provenance, owner
     assert _pairs(ledger)["gauss"][1].provenance["draws"] >= CORNERS
     assert _pairs(ledger)["closed"][1].provenance["draws"] == 1
-    assert cli.main(["check", path, "--json", str(tmp_path / "out.json")]) == 0
+    assert cli.main(["check", "--table", path, "--json", str(tmp_path / "out.json")]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].split()[:3] == ["STATUS", "EFFECTIVE", "BY"]
     assert lines[2].split()[:4] == ["proved", "tested", "stub-kernel", "claims.py:10"]
@@ -459,7 +459,7 @@ def test_every_example_reads_its_annotations_faithfully(capsys) -> None:
     readings = [fact for fact in ledger if fact.is_reading]
     assert len(readings) == 8
     assert all(fact.status is Status.ASSUMED for fact in readings)
-    assert cli.main(["check", str(examples / "pytential_skie.py")]) == 0
+    assert cli.main(["check", "--table", str(examples / "pytential_skie.py")]) == 0
     # nothing rests on them, so they add no DECLINED line
     assert "DECLINED jump_S" not in capsys.readouterr().out
 
@@ -1056,7 +1056,7 @@ def test_what_the_snapshot_cannot_copy_leaves_the_reading_assumed(
         assert claim.status is Status.PROVED, owner
         assert ledger.support(claim).under == (reading.id,), owner
     assert sorted(prover.shown) == sorted(named)
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     for owner in named:
         assert f"proved under faithful:{owner}" in printed
@@ -1269,7 +1269,7 @@ def test_an_annotation_that_reads_a_builtin_its_module_binds_otherwise_is_refuse
         r"to .*\.all, and in an annotation lanky reads all as its own universal quantifier",
     ):
         check_path(shadowing)
-    assert cli.main(["check", shadowing]) == 1
+    assert cli.main(["check", "--table", shadowing]) == 1
     printed = capsys.readouterr().out
     assert "could not be imported" in printed
     assert "Leave the builtin all unbound in a module of claims" in printed
@@ -2240,7 +2240,7 @@ def test_a_refutation_over_a_family_of_reals_is_written_as_json(tmp_path) -> Non
         '    """Misread: the table gives 0 for a term, and 1 at x = 0."""\n',
     )
     out = tmp_path / "out.json"
-    assert cli.main(["check", path, "--json", str(out)]) == 1
+    assert cli.main(["check", "--table", path, "--json", str(out)]) == 1
     rows = json.loads(out.read_text(encoding="utf-8"))
     (reading,) = [row for row in rows if row["kind"] == "faithful"]
     assert reading["status"] == "refuted"
@@ -2306,7 +2306,7 @@ def test_a_reading_that_cannot_be_run_is_assumed_and_a_proof_rests_on_it(
     assert "no sampler for Sort(name='Boundary'" in reading.provenance["declined"]
     assert claim.status is Status.PROVED
     assert ledger.support(claim).under == (reading.id,)
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "proved under faithful:opaque" in printed
     assert f"DECLINED opaque at {reading.where}: {reading.statement}" in printed
@@ -2386,17 +2386,17 @@ def test_a_theorem_whose_reading_is_refuted_fails_under_pytest(
 # }}}
 
 
-def test_the_quickstart_shows_what_check_prints_for_a_misread_claim(tmp_path, capsys) -> None:
-    """The quickstart's ``misread.py`` block is a real run, with Lean and without.
+def test_the_documentation_shows_what_check_prints_for_a_misread_claim(tmp_path, capsys) -> None:
+    """The documentation's ``misread.py`` block is a real run, with Lean and without.
 
-    The file is written from the quickstart's own snippet, after the imports
-    ``examples/gauss.py`` has, as the quickstart has a reader write it. No
+    The file is written from the documentation's own snippet, after the imports
+    ``examples/gauss.py`` has, as the documentation has a reader write it. No
     oracle is asked about the claim, so the output is the same either way.
     """
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    doc = (root / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
+    doc = (root / "docs" / "check.md").read_text(encoding="utf-8").splitlines()
     marker = next(index for index, line in enumerate(doc) if "Put this in `misread.py`" in line)
     start = doc.index("```python", marker) + 1
     snippet = "\n".join(doc[start : doc.index("```", start)]) + "\n"
@@ -2405,9 +2405,9 @@ def test_the_quickstart_shows_what_check_prints_for_a_misread_claim(tmp_path, ca
     end = next(index for index, line in enumerate(lines) if line.startswith("@claim"))
     path = tmp_path / "misread.py"
     path.write_text("".join(lines[head:end]) + snippet, encoding="utf-8")
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
-    at = doc.index("$ uv run lanky check misread.py") + 1
+    at = doc.index("$ uv run lanky check --table misread.py") + 1
     shown = []
     for line in doc[at:]:
         if line.startswith(("$ ", "```")):

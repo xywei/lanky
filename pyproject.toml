@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 [project]
 name = "lanky"
 version = "0.11.0"
-description = "Python for math you can check. A Lean-hosted proof language, shaped like mypy."
+description = "Write mathematics as Python and run it. Statements are tested, decided or proved, and the answer says which."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -71,6 +71,8 @@ include = [
     "/examples",
     "/docs",
     "/CHANGELOG.md",
+    "/CITATION.cff",
+    "/CONTRIBUTING.md",
 ]
 
 [dependency-groups]
@@ -107,6 +109,7 @@ select = ["E", "F", "I", "UP", "B"]
 "tests/test_written_chains.py" = ["F821"]
 "tests/test_known.py" = ["F821"]
 "tests/test_exp_bounds.py" = ["F821"]
+"tests/test_release.py" = ["F821"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
