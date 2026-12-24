@@ -208,5 +208,6 @@ def test_with_mathlib_the_ode_and_the_claim_for_every_order_are_proved(
     assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     _same_table(
-        _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py"), printed
+        _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/line_taylor.py"),
+        printed,
     )

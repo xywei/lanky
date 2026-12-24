@@ -432,7 +432,7 @@ def test_the_quickstart_shows_the_ledger_the_demo_prints(cas, capsys) -> None:
     why ``harmonic``'s proof was not checked, which is the machine's.
     """
     shown = without_not_checked(
-        without_lean_line(_shown("uv run lanky check examples/sumpy_recurrence.py"))
+        without_lean_line(_shown("uv run lanky check --table examples/sumpy_recurrence.py"))
     )
     assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
@@ -668,7 +668,9 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
     # and harmonic, proved, and its reading of its annotations, tested (#91)
     assert "7 facts: 1 decided, 4 proved, 2 tested" in printed
     # and that is the table the quickstart shows
-    shown = _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sumpy_recurrence.py")
+    shown = _shown(
+        "LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/sumpy_recurrence.py"
+    )
     printed_lines = [line.rstrip() for line in printed.splitlines()]
     assert len(shown) == len(printed_lines)
     for doc, real in zip(shown, printed_lines, strict=True):
