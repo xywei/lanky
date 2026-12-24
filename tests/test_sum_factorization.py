@@ -184,7 +184,8 @@ def test_with_mathlib_the_sums_are_proved_and_the_quickstart_shows_it(
     assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     if has_radix_plugin:
-        cmd = "LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/sum_factorization.py"
+        cmd = "LANKY_LEAN_MATHLIB=~/mathlib uv run "
+        cmd += "lanky check --table examples/sum_factorization.py"
         shown = _shown(cmd)
         assert len(shown) == len(printed)
         for doc, real in zip(shown, printed, strict=True):
