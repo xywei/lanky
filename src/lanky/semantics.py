@@ -10,7 +10,7 @@ import pymbolic.primitives as prim
 from lanky._term_ops import is_positive_literal as _is_positive_literal
 from lanky.mathlib import project_directory
 from lanky.prelude import FinType, FnType, Refined, Sort
-from lanky.terms import Exists, Forall, Sum, init_args
+from lanky.terms import Exists, Forall, OpaqueCall, Sum, init_args
 
 __all__ = [
     "DIVISION_BY_ZERO",
@@ -73,6 +73,9 @@ def _children(expr: Any) -> tuple[Any, ...]:
 
 def _walk(expr: Any) -> Any:
     yield expr
+    if isinstance(expr, OpaqueCall) and expr.symbol.lean_name is not None:
+        # a function of the library is undefined where its body is
+        yield from _walk(expr.symbol.unfold(*expr.arguments))
     for child in _children(expr):
         yield from _walk(child)
 

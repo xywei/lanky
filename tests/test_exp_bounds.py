@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from lanky import Fin, Fn, Nat, Real, claim, exp, exp_bounds
+from lanky import Fin, Fn, Nat, Real, claim, cos, exp, exp_bounds, pi, sin
 from lanky._cli_report import refutation_lines
+from lanky.cli import main
 from lanky.ledger import Status
 from lanky.oracles.lean import LeanOracle, claim_statement
 from lanky.oracles.test import TestOracle as SamplingOracle
@@ -131,7 +132,7 @@ def _said(theorem):
 def test_a_broken_bound_says_its_number_once():
     lines = _said(_too_close())
     assert sum("0.000335953" in line for line in lines) == 1
-    assert lines[-1].startswith("at x = 0.125, abs(") and lines[-1].endswith("is 0.000335953")
+    assert lines[-1].startswith("at x = 1/8, abs(") and lines[-1].endswith("is 0.000335953")
 
 
 def test_two_sides_that_look_equal_get_more_digits():
@@ -183,6 +184,40 @@ def test_what_is_outside_is_left_alone():
     def open_ended(x: Real, small: 0 <= x) -> 1 + x <= exp(x): ...
 
     assert all(_problem(theorem)[0] is None for theorem in (far, product, open_ended))
+
+
+def test_a_bound_with_sin_or_cos_in_it_is_left_alone():
+    @claim
+    def with_cos(x: Real, given: 0 <= x <= 1) -> cos(x) <= exp(x): ...
+
+    @claim
+    def with_a_product(x: Real, given: 0 <= x <= 1) -> abs(exp(x) * sin(x)) <= 3: ...
+
+    @claim
+    def one_part_with_sin(x: Real, given: 0 <= x <= 1) -> (exp(x) <= 3) & (sin(x) <= x): ...
+
+    @claim
+    def of_cos(x: Real, given: 0 <= x <= 1) -> exp(cos(x)) <= 3: ...
+
+    @claim
+    def with_pi(x: Real, given: 0 <= x <= 1) -> exp(x) <= pi: ...
+
+    @claim
+    def up_to_pi(x: Real, given: 0 <= x <= pi / 4) -> exp(x) <= 3: ...
+
+    claims = (with_cos, with_a_product, one_part_with_sin, of_cos, with_pi, up_to_pi)
+    assert all(_problem(theorem)[0] is None for theorem in claims)
+    # the parts it does read are still read beside a condition it does not
+    @claim
+    def also_below_pi(x: Real, given: 0 <= x <= 1, more: x <= pi) -> exp(x) <= 3: ...
+
+    problem = _problem(also_below_pi)[0]
+    assert (problem.low, problem.high) == (0, 1)
+
+
+def test_the_example_answers_in_one_line(capsys):
+    assert main(["check", "--no-lean", str(EXAMPLE)]) == 0
+    assert capsys.readouterr().out.startswith("fast_exp_is_close is not proved")
 
 
 @pytest.fixture

@@ -30,6 +30,7 @@ from lanky.terms import (
     conjuncts,
     lift,
     render,
+    structurally_equal,
 )
 
 __all__ = [
@@ -1550,6 +1551,10 @@ class _Tracer:
                 line,
                 fix=f"yield {_by_text(result)}",
             )
+        if result is None and self._ends_with_the_goal(path):
+            path.leaf_line = path.order[-1].line
+            path.closings += 1
+            return
         if result is None:
             raise self._unclosed(path, line, "return")
         if isinstance(result, By):
@@ -1560,6 +1565,15 @@ class _Tracer:
             path.closings += 1
             return
         raise self._refused_reason(result, line, "return")
+
+    def _ends_with_the_goal(self, path: _Path) -> bool:
+        """Whether the last line asserts what the claim says, which closes the proof."""
+        return bool(
+            path.events
+            and path.events[-1][0] == "assert"
+            and path.facts
+            and structurally_equal(path.facts[-1], self.goal)
+        )
 
     def _yielded(self, value: Any, path: _Path, line: int | None) -> None:
         self._close(path)

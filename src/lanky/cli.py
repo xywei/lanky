@@ -38,6 +38,7 @@ from lanky._cli_report import (
 from lanky.check import check_path, oracle_env, oracle_lines, source_roots
 from lanky.ledger import Ledger, Status
 from lanky.plugins import registry
+from lanky.terms import NumbersOnly
 
 __all__ = [
     "CheckVerb",
@@ -231,6 +232,10 @@ class CheckVerb:
                 print(f"==> {file} <==")
             try:
                 ledger = check_path(file, verbose=verbose, fact_filter=fact_filter)
+            except NumbersOnly as exc:
+                print(f"lanky check: {exc}")
+                code = 1
+                continue
             except Exception:  # noqa: BLE001 - the file is the user's, so show why
                 print(f"lanky check: {file} could not be imported")
                 print(traceback.format_exc().rstrip())
@@ -544,6 +549,10 @@ class ExplainVerb:
                         verbose=args.verbose and not json_stdout,
                         fact_filter=pre_filter,
                     )
+                except NumbersOnly as exc:
+                    print(f"lanky explain: {exc}")
+                    code = 1
+                    continue
                 except Exception:  # noqa: BLE001 - surface user file import failures
                     print(f"lanky explain: {file} could not be imported")
                     print(traceback.format_exc().rstrip())

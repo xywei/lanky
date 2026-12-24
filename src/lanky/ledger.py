@@ -7,7 +7,10 @@ import json
 import os
 import re
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from decimal import Decimal, localcontext
+from fractions import Fraction
 from typing import Any
 
 __all__ = [
@@ -465,7 +468,11 @@ class Ledger:
         """
         said = fact.provenance
         if fact.status is Status.REFUTED:
-            return f"is false: {_broken(fact)}." if _breaks_at(fact) else "is false."
+            from lanky.definitions import rounded_pi
+
+            instead = rounded_pi(fact.term)
+            broken = f"is false: {_broken(fact)}." if _breaks_at(fact) else "is false."
+            return f"{broken} {instead}" if instead else broken
         if said.get("unfaithful"):
             reading = self._facts.get(str(said.get("faithful")))
             point = reading.provenance.get("counterexample") if reading is not None else None
@@ -597,7 +604,15 @@ def sides(term: Any, point: Any) -> str:
     """The two sides of a claim at the point that breaks it, where it applies a function."""
     import pymbolic.primitives as prim
 
-    from lanky.terms import Elementary, Forall, OpaqueCall, evaluate, free_variables, init_args
+    from lanky.terms import (
+        Elementary,
+        Forall,
+        OpaqueCall,
+        evaluate,
+        exact_reading,
+        free_variables,
+        init_args,
+    )
     from lanky.terms import render as shown
 
     goal = term.body if isinstance(term, Forall) else term
@@ -614,19 +629,39 @@ def sides(term: Any, point: Any) -> str:
     if not applied(goal):
         return ""
     both = (goal.left, goal.right)
-    try:
-        values = [float(evaluate(side, dict(point))) for side in both]
-    except Exception:  # noqa: BLE001 - a line of help is never worth failing a report over
+    for reading in (exact_reading, nullcontext):  # a function of the user's may have floats only
+        try:
+            with reading():
+                values = [_middle(evaluate(side, dict(point))) for side in both]
+            break
+        except Exception:  # noqa: BLE001 - a line of help is never worth failing a report over
+            continue
+    else:
         return ""
-    if f"{values[0]:.17g}" == f"{values[1]:.17g}" and goal.operator != "!=":
-        return ""  # they differ by less than a float shows
-    digits = 6 if f"{values[0]:.6g}" != f"{values[1]:.6g}" else 17
+    digits = 6 if _decimal(values[0], 6) != _decimal(values[1], 6) else 17
+    if _decimal(values[0], 17) == _decimal(values[1], 17) and goal.operator != "!=":
+        return ""  # they differ by less than 17 digits show
     said = " and ".join(
-        f"{shown(side)} is {value:.{digits}g}"
+        f"{shown(side)} is {_decimal(value, digits)}"
         for side, value in zip(both, values, strict=True)
         if applied(side) or free_variables(side)
     )
     return f"at {_point(point)}, {said}" if point else said
+
+
+def _middle(value: Any) -> Fraction:
+    """A real number, or the middle of the enclosure the tester has of it."""
+    from lanky.intervals import Interval
+
+    return Fraction((value.lo + value.hi) / 2 if isinstance(value, Interval) else value)
+
+
+def _decimal(value: Fraction, digits: int) -> str:
+    """``value`` to so many digits, also past those a float has."""
+    if digits < 16:
+        return f"{float(value):.{digits}g}"
+    with localcontext(prec=digits + 5):
+        return f"{Decimal(value.numerator) / Decimal(value.denominator):.{digits}g}"
 
 
 def _status_word(fact: Fact) -> str:

@@ -16,8 +16,18 @@ All notable changes to lanky are recorded here. The format follows
   between them.** Before, only fractions with a denominator up to 4 were drawn, so that a
   claim for `x` from 0 to 1/8 was tested at 0 alone, and a false one could read `tested`.
   Those draws are still made, all of them; the new ones come after.
-- A refuted claim about a named function says its value where it breaks:
-  `at x = 1, exp(x) is 2.7182818284590452`, with as many digits as it takes to see it.
+- **`sin`, `cos` and `pi`**: `from lanky import cos, pi, sin`. In a program they are numbers,
+  and in a claim they are exact, so `sin(x + 2 * pi) == sin(x)` is a claim about pi and not
+  about a float near it. `examples/alternating_current.py` shows them.
+- **A library function is one `def`** in `lanky.functions`: its body gives the value, the error
+  bound the tester needs, the function SymPy has and the form a compiler can fall back on. The
+  test suite has Lean prove that each body is the function Mathlib has by that name.
+- **A proof whose last line is the claim is finished**; it needs no `return by()` after it.
+- **A wrong claim about `exp`, `sin` and the like is reported with its two sides**, as in
+  `at t = 1, cos(t) is 0.540302 and 1 - t**2 / 2 is 0.5`. Two sides that look the same get
+  more digits: `at x = 1, exp(x) is 2.7182818284590452`.
+- **`sin` from `math` or NumPy in a claim is named in one line**, with the import to write
+  instead, and so is the rounded `math.pi` in a claim it makes false.
 - **The facts of `lanky.known` hold without Lean.** Lean proves each one when lanky is
   released, and a plain install says so where it said `tested`. With
   Mathlib, the same check proves it again and says so. A fact whose statement, proof or

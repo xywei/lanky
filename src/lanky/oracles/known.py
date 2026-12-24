@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from lanky.audit import screen
+from lanky.definitions import named
 from lanky.plugins import registry
 
 __all__ = [
@@ -282,6 +283,23 @@ class TableLemmaLibrary:
 #: The built-in lemma library for :mod:`lanky.known`.
 _BUILTIN_LIBRARY = TableLemmaLibrary(MODULE, PROOFS, name=MODULE)
 registry.register_lemma_library(_BUILTIN_LIBRARY)
+
+
+class _DefinitionLibrary:
+    """The proofs that each body of :mod:`lanky.functions` is the function Mathlib has."""
+
+    name = module = "lanky.functions"
+
+    def proof_of(self, fact: Any, /) -> str | None:
+        """The proof of :meth:`lanky.definitions.Definition.agreement`, or ``None``."""
+        identifier, owner = getattr(fact, "id", None), getattr(fact, "owner", None)
+        if identifier != f"claim:{self.module}.{owner}@0":
+            return None
+        found = named(owner)
+        return None if found is None else found.lean_proof
+
+
+registry.register_lemma_library(_DefinitionLibrary())
 
 
 def register_lemma_library(

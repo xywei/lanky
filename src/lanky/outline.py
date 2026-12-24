@@ -38,6 +38,7 @@ from lanky.terms import (
     Elementary,
     Exists,
     Forall,
+    OpaqueCall,
     Sum,
     Var,
     conjuncts,
@@ -881,6 +882,9 @@ def python_source(expr: Any, outer: int = 0) -> str:
         return f"abs({python_source(expr.operand)})"
     if isinstance(expr, Elementary):
         return f"{expr.function}({python_source(expr.argument)})"
+    if isinstance(expr, OpaqueCall):
+        given = f"({', '.join(map(python_source, expr.arguments))})" if expr.arguments else ""
+        return f"{expr.symbol.name}{given}"
     spine = _spine(expr)
     if spine is not None:
         name, arguments = spine
