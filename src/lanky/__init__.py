@@ -1,5 +1,6 @@
-"""lanky: a Python-hosted proof language with Lean 4 as the platform.
+"""lanky: mathematics written as Python, that you can run and check.
 
+Property testing, SymPy, Lean and plug-ins check a statement.
 Annotations are evaluated in a symbolic scope to build terms, and evaluated at
 concrete values as property tests. Top-level exports are loaded lazily (PEP 562)
 so ``import lanky`` stays fast and never pulls in numpy, pymbolic, or oracles

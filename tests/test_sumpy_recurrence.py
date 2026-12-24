@@ -381,8 +381,12 @@ def test_the_ledger_records_what_each_oracle_did(cas) -> None:
 
 
 def _shown(command: str) -> list[str]:
-    """The lines the quickstart shows under ``$ command``, up to the end of its block."""
-    lines = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
+    """The lines the documentation shows under ``$ command``, up to the end of its block."""
+    lines = [
+        line
+        for page in ("computer-algebra.md", "lean.md")
+        for line in (ROOT / "docs" / page).read_text(encoding="utf-8").splitlines()
+    ]
     start = lines.index(f"$ {command}")
     shown = []
     for line in lines[start + 1 :]:
@@ -413,8 +417,8 @@ def _whole_rows(printed: str) -> list[str]:
 
 
 
-def test_the_quickstart_shows_what_python_prints() -> None:
-    """The quickstart's run of the demonstration is a real one, line for line."""
+def test_the_documentation_shows_what_python_prints() -> None:
+    """The documentation's run of the demonstration is a real one, line for line."""
     run = subprocess.run(
         [sys.executable, str(DEMO)], capture_output=True, text=True, cwd=ROOT, timeout=600
     )
@@ -423,8 +427,8 @@ def test_the_quickstart_shows_what_python_prints() -> None:
     assert printed == _shown("uv run python examples/sumpy_recurrence.py")
 
 
-def test_the_quickstart_shows_the_ledger_the_demo_prints(cas, capsys) -> None:
-    """The quickstart's table for the demonstration is the real one, with the CAS oracle on.
+def test_the_documentation_shows_the_ledger_the_demo_prints(cas, capsys) -> None:
+    """The documentation's table for the demonstration is the real one, with the CAS oracle on.
 
     Every column is sized to what it holds, so the rows are compared cell by cell.
     The ``WITHOUT LEAN`` line a machine without Lean prints under the table
@@ -667,7 +671,7 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
     ]
     # and harmonic, proved, and its reading of its annotations, tested (#91)
     assert "7 facts: 1 decided, 4 proved, 2 tested" in printed
-    # and that is the table the quickstart shows
+    # and that is the table the documentation shows
     shown = _shown(
         "LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/sumpy_recurrence.py"
     )

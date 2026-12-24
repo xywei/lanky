@@ -1354,12 +1354,12 @@ def upwind_between() -> all(
 # }}}
 
 
-# {{{ the quickstart's example
+# {{{ the documentation's example
 
 
 def _shown(command: str) -> list[str]:
-    """The lines the quickstart shows under ``$ command``, up to the end of its block."""
-    lines = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
+    """The lines the documentation shows under ``$ command``, up to the end of its block."""
+    lines = (ROOT / "docs" / "conditions.md").read_text(encoding="utf-8").splitlines()
     start = lines.index(f"$ {command}")
     shown = []
     for line in lines[start + 1 :]:
@@ -1369,7 +1369,7 @@ def _shown(command: str) -> list[str]:
     return shown
 
 
-def test_the_quickstart_shows_what_the_upwind_example_prints() -> None:
+def test_the_documentation_shows_what_the_upwind_example_prints() -> None:
     printed = subprocess.run(
         [sys.executable, str(ROOT / "examples" / "upwind.py")],
         capture_output=True,
@@ -1379,7 +1379,7 @@ def test_the_quickstart_shows_what_the_upwind_example_prints() -> None:
     assert _shown("uv run python examples/upwind.py") == printed
 
 
-def test_the_quickstart_shows_the_ledger_of_the_upwind_example(capsys, monkeypatch) -> None:
+def test_the_documentation_shows_the_ledger_of_the_upwind_example(capsys, monkeypatch) -> None:
     """The table and its summary, which read the same with core Lean and without Lean."""
     from lanky import cli
 

@@ -51,8 +51,8 @@ def _cells(line: str) -> list[str]:
 
 
 def _shown(command: str) -> list[str]:
-    """The lines the quickstart shows under ``$ command``, up to the end of its block."""
-    lines = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
+    """The lines the documentation shows under ``$ command``, up to the end of its block."""
+    lines = (ROOT / "docs" / "lean.md").read_text(encoding="utf-8").splitlines()
     start = lines.index(f"$ {command}")
     shown = []
     for line in lines[start + 1 :]:
@@ -155,7 +155,7 @@ def test_the_factors_in_the_wrong_order_are_refuted(tmp_path, demo) -> None:
     assert by_owner["flattening"].provenance["counterexample"]
 
 
-def test_with_mathlib_the_sums_are_proved_and_the_quickstart_shows_it(
+def test_with_mathlib_the_sums_are_proved_and_the_documentation_shows_it(
     mathlib_project, monkeypatch, capsys
 ) -> None:
     """The rearrangements and the flattened coordinates are proved for every size."""
