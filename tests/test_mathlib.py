@@ -2390,15 +2390,15 @@ def test_mathlib_shows_real_hypotheses_inconsistent(
     assert fact.provenance["vacuous_by"] == "lean"
 
 
-def test_a_ring_identity_needs_mathlib(
+def test_a_ring_identity_is_proved_only_with_mathlib(
     mathlib_project: str | None, mathlib_oracle: LeanOracle, monkeypatch
 ) -> None:
-    """``(x + y) ** 2`` expanded is tested in core mode and proved in Mathlib mode."""
+    """``(x + y) ** 2`` expanded is decided in core mode and proved in Mathlib mode."""
     from lanky.check import establish
 
     monkeypatch.delenv("LANKY_LEAN_MATHLIB", raising=False)
     core = establish(binomial.fact())
-    assert (core.status, core.decided_by) == (Status.TESTED, "property-test")
+    assert (core.status, core.decided_by) == (Status.DECIDED, "polynomials")
     monkeypatch.setenv("LANKY_LEAN_MATHLIB", mathlib_project)
     proved = establish(binomial.fact())
     assert (proved.status, proved.decided_by) == (Status.PROVED, "lean")
