@@ -58,13 +58,13 @@ proved:
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table src/lanky/known.py
 STATUS  EFFECTIVE  BY      WHERE         OWNER                         STATEMENT
 ------  ---------  ------  ------------  ----------------------------  ------------------------------------------
-proved  tested     lean    known.py:48   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
-tested  tested     python  known.py:48   log_of_a_power                the term computes what the annotations ...
+proved  tested     lean    known.py:55   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
+tested  tested     python  known.py:55   log_of_a_power                the term computes what the annotations ...
 ...
-proved  tested     lean    known.py:88   modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
+proved  tested     lean    known.py:95   modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
 ...
 
-56 facts: 28 proved, 28 tested
+70 facts: 35 proved, 35 tested
 ```
 
 You need neither Lean nor Mathlib to use the library. Lean proved each fact
@@ -224,3 +224,46 @@ tested  tested     python  lanky.known       one_more_term  the term computes wh
 
 8 facts: 4 proved, 4 tested
 ```
+
+## Places in a buffer
+
+A program that stores many short rows in one long buffer has to know two things:
+no cell falls outside, and no two cells share a place. `lanky.known` says it for the
+common ways to store rows:
+
+| Stored | Stays inside | Every place used exactly once |
+| --- | --- | --- |
+| Rows laid end to end, as in a CSR matrix | `rows_in_bounds` | `rows_covered_once` |
+| Lower triangle, `j <= i`, row after row | `lower_triangle_in_bounds` | `lower_triangle_covered_once` |
+| Upper triangle, `i <= j`, row after row | `upper_triangle_in_bounds` | `upper_triangle_covered_once` |
+| Full blocks, then a remainder | | `blocks_and_a_remainder` |
+
+"Exactly once" is a count. One cell of the triangle is stored at each place:
+
+```python
+@claim
+def lower_triangle_covered_once(
+    size: Nat, place: Nat, in_buffer: place < size * (size + 1) // 2
+) -> sum(1 for i in Fin[size] for j in Fin[i + 1] if i * (i + 1) // 2 + j == place) == 1:
+    """A lower triangle packed row after row fills its buffer: exactly one cell is
+    stored at each place (Mathlib: Finset.card_eq_one, by induction on the rows)."""
+```
+
+The triangle of all `(m, n)` with `0 <= m <= n <= p` has `size = p + 1`. It is a lower
+triangle if `n` is the row, and an upper triangle if `m` is the row.
+
+A full array needs no fact from the library. That its addresses fit in 32 bits is a
+claim you write yourself, and Lean with Mathlib finds the proof alone:
+
+```python
+@claim
+def address_fits_in_int32(
+    i: Nat, j: Nat, rows: Nat, columns: Nat,
+    row: i < rows, column: j < columns, small: rows * columns <= 2**31,
+) -> i * columns + j < 2**31:
+    """The address of a cell of a full array is a 32-bit integer."""
+```
+
+Without `small` the claim is false, and `lanky check` shows sizes where it breaks. These
+claims are about whole numbers. That the program computes them without overflow on the
+way, as in `i * (i + 1)` before it is halved, is a separate question.
