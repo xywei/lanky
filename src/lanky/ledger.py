@@ -526,6 +526,8 @@ class Ledger:
         valid = said.get("valid")
         if fact.status is Status.TESTED and valid:
             points = f"all {valid} points" if valid != 1 else "the one point"
+            if said.get("too_long"):
+                return f"is not settled: too long to expand here, but true at {points} tried here."
             why = f"{said['release_refused']}, but it is " if said.get("release_refused") else ""
             return f"is not proved: {why}true at {points} tried here."
         if fact.status is Status.TESTED:
@@ -564,7 +566,7 @@ class Ledger:
 _SETTLED = (Status.DECIDED, Status.PROVED, Status.CERTIFIED)
 
 #: What a line calls who checked a fact.
-_WHO = {"lean": "Lean", "cas": "SymPy"}
+_WHO = {"lean": "Lean", "cas": "SymPy", "polynomials": "exact algebra"}
 
 
 def _short(owner: str) -> str:

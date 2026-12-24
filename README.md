@@ -90,6 +90,7 @@ prints everything that was checked, with the status in the first column.
 | Status | Checker | Install |
 | --- | --- | --- |
 | `tested` | Property testing: Lanky draws values and evaluates your statement. | included |
+| `decided` | Lanky expands both sides of an equation of polynomials, with exact numbers. | included |
 | `decided (heuristic)` | [SymPy](https://www.sympy.org) simplifies an identity. | `pip install "lanky[cas]"` |
 | `proved` | [Lean](https://lean-lang.org), a proof checker, accepts a proof for every value. | `pip install "lanky[lean]"`, then [set up Lean](https://github.com/xywei/lanky/blob/main/docs/setup.md#set-up-lean-and-mathlib) |
 

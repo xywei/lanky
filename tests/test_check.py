@@ -489,7 +489,7 @@ from lanky.prelude import Nat
 
 
 @claim
-def helper_claim(n: Nat) -> n + 0 == n:
+def helper_claim(n: Nat) -> n + 0 >= n:
     """Collected when the file that imports this module is checked."""
 '''
 
@@ -689,7 +689,7 @@ def _package(tmp_path, name: str, init: str = "") -> tuple:
     mod.write_text(
         header
         + "\nfrom . import helpers\nfrom .helpers import VALUE, helper_claim  # noqa: F401\n\n\n"
-        "@claim\ndef mod_claim(n: Nat) -> n * helpers.VALUE == n + n:\n"
+        "@claim\ndef mod_claim(n: Nat) -> n * helpers.VALUE <= n + n:\n"
         '    """Uses what a relative import brought in."""\n',
         encoding="utf-8",
     )
@@ -874,7 +874,7 @@ print("a line on stderr", file=sys.stderr)
 
 
 @claim
-def own_helper(n: Nat) -> n * helpers.VALUE == VALUE * n:
+def own_helper(n: Nat) -> (n * helpers.VALUE - VALUE * n) ** 2 <= 0:
     """True of the helper next to this file, and of no other."""
 '''
 
@@ -888,7 +888,7 @@ def _rooted(directory, value: int, name: str = "claims"):
     directory.mkdir(parents=True, exist_ok=True)
     (directory / f"{ROOTS_HELPER}.py").write_text(f"VALUE = {value}\n", encoding="utf-8")
     path = directory / f"{name}.py"
-    path.write_text(ROOTED.replace("== VALUE * n", f"== {value} * n"), encoding="utf-8")
+    path.write_text(ROOTED.replace("- VALUE * n", f"- {value} * n"), encoding="utf-8")
     return path
 
 
@@ -994,7 +994,7 @@ from lanky.prelude import Nat
 
 
 @claim
-def reordered(a: Nat, b: Nat, c: Nat) -> a + b + c == c + b + a:
+def reordered(a: Nat, b: Nat, c: Nat) -> a + b + c >= c + b + a:
     """Fits a line of 100 characters, and not one of 40."""
 '''
 
@@ -1017,8 +1017,8 @@ def test_a_childs_ledger_fits_the_terminal_its_parent_prints_to(
         files[-1].write_text(LONG_CLAIM, encoding="utf-8")
     assert cli.main(["check", "--table", *map(str, files)]) == 0
     lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
-    assert lines.count("|- a + b + c == c + b + a") == 2
-    whole = "a : Nat, b : Nat, c : Nat |- a + b + c == c + b + a"
+    assert lines.count("|- a + b + c >= c + b + a") == 2
+    whole = "a : Nat, b : Nat, c : Nat |- a + b + c >= c + b + a"
     assert not any(line.endswith(whole) for line in lines)
 
 
@@ -1511,7 +1511,7 @@ print("child options:", sys.flags.optimize, sys.warnoptions, sorted(sys._xoption
 
 
 @claim
-def reflexive(n: Nat) -> n == n:
+def reflexive(n: Nat) -> n >= n:
     """True."""
 '''
 
@@ -2968,7 +2968,7 @@ def test_two_claims_with_one_id_are_refused_and_fail_the_check(
     path.parent.mkdir()
     path.write_text(FACTORY.replace("K = 1", "K = 0"), encoding="utf-8")
     (fact,) = claims(check_path(path))
-    assert fact.status is Status.TESTED
+    assert fact.status is Status.DECIDED
     assert fact.provenance["duplicate_claims"] == ["n : Nat |- n + 0 == n"]
     assert cli.main(["check", "--table", str(path)]) == 1
     assert "DUPLICATE make.<locals>.lemma at factory.py:10" in capsys.readouterr().out

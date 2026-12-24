@@ -1739,7 +1739,10 @@ def test_identities_rounding_broke_are_tested(tmp_path) -> None:
     from lanky import cli
     from lanky.check import check_path
 
-    assert [fact.status for fact in claims(check_path(str(path)))] == [Status.TESTED, Status.TESTED]
+    assert [fact.status for fact in claims(check_path(str(path)))] == [
+        Status.TESTED,
+        Status.DECIDED,
+    ]
     assert cli.main(["check", "--table", str(path)]) == 0
 
 
