@@ -1188,6 +1188,29 @@ def _make_goal_checker(
     return _check_plain
 
 
+def _stated_intervals(variables: Any, hypotheses: Any) -> dict[str, tuple[Fraction, Fraction]]:
+    """The interval each real variable is kept in, where the hypotheses name both its ends."""
+    from lanky.exp_bounds import interval
+
+    found = {}
+    for name, sort in variables:
+        if isinstance(sort, Sort) and sort.name == "Real":
+            ends = interval(name, hypotheses)
+            if ends is not None:
+                found[name] = ends
+    return found
+
+
+def _hard_points(variables: Any, hypotheses: Any, goal: Any) -> list[Fraction]:
+    """Where a bound on ``exp`` is closest to breaking, to be tried first; often empty."""
+    from lanky.exp_bounds import hard_points, read
+
+    if len(variables) != 1 or getattr(variables[0][1], "name", "") != "Real":
+        return []
+    problem = read(variables[0][0], hypotheses, goal)
+    return [] if problem is None else hard_points(problem)
+
+
 def _sample_draws(
     variables: Any, hypotheses: Any, goal: Any, samples: int, seed: int, budget: _PointBudget
 ) -> TestReport:
@@ -1219,21 +1242,43 @@ def _sample_draws(
     var_specs = tuple(
         (name, sort, maximum if name in limited else MAX_NAT) for name, sort in variables
     )
+    intervals = _stated_intervals(variables, hypotheses)
+    hard = _hard_points(variables, hypotheses, goal)
+
+    def draws() -> Iterator[dict[str, Any]]:
+        """For each draw, the variables that are not drawn from their whole sort.
+
+        The draws every claim gets come in full, whole numbers and simple fractions among
+        them. Points between two stated ends are drawn after them, not in their place.
+        """
+        for point in hard:
+            yield {variables[0][0]: point}
+        for ends in ({}, intervals) if intervals else ({},):
+            wanted = report.valid + samples
+            for _ in range(samples * REJECTION_FACTOR):
+                if report.valid >= wanted:
+                    break
+                yield {
+                    name: low + (high - low) * Fraction(rng.randrange(65), 64)
+                    for name, (low, high) in ends.items()
+                }
+
     undecided_reason = ""
     unsampleable_reason = ""
     decided: dict[str, dict[str, Any]] = {}
     reached: set[str] = set()
     track_distinct = True
-    for _ in range(samples * REJECTION_FACTOR):
-        if report.valid >= samples:
-            break
+    for chosen in draws():
         report.samples += 1
         budget.remaining = DRAW_POINTS
         context: dict[str, Any] = {}
         sampler = sort_sampler(rng, context)
         try:
             for name, sort, max_int in var_specs:
-                context[name] = sample_value(sort, rng, context, name, largest_integer=max_int)
+                if name in chosen:
+                    context[name] = chosen[name]
+                else:
+                    context[name] = sample_value(sort, rng, context, name, largest_integer=max_int)
             if def_plan:
                 _run_definitions(def_plan, context, sorts, sampler)
         except _WalkLimit as exc:

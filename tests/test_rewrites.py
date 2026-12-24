@@ -233,7 +233,7 @@ def test_lanky_check_offers_each_rewrite_to_the_oracles(tmp_path, monkeypatch, c
     assert unknown.decided_by is None
 
     out = tmp_path / "out.json"
-    assert cli.main(["check", str(path), "--json", str(out)]) == 1
+    assert cli.main(["check", "--table", str(path), "--json", str(out)]) == 1
     printed = capsys.readouterr().out
     assert "decided  reverser" in printed
     assert "REFUTED mistaken at rewrites.py:" in printed

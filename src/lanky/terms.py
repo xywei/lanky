@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import builtins
 import cmath
 import dataclasses
@@ -136,6 +137,10 @@ class UndefinedValue(ArithmeticError):
     """Raised when an elementary function is evaluated where Python gives it no value."""
 
 
+class NumbersOnly(TypeError):
+    """A statement applies ``math.sin`` or NumPy's ``sin``, which lanky has under the same name."""
+
+
 class UnorderedComplex(TypeError):
     """An ordering comparison that has no truth value at a complex operand."""
 
@@ -202,6 +207,17 @@ def _intervals() -> Any:
     return intervals
 
 
+class NamedNumber:
+    """A number a statement keeps by its name, as ``pi`` (:mod:`lanky.definitions`)."""
+
+    term: Any
+
+
+def as_term(value: Any) -> Any:
+    """``value``, or the term of a number that has a name."""
+    return value.term if isinstance(value, NamedNumber) else value
+
+
 def conjoin(operands: Iterable[Callable[[], bool]]) -> bool:
     """The conjunction of ``operands``, read three-valued, as Kleene's strong ``and``."""
     pending: Exception | None = None
@@ -264,6 +280,7 @@ def _make_binary(name: str) -> Callable[..., Any]:
     def operation(self: Any, other: Any) -> Any:
         if name == "rpow" and isinstance(other, float):
             other = _fraction_base(other, sys._getframe(1))
+        other = as_term(other)
         result = build(self, other) if isinstance(other, Fraction) else base(self, other)
         if result is NotImplemented:
             return NotImplemented
@@ -380,27 +397,27 @@ class SymbolicMixin:
 
     def __eq__(self, other: Any) -> Comparison:  # type: ignore[override]
         """Build the proposition ``self == other``."""
-        return Comparison(self, "==", other)
+        return Comparison(self, "==", as_term(other))
 
     def __ne__(self, other: Any) -> Comparison:  # type: ignore[override]
         """Build the proposition ``self != other``."""
-        return Comparison(self, "!=", other)
+        return Comparison(self, "!=", as_term(other))
 
     def __lt__(self, other: Any) -> Comparison:
         """Build the proposition ``self < other``."""
-        return Comparison(self, "<", other)
+        return Comparison(self, "<", as_term(other))
 
     def __le__(self, other: Any) -> Comparison:
         """Build the proposition ``self <= other``."""
-        return Comparison(self, "<=", other)
+        return Comparison(self, "<=", as_term(other))
 
     def __gt__(self, other: Any) -> Comparison:
         """Build the proposition ``self > other``."""
-        return Comparison(self, ">", other)
+        return Comparison(self, ">", as_term(other))
 
     def __ge__(self, other: Any) -> Comparison:
         """Build the proposition ``self >= other``."""
-        return Comparison(self, ">=", other)
+        return Comparison(self, ">=", as_term(other))
 
     # }}}
 
@@ -434,7 +451,7 @@ class SymbolicMixin:
 
     def __call__(self, *args: Any) -> Call:
         """Build an application ``self(...)``, the way a family is indexed."""
-        return Call(self, tuple(args))
+        return Call(self, tuple(map(as_term, args)))
 
     def __getitem__(self, index: Any) -> Subscript:
         """Build a subscript ``self[...]``."""
@@ -1084,6 +1101,9 @@ class OpaqueFunction:
     evaluator: Callable[..., Any] | None
     sympy_name: str | None = None
     expand_func: bool = False
+    #: The Lean function this one is, for a function of the library. Without a name it is any
+    #: function of its signature, which a proof has to hold for.
+    lean_name: str | None = None
 
     def _with_frozen_evaluator(self, evaluator: Callable[..., Any]) -> OpaqueFunction:
         """Preserve this declaration's metadata when its callback is snapshotted."""
@@ -1492,7 +1512,7 @@ def sum_(gen: Iterable[Any]) -> Any:
     if not driven.binders:
         _refuse_a_dropped_guard(driven, "sum")
         return builtins.sum(driven.values)
-    return Sum(driven.binders, driven.body, driven.guard)
+    return Sum(driven.binders, as_term(driven.body), driven.guard)
 
 
 def mixed_partial(function: Any, point: Any, x_order: Any, y_order: Any) -> MixedPartial:
@@ -1539,6 +1559,8 @@ def abs_(value: Any) -> Any:
 
 def _extremum(function: str, values: tuple[Any, ...], given: dict[str, Any]) -> Any:
     """``max`` or ``min`` of two or more terms as an :class:`Extremum`; else Python's own."""
+    if reading_annotation():
+        values = tuple(map(as_term, values))
     if len(values) >= 2 and not given and any(
         isinstance(value, prim.ExpressionNode) for value in values
     ):
@@ -1591,6 +1613,8 @@ def _elementary(function: str) -> Callable[[Any], Any]:
     """The function a statement calls to apply one elementary function."""
 
     def apply(value: Any) -> Any:
+        if isinstance(value, NamedNumber):
+            value = value.term if reading_annotation() else float(value)  # type: ignore[arg-type]
         if isinstance(value, prim.ExpressionNode):
             return Elementary(function, value)
         if (
@@ -1774,7 +1798,7 @@ def _needs_a_number(stop: Exception) -> bool:
     """Whether a body stopped because it was given a term where only a number will do.
 
     That is a choice (``if x > 0``), a loop (``range(n)``) or a conversion (``int(x)``,
-    ``math.log(x)``). Any other error is a mistake in the body, and is the reader's to see.
+    ``float(x)``). Any other error is a mistake in the body, and is the reader's to see.
     """
     if not isinstance(stop, TypeError) or isinstance(stop, SymbolicBoolError):
         return True
@@ -1793,11 +1817,16 @@ def _term_names(cls: type) -> set[str]:
 def _kept_by_name(fn: Any, namespace: Any) -> Any:
     """``fn`` as a statement calls it, or ``None`` where its type hints are not all sorts.
 
-    A formula opens up in a statement, as any helper does. A body that needs numbers, such
-    as a loop over the primes up to ``x``, has no term: the statement then keeps the call by
-    its name. The tester computes it with the body, and to Lean it is any function of its
-    type, so nothing is proved from a body that Lean has not seen.
+    This is the one rule for a function the user wrote. A formula opens up in a statement.
+    A body that needs numbers, such as a loop over the primes up to ``x``, has no term: the
+    statement keeps the call by its name. The tester computes it with the body, and to Lean
+    it is any function of its type, so nothing is proved from a body Lean has not seen. A
+    ``math.sin`` in the body is not such a need, since lanky has the function, and is said.
+
+    Only a function of :mod:`lanky.functions` keeps its name and a meaning for Lean
+    (:mod:`lanky.definitions`).
     """
+    from lanky.definitions import numbers_only
     from lanky.prelude import Fn, Sort
 
     if not isinstance(fn, types.FunctionType | functools._lru_cache_wrapper):
@@ -1826,12 +1855,48 @@ def _kept_by_name(fn: Any, namespace: Any) -> Any:
         try:
             return fn(*arguments)
         except (SymbolicBoolError, UnknownVariableError, TypeError) as stop:
-            if not _needs_a_number(stop):
+            if not _needs_a_number(stop) or numbers_only(stop, fn, "") is not None:
                 raise
             return symbol(*arguments)
 
     _KEPT_BY_NAME[fn] = call
     return call
+
+
+_ORDER = (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)
+
+
+class _Chains(ast.NodeTransformer):
+    """Write ``a <= b <= c`` as ``(a <= b) & (b <= c)``, which is what it says.
+
+    Python asks the first link for its truth value, and a symbolic one has none.
+    """
+
+    found = False
+
+    def visit_Compare(self, node: ast.Compare) -> ast.expr:
+        self.generic_visit(node)
+        if len(node.ops) < 2 or not all(isinstance(op, _ORDER) for op in node.ops):
+            return node
+        self.found = True
+        terms = [node.left, *node.comparators]
+        links = [
+            ast.copy_location(ast.Compare(terms[k], [op], [terms[k + 1]]), node)
+            for k, op in enumerate(node.ops)
+        ]
+        whole: ast.expr = links[0]
+        for link in links[1:]:
+            whole = ast.copy_location(ast.BinOp(whole, ast.BitAnd(), link), node)
+        return whole
+
+
+def _compiled(annotation: str) -> Any:
+    """The code of an annotation's text, a chained comparison read as all of its links."""
+    code = compile(annotation, "<string>", "eval")
+    tree = ast.parse(annotation, "<string>", "eval")
+    chains = _Chains()
+    tree = chains.visit(tree)
+    return compile(tree, "<string>", "eval") if chains.found else code
 
 
 def evaluate_annotations(
@@ -1841,6 +1906,7 @@ def evaluate_annotations(
     raw = inspect.get_annotations(fn, eval_str=False)
     namespace = getattr(fn, "__globals__", {})
     scope = Scope(namespace)
+    scope.update({k: v.term for k, v in namespace.items() if isinstance(v, NamedNumber)})
     scope.update(BUILTIN_OVERRIDES)
     parameters = list(inspect.signature(fn).parameters)
     for name in parameters:
@@ -1858,7 +1924,7 @@ def evaluate_annotations(
             continue
         # eval strips the spaces and tabs a string starts with, and compile
         # does not
-        code = compile(annotation.lstrip(" \t"), "<string>", "eval")
+        code = _compiled(annotation.lstrip(" \t"))
         _refuse_a_shadowed_override(fn, name, code, namespace, own)
         for used in _names_in(code) - own - BUILTIN_OVERRIDES.keys():
             if kept := _kept_by_name(namespace.get(used), namespace):
@@ -1875,6 +1941,13 @@ def evaluate_annotations(
                         value = eval(code, scope, None)
                     except Exception:  # noqa: BLE001 - the first refusal is the one to name
                         raise mixed from None
+            except Exception as exc:
+                from lanky.definitions import numbers_only
+
+                said = numbers_only(exc, fn, annotation.lstrip(" \t"))
+                if said is None:
+                    raise
+                raise NumbersOnly(said) from None
         _refuse_a_dim_sort_annotation(fn, name, value, namespace)
         out[name] = value
     return out
@@ -2205,7 +2278,10 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
             return points(self.rec)
         if self.sampler is not None:
             return self.sampler(base)
-        raise ValueError(f"cannot enumerate the binder domain {domain!r}")
+        raise ValueError(
+            f"this speaks of infinitely many values of {domain!r}, so Python cannot compute it; "
+            "lanky check says what is known about it"
+        )
 
     def _admits(self, domain: Any, polarity: Polarity) -> bool:
         """Whether the point just bound is a point of ``domain``."""
@@ -3748,6 +3824,8 @@ def _render(expr: Any, outer: int) -> str:
         return f"{expr.function}({_render(expr.argument, _OR)})"
     if cls is Extremum:
         return f"{expr.function}({', '.join(_render(arg, _OR) for arg in expr.arguments)})"
+    if cls is OpaqueCall and not expr.arguments:
+        return expr.symbol.name
     if cls is OpaqueCall:
         return f"{expr.symbol.name}({', '.join(_render(arg, _OR) for arg in expr.arguments)})"
     if cls is MixedPartial:

@@ -51,8 +51,8 @@ def _cells(line: str) -> list[str]:
 
 
 def _shown(command: str) -> list[str]:
-    """The lines the quickstart shows under ``$ command``, up to the end of its block."""
-    lines = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
+    """The lines the documentation shows under ``$ command``, up to the end of its block."""
+    lines = (ROOT / "docs" / "lean.md").read_text(encoding="utf-8").splitlines()
     start = lines.index(f"$ {command}")
     shown = []
     for line in lines[start + 1 :]:
@@ -155,7 +155,7 @@ def test_the_factors_in_the_wrong_order_are_refuted(tmp_path, demo) -> None:
     assert by_owner["flattening"].provenance["counterexample"]
 
 
-def test_with_mathlib_the_sums_are_proved_and_the_quickstart_shows_it(
+def test_with_mathlib_the_sums_are_proved_and_the_documentation_shows_it(
     mathlib_project, monkeypatch, capsys
 ) -> None:
     """The rearrangements and the flattened coordinates are proved for every size."""
@@ -181,10 +181,11 @@ def test_with_mathlib_the_sums_are_proved_and_the_quickstart_shows_it(
         assert flattening.provenance["lean_side_conditions"]
     else:
         assert (flattening.status, flattening.decided_by) == (Status.TESTED, "property-test")
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     if has_radix_plugin:
-        cmd = "LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sum_factorization.py"
+        cmd = "LANKY_LEAN_MATHLIB=~/mathlib uv run "
+        cmd += "lanky check --table examples/sum_factorization.py"
         shown = _shown(cmd)
         assert len(shown) == len(printed)
         for doc, real in zip(shown, printed, strict=True):

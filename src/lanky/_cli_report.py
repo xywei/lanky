@@ -6,7 +6,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from lanky.ledger import Fact, Ledger, Status
+from lanky.definitions import rounded_pi
+from lanky.ledger import Fact, Ledger, Status, sides
 from lanky.outline import proof_lines, step_lines
 from lanky.plugins import DiagnosticOracle, oracle_availability, registry
 
@@ -565,6 +566,8 @@ def refutation_lines(fact: Fact) -> list[str]:
     reason = provenance.get("reason")
     if _recorded(reason):
         lines.extend(str(reason).splitlines())
+    said = sides(fact.term, provenance.get("counterexample")), rounded_pi(fact.term)
+    lines.extend(line for line in said if line)
     if not lines:
         lines.append("no witness recorded")
     suggestion = provenance.get("suggestion")

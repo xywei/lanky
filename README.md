@@ -1,70 +1,113 @@
-# lanky
+# Lanky
 
-Write a mathematical claim as a Python function and ask Lanky to check it.
-You can run the claim on inputs, collect it with pytest, or ask a proof
-backend to establish it. The result records what was tested, decided, or
-proved and which assumptions each conclusion uses.
+Write mathematics as Python, and run it. A statement is a function. Lanky tells
+you whether it holds, how strong the evidence is, and, when it fails, which
+numbers break it.
 
-## Install
+## Write a statement
 
-In a Python 3.12 or newer environment:
+Moving a wave across a mesh with the upwind scheme is safe only if the time step
+is short enough: the CFL condition. Name the condition, and say what holds
+under it. Save this as `upwind.py`:
+
+```python
+from __future__ import annotations
+
+from lanky import Real, claim, condition
+
+
+@condition
+def cfl(
+    c: Real,
+    dt: Real,
+    h: Real,
+    forward: c >= 0,
+    positive: (dt > 0) & (h > 0),
+    stable: c * dt <= h,
+):
+    """The CFL condition of the upwind scheme for u_t + c u_x = 0, with c >= 0."""
+
+
+with cfl as (c, dt, h, forward, positive, stable):
+
+    @claim
+    def no_new_extremum(u_left: Real, u: Real, rising: u_left <= u) -> (
+        (u_left <= u - c * dt / h * (u - u_left)) & (u - c * dt / h * (u - u_left) <= u)
+    ):
+        """An upwind step keeps each value between its old value and its upwind neighbour."""
+```
+
+The parameters are the variables and the assumptions. The return annotation is
+what you claim.
+
+## Run it
+
+You need Python 3.12 or newer.
 
 ```sh
 python -m pip install lanky
 ```
 
-## Run it
+Start Python in the same directory, and ask at numbers of your own:
 
-The examples live in the repository. From a fresh checkout, try the sum of
-the first `n` integers:
-
-```sh
-git clone https://github.com/xywei/lanky.git
-cd lanky
-uv sync --group dev --python 3.13
-uv run lanky check examples/gauss.py
+```pycon
+>>> from upwind import cfl, no_new_extremum
+>>> no_new_extremum(c=1, dt=0.1, h=0.2, u_left=0, u=1)
+True
+>>> cfl(c=3, dt=0.1, h=0.2)
+False
 ```
 
-The claim's parameter gives the domain and its return annotation gives
-the statement. This snippet runs as-is:
-
-```python
-from __future__ import annotations
-
-from lanky import Fin, Nat, claim
-
-
-@claim
-def gauss(n: Nat) -> 2 * sum(i for i in Fin[n + 1]) == n * (n + 1):
-    ...
-```
-
-For dependent index sizes without `F821` lint warnings (or under eager
-annotations), declare symbolic dimensions with `Dim` / `dims`:
-
-```python
-from lanky import Fin, Fn, Nat, Real, claim, dims
-
-n, m = dims("n m")
-
-
-@claim
-def bounded(a: Fn[Fin[n], Fin[m], Real]) -> n + m >= 0:
-    ...
-```
-
-The same file contains `scan_monotone`, a claim that prefix sums of
-nonnegative counts never decrease. With core Lean installed, its ledger
-shows **proved** for the mathematical statement and **tested** for its
-effective strength. Lean checked the symbolic term. Lanky also sampled
-the original Python annotation to check that it agrees with that term,
-and the proof depends on that reading.
-
-<details>
-<summary>See the ledger with core Lean installed</summary>
+Then let Lanky look for numbers that break it:
 
 ```console
-$ lanky check examples/gauss.py
+$ lanky check upwind.py
+cfl can be met.
+no_new_extremum is not proved: true at all 110 points tried here.
+```
+
+The claim held at every value tried. That is evidence, not a proof. Now allow a time step twice as long: write `c * dt <= 2 * h` in the
+condition.
+
+```console
+$ lanky check upwind.py
+cfl can be met.
+no_new_extremum is false: it breaks at c = 7/2, dt = 1, h = 2, u_left = 1/2 and u = 7/2.
+```
+
+The command then exits with status 1, so it can guard a build. If you use
+pytest, `python -m pytest upwind.py` runs each claim as a test.
+
+The [quickstart](https://github.com/xywei/lanky/blob/main/docs/quickstart.md)
+goes on from here, up to a proof written in Python with `for`, `if` and `assert`.
+
+## Who checks it
+
+Several checkers sit behind one command. You write the same Python for all of
+them, and the answer never says more than was checked. `lanky check --table`
+prints everything that was checked, with the status in the first column.
+
+| Status | Checker | Install |
+| --- | --- | --- |
+| `tested` | Property testing: Lanky draws values and evaluates your statement. | included |
+| `decided (heuristic)` | [SymPy](https://www.sympy.org) simplifies an identity. | `pip install "lanky[cas]"` |
+| `proved` | [Lean](https://lean-lang.org), a proof checker, accepts a proof for every value. | `pip install "lanky[lean]"`, then [set up Lean](https://github.com/xywei/lanky/blob/main/docs/setup.md#set-up-lean-and-mathlib) |
+
+A plug-in can add its own checker. A label never says more than was checked. If
+nothing settled a claim it reads `assumed`, and a claim that rests on something
+weaker is worth no more than that.
+
+Lean does not prove every true claim on its own: `no_new_extremum` stays
+`tested` until someone writes its proof. It does prove `scan_monotone` in
+[gauss.py](https://github.com/xywei/lanky/blob/main/examples/gauss.py),
+which says that the row offsets of a sparse matrix, built by adding up
+nonnegative counts, never decrease.
+
+<details>
+<summary>See the full answer for gauss.py, with Lean installed</summary>
+
+```console
+$ lanky check --table examples/gauss.py
 STATUS  EFFECTIVE  BY             WHERE        OWNER          STATEMENT
 ------  ---------  -------------  -----------  -------------  -------------------------------------------------------------------------
 tested  tested     property-test  gauss.py:31  gauss          n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)
@@ -80,53 +123,37 @@ tested  tested     python         gauss.py:39  scan_monotone  the term computes 
 WITHOUT MATHLIB: gauss is not proved, since only Lean with Mathlib can state it. To have Lean prove it: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```
 
+`proved` is what Lean said about the formula. The `EFFECTIVE` column reads
+`tested` because Lanky compared that formula with your Python only at drawn
+values, and the proof depends on that reading.
+
 </details>
 
-## Common workflows
+## Where to go next
 
-**Check a subset of claims or diagnose failures in one pass:**
-
-```sh
-# Filter claims before dispatching to oracles (fast iteration on large files)
-lanky check examples/online_softmax.py -k sink_step --explain
-
-# Disable Lean or SymPy for quick property-test runs, or fail CI on unproved claims
-lanky check examples/gauss.py --no-lean
-lanky check examples/gauss.py --no-cas
-lanky check examples/gauss.py --strict
-
-# Explain open or refuted obligations across one or more files (text or JSON)
-lanky explain examples/gauss.py examples/upwind.py
-lanky explain examples/gauss.py -k gauss --format json
-```
-
-**Check claims programmatically from Python:**
-
-```python
-import lanky
-
-ledger = lanky.check(gauss)                  # a single @claim
-ledger = lanky.check([gauss, scan_monotone]) # a sequence of @claim / @condition objects
-ledger = lanky.check("examples/gauss.py")    # or a file path
-```
-
-## Explore
-
-| If you want to… | Start here |
+| If you want to | Start here |
 | --- | --- |
-| Run a claim as a property test, find a counterexample, or inspect a Lean proof | [Worked quickstart](https://github.com/xywei/lanky/blob/main/docs/quickstart.md) |
-| Check a finite sum with a proof written in Python | [Sum of cubes](https://github.com/xywei/lanky/blob/main/examples/nicomachus.py) |
-| Prove a kernel's streaming loop exact: FlashAttention's online softmax, split-K merge and attention sinks | [Online softmax](https://github.com/xywei/lanky/blob/main/examples/online_softmax.py) |
-| Read why a bound on a sum over primes gives the Riemann hypothesis, with every definition as Python you can run | [Primes and zeros](https://github.com/xywei/lanky/blob/main/examples/primes_and_zeros.py) |
-| See how a rule engine uses cited mathematical assumptions | [Layer-potential example](https://github.com/xywei/lanky/blob/main/examples/pytential_skie.py) |
-| Add an oracle or expose evidence from another tool | [Plugin evidence](https://github.com/xywei/lanky/blob/main/docs/plugin-evidence.md) |
-| Apply the same ledger to numerical kernels and loop transformations | [Loopty](https://github.com/xywei/loopty) |
+| Learn it in one sitting | [Quickstart](https://github.com/xywei/lanky/blob/main/docs/quickstart.md) |
+| See worked files, from the easiest on | [Examples](https://github.com/xywei/lanky/blob/main/examples/README.md) |
+| Write a proof in Python | [Write a proof](https://github.com/xywei/lanky/blob/main/docs/proofs.md) |
+| Use facts that Lanky already knows | [What Lanky knows](https://github.com/xywei/lanky/blob/main/docs/known.md) |
+| Install Lean, SymPy or Mathlib, or look up a flag | [Setup](https://github.com/xywei/lanky/blob/main/docs/setup.md) |
+| Add a checker of your own | [Plugin evidence](https://github.com/xywei/lanky/blob/main/docs/plugin-evidence.md) |
+| Add a fact, or fix something | [Contributing](https://github.com/xywei/lanky/blob/main/CONTRIBUTING.md) |
+| See what changed | [Changelog](https://github.com/xywei/lanky/blob/main/CHANGELOG.md) |
 
-The base installation supports property tests. For symbolic algebra, Lean,
-and Mathlib setup, see [installation and optional tools](https://github.com/xywei/lanky/blob/main/docs/setup.md).
-For changes between versions, see the [changelog](https://github.com/xywei/lanky/blob/main/CHANGELOG.md).
+## Lanky and Loopty
 
-For the earlier long-form walkthrough, architecture notes, and implementation history, see the [archived project overview](https://github.com/xywei/lanky/blob/491a5b6c96af0b3fabda0a95274ee9a7d1a6cb55/README.md).
+[Loopty](https://github.com/xywei/loopty) is for fast numerical kernels in
+Python. Lanky is for the mathematics.
+
+- **A fact lives in Lanky.** For example: a softmax stays the same when you
+  subtract one number from all scores
+  ([online_softmax.py](https://github.com/xywei/lanky/blob/main/examples/online_softmax.py)).
+- **A method lives in Loopty.** It turns a fact into a faster kernel. For
+  example: walk the scores block by block and subtract the largest one so far.
+
+Loopty uses Lanky. Lanky never imports Loopty and works without it.
 
 ## AI disclosure
 

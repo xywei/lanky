@@ -1,22 +1,29 @@
-"""The quickstart's named conditions and written proof, as a reader writes them, are real runs.
+"""The README's and the documentation's small files, as a reader writes them, are real runs.
 
-The quickstart has a reader write five small files: ``upwind_step.py``, the
-CFL story, red and then green; ``between.py``, the three things a ``with``
-assumes; and ``table.py``, a written proof over tables of integers, which
-core Lean checks. Each file is written here from the quickstart's own
-snippets, and each block the quickstart shows under it is held to what
-``lanky check`` prints: the table, the line that says what the native run
+The README has a reader write ``upwind.py``. The quickstart has
+``upwind_step.py``, the CFL story, red and then green; ``docs/conditions.md``
+has ``between.py``, the three things a ``with`` assumes; and
+``docs/proofs.md`` has ``table.py``, a written proof over tables of integers,
+which core Lean checks. Each file is written here from the page's own
+snippets, and each block the page shows under it is held to what
+``lanky check --table`` prints: the table, the line that says what the native run
 did without Lean, a step written wrong, and each refusal, at its line.
 
 The CFL story, the forms and every refusal read the same with core Lean and
 without it, so they run either way. The proof's ``proved`` row and the
 report of a step that does not follow need Lean, and skip without it, or
 fail where ``LANKY_LEAN_TEST_REQUIRED`` says Lean was promised.
+
+The last tests hold the links between the pages, the old anchors of the
+quickstart and the index of the examples.
 """
 
 from __future__ import annotations
 
+import doctest
 import os
+import re
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -25,18 +32,21 @@ import pytest
 from lanky import cli
 
 ROOT = Path(__file__).resolve().parent.parent
+README = ROOT / "README.md"
 QUICKSTART = ROOT / "docs" / "quickstart.md"
+#: The pages whose blocks the markers below are looked up in, in this order.
+PAGES = (QUICKSTART, *(ROOT / "docs" / name for name in ("conditions.md", "proofs.md")))
 
 
 def _lines() -> list[str]:
-    return QUICKSTART.read_text(encoding="utf-8").splitlines()
+    return [line for page in PAGES for line in page.read_text(encoding="utf-8").splitlines()]
 
 
 def _after(marker: str) -> int:
-    """The index of the first line of the quickstart that contains ``marker``."""
+    """The index of the first line of the pages that contains ``marker``."""
     lines = _lines()
     at = next((index for index, line in enumerate(lines) if marker in line), None)
-    assert at is not None, f"docs/quickstart.md no longer says {marker!r}"
+    assert at is not None, f"the documentation no longer says {marker!r}"
     return at
 
 
@@ -63,18 +73,18 @@ def _console(marker: str) -> list[str]:
 
 
 def _text(anchor: str) -> list[str]:
-    """The text block of the quickstart that holds the line ``anchor``."""
+    """The text block of the pages that holds the line ``anchor``."""
     lines = _lines()
     at = next((i for i, line in enumerate(lines) if line.strip() == anchor.strip()), None)
-    assert at is not None, f"docs/quickstart.md no longer shows {anchor!r}"
+    assert at is not None, f"the documentation no longer shows {anchor!r}"
     start = max(i for i in range(at + 1) if lines[i].strip() == "```text")
     indent = len(lines[start]) - len(lines[start].lstrip())
     end = next(i for i in range(at, len(lines)) if lines[i].strip() == "```")
     return [line[indent:].rstrip() for line in lines[start + 1 : end]]
 
 
-def _check(directory: Path, name: str, source: str, capsys, code: int) -> list[str]:
-    """``lanky check`` on ``source`` written as ``directory/name``, as the lines it prints.
+def _check(directory: Path, name: str, source: str, capsys, code: int, *flags: str) -> list[str]:
+    """``lanky check --table`` on ``source`` written as ``directory/name``, as the lines it prints.
 
     Each file gets a directory of its own, so that no import of one is taken
     for another, and the check has to exit with ``code``.
@@ -82,7 +92,7 @@ def _check(directory: Path, name: str, source: str, capsys, code: int) -> list[s
     directory.mkdir()
     path = directory / name
     path.write_text(source, encoding="utf-8")
-    assert cli.main(["check", str(path)]) == code
+    assert cli.main(["check", *(flags or ("--table",)), str(path)]) == code
     return [line.rstrip() for line in capsys.readouterr().out.splitlines()]
 
 
@@ -161,7 +171,7 @@ def test_the_three_things_a_with_assumes(tmp_path, capsys) -> None:
 
 
 def test_a_claim_with_no_goal_is_refused_naming_condition() -> None:
-    """The quickstart quotes the refusal of a claim with no goal; it is the one raised."""
+    """``docs/proofs.md`` quotes the refusal of a claim with no goal; it is the one raised."""
     from lanky import claim
     from lanky.prelude import Real
 
@@ -173,7 +183,7 @@ def test_a_claim_with_no_goal_is_refused_naming_condition() -> None:
     message = " ".join(str(raised.value).split())
     quoted = message[message.index("a claim needs a goal") :]
     assert quoted.endswith("A named set of assumptions with no goal is a @condition")
-    assert quoted in " ".join(QUICKSTART.read_text(encoding="utf-8").split())
+    assert quoted in " ".join(" ".join(_lines()).split())
 
 
 # }}}
@@ -186,7 +196,7 @@ def _table() -> str:
     return _python("Put this in `table.py`")
 
 
-#: The last case of ``table.py`` as the quickstart has it, which the variants replace.
+#: The last case of ``table.py`` as the page has it, which the variants replace.
 LAST_CASE = (
     "        else:\n"
     "            yield by(recurrence, compressed_taylor.conclusion[a - 2, b + 2], pde)\n"
@@ -229,7 +239,7 @@ def test_a_sign_dropped_is_refuted_at_its_line_with_its_numbers(tmp_path, capsys
 
 
 def test_the_calculation_as_written_holds_at_every_draw(monkeypatch, tmp_path, capsys) -> None:
-    """The calculation the quickstart shows with the sign right is no step written wrong."""
+    """The calculation the page shows with the sign right is no step written wrong."""
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
     source = _variant(LAST_CASE, _python("Python's own chained"))
     printed = _check(tmp_path / "calculation", "table.py", source, capsys, 0)
@@ -245,7 +255,7 @@ def test_a_point_one_cell_off_is_named_with_its_fix(lean, tmp_path, capsys) -> N
     _holds(_console("Every step holds at the draws"), printed)
 
 
-#: Each refusal the quickstart shows: the line it changes in ``table.py``, what it
+#: Each refusal the page shows: the line it changes in ``table.py``, what it
 #: writes there, and a line of the block it shows, which finds the block.
 REFUSALS = {
     "no closing line": (
@@ -271,7 +281,7 @@ REFUSALS = {
     ),
 }
 
-#: The reports the quickstart shows of a citation the proof makes wrong, which
+#: The reports the page shows of a citation the proof makes wrong, which
 #: lanky finds as it compiles the proof for Lean, where Lean is installed.
 WITH_LEAN = {
     "a condition not met": (
@@ -337,6 +347,197 @@ def test_a_claim_that_calls_itself_is_refused_with_n_moved_into_the_for(tmp_path
         _text("UNPROVED nicomachus at nicomachus.py:13: the claim calls itself in its own proof."),
         printed,
     )
+
+
+# }}}
+
+
+# {{{ the README, and the rest of the quickstart
+
+
+def _blocks(page: Path, fence: str) -> list[str]:
+    """Every ``fence`` block of ``page`` that is not indented, as source."""
+    text = page.read_text(encoding="utf-8")
+    return re.findall(rf"^```{fence}\n(.*?)^```$", text, flags=re.MULTILINE | re.DOTALL)
+
+
+def _run_session(page: Path, name: str, source: str, directory: Path, monkeypatch) -> None:
+    """Run every ``pycon`` block of ``page`` beside ``source``, written as ``name``."""
+    directory.mkdir()
+    (directory / name).write_text(source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(directory))
+    module = name.removesuffix(".py")
+    monkeypatch.delitem(sys.modules, module, raising=False)
+    sessions = _blocks(page, "pycon")
+    assert sessions, page
+    try:
+        for text in sessions:
+            test = doctest.DocTestParser().get_doctest(text, {}, page.name, str(page), 0)
+            assert test.examples
+            assert doctest.DocTestRunner(verbose=False).run(test).failed == 0
+    finally:
+        sys.modules.pop(module, None)
+
+
+def test_the_readme_example_is_the_one_in_the_repository() -> None:
+    """The condition and the claim the README opens with are ``examples/upwind.py``'s."""
+    example = (ROOT / "examples" / "upwind.py").read_text(encoding="utf-8")
+    source = _blocks(README, "python")[0]
+    parts = source.split("\n\n\n")
+    condition = next(part for part in parts if part.startswith("@condition"))
+    block, claimed = next(part for part in parts if part.startswith("with ")).split("\n\n", 1)
+    for part in (condition, block, claimed.rstrip("\n")):
+        assert part in example, part
+
+
+def test_the_readme_checks_print_what_it_shows(tmp_path, capsys, monkeypatch) -> None:
+    """``upwind.py`` is tested, and refuted with a time step twice as long; its calls answer."""
+    source = _blocks(README, "python")[0]
+    held, broken = (
+        block.splitlines()[1:]
+        for block in _blocks(README, "console")
+        if block.startswith("$ lanky check upwind.py\n")
+    )
+    _holds(held, _check(tmp_path / "held", "upwind.py", source, capsys, 0, "--no-cas"))
+    assert source.count("c * dt <= h") == 1
+    assert "write `c * dt <= 2 * h` in the\ncondition" in README.read_text(encoding="utf-8")
+    twice = source.replace("c * dt <= h", "c * dt <= 2 * h")
+    _holds(broken, _check(tmp_path / "broken", "upwind.py", twice, capsys, 1, "--no-cas"))
+    _run_session(README, "upwind.py", source, tmp_path / "session", monkeypatch)
+
+
+def test_the_quickstart_calls_answer_as_shown(tmp_path, monkeypatch) -> None:
+    """``cfl(nu=0.5)`` and ``cfl(nu=3)``, beside ``upwind_step.py`` as the reader has it."""
+    _run_session(QUICKSTART, "upwind_step.py", _green(), tmp_path / "session", monkeypatch)
+
+
+def test_the_quickstart_proof_is_the_example_and_its_bad_step_is_found(tmp_path, capsys) -> None:
+    """The proof shown is ``examples/nicomachus.py``'s; ``n**2`` in it is found, without Lean."""
+    source = (ROOT / "examples" / "nicomachus.py").read_text(encoding="utf-8")
+    shown = _python("This one is in `examples/nicomachus.py`")
+    assert shown in source
+    link = "== sum(i**3 for i in Fin[n]) + n**3\n"
+    assert shown.count(link) == source.count(link) == 1
+    wrong = source.replace(link, link.replace("n**3", "n**2"))
+    printed = _check(tmp_path / "wrong", "nicomachus.py", wrong, capsys, 1)
+    _holds(_console("in the second line of the chain"), printed)
+
+
+# }}}
+
+
+# {{{ rows shown of files whose whole table needs Mathlib
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["examples/nicomachus.py", "examples/log_of_the_modulus.py", "src/lanky/known.py"],
+)
+def test_the_rows_of_known_facts_are_at_their_lines(path, monkeypatch, capsys) -> None:
+    """Each row ``docs/known.md`` shows has the place, owner and count the check gives it.
+
+    The status needs Mathlib, and ``tests/test_known.py`` and
+    ``tests/test_nicomachus.py`` hold it there. Where a row is, and whose, does
+    not, and that is what drifts when a line is added to the file.
+    """
+    monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
+    page = (ROOT / "docs" / "known.md").read_text(encoding="utf-8")
+    command = f"$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table {path}\n"
+    shown = page.split(command, 1)[1].split("```", 1)[0].splitlines()
+    assert cli.main(["check", "--table", str(ROOT / path)]) == 0
+    printed = capsys.readouterr().out.splitlines()
+    name = re.escape(Path(path).name)
+    row = re.compile(rf"^\w.*?\s(({name}:\d+|lanky\.known)\s+\w+)\s")
+
+    def places(lines: list[str]) -> list[str]:
+        return [" ".join(m.group(1).split()) for line in lines if (m := row.match(line))]
+
+    assert places(shown)
+    assert set(places(shown)) <= set(places(printed))
+    (count,) = [line.split(":")[0] for line in shown if re.match(r"\d+ facts:", line)]
+    assert any(line.startswith(f"{count}:") for line in printed)
+
+
+def test_a_vacuous_claim_reads_as_shown(lean, tmp_path, capsys) -> None:
+    """``docs/unusual-claims.md``'s ``vacuous.py``, whose hypotheses nothing satisfies."""
+    page = (ROOT / "docs" / "unusual-claims.md").read_text(encoding="utf-8")
+    found = re.search(r"`(def vacuous\([^`]*)`", page)
+    assert found is not None
+    gauss = (ROOT / "examples" / "gauss.py").read_text(encoding="utf-8")
+    head = gauss[gauss.index("from __future__") : gauss.index("@claim")]
+    source = f'{head}@claim\n{found.group(1)}:\n    """Nothing satisfies h."""\n'
+    printed = _check(tmp_path / "vacuous", "vacuous.py", source, capsys, 1)
+    block = next(b for b in page.split("```") if "proved (vacuous)" in b and "STATUS" in b)
+    shown = [line[2:].rstrip() for line in block.splitlines()[1:-1]]
+    assert printed == shown
+
+
+# }}}
+
+
+# {{{ links between the pages
+
+#: Where the repository's own pages are on GitHub, as the README links them.
+MAIN = "https://github.com/xywei/lanky/blob/main/"
+
+#: The headings the quickstart had when it was one long page. Other places link to them.
+OLD_ANCHORS = (
+    "the-file run-it-as-a-program run-it-as-a-test-suite check-it read-the-provenance "
+    "one-reading-of-arithmetic check-the-reading name-a-condition red-then-green what-with-does "
+    "three-things-to-assume two-claims-under-one-condition "
+    "a-condition-in-the-schemes-own-variables take-a-result-on-a-citation "
+    "check-a-derivation-against-what-it-rests-on "
+    "decide-an-identity-with-a-computer-algebra-system prove-it-with-mathlib "
+    "a-claim-for-every-order exchange-finite-sums a-claim-from-an-order-on the-proof-lanky-found "
+    "write-a-proof the-whole-language-on-one-card a-proof-is-a-loop-that-fills-in-a-table "
+    "two-runs-of-one-body when-a-step-fails what-lanky-refuses what-lanky-knows "
+    "a-fact-over-a-family what-to-try-next where-things-are"
+).split()
+
+DOCUMENTS = [
+    README,
+    ROOT / "CONTRIBUTING.md",
+    ROOT / "examples" / "README.md",
+    *sorted((ROOT / "docs").glob("*.md")),
+]
+
+
+def _prose(page: Path) -> str:
+    """The text of ``page`` without its fenced blocks."""
+    text = page.read_text(encoding="utf-8")
+    return re.sub(r"^ *```.*?^ *```$", "", text, flags=re.MULTILINE | re.DOTALL)
+
+
+def _anchors(page: Path) -> set[str]:
+    """The anchors GitHub gives the headings of ``page``, and the ones it writes itself."""
+    text = _prose(page)
+    headings = re.findall(r"^#+ +(.+)$", text, flags=re.MULTILINE)
+    slugs = {re.sub(r"[^\w\- ]", "", h.lower()).strip().replace(" ", "-") for h in headings}
+    return slugs | set(re.findall(r'<a id="([^"]+)">', text))
+
+
+@pytest.mark.parametrize("page", DOCUMENTS, ids=lambda page: str(page.relative_to(ROOT)))
+def test_every_link_to_the_repository_lands(page: Path) -> None:
+    for target in re.findall(r"\]\(([^)\s]+)\)", _prose(page)):
+        link = target.removeprefix(MAIN)
+        if "://" in link:
+            continue
+        name, _, anchor = link.partition("#")
+        base = ROOT if target.startswith(MAIN) else page.parent
+        path = (base / name).resolve() if name else page
+        assert path.exists(), f"{page.name} links to {target}"
+        if anchor:
+            assert anchor in _anchors(path), f"{page.name} links to {target}"
+
+
+def test_old_links_into_the_quickstart_still_land() -> None:
+    assert set(OLD_ANCHORS) <= _anchors(QUICKSTART)
+
+
+def test_the_index_of_the_examples_names_each_file() -> None:
+    index = (ROOT / "examples" / "README.md").read_text(encoding="utf-8")
+    files = {path.name for path in (ROOT / "examples").glob("*.py")}
+    assert set(re.findall(r"\]\((\w+\.py)\)", index)) == files
 
 
 # }}}

@@ -848,7 +848,12 @@ def check(
     no_lean: bool = False,
     no_cas: bool = False,
 ) -> Ledger:
-    """Check a claim, a sequence of claims/facts, or a file path and return its :class:`Ledger`."""
+    """Check a claim, several, a module of them or a file; printed, a line for each claim."""
+    if isinstance(target, types.ModuleType):
+        from lanky.theory import Claim
+
+        named = [value for value in vars(target).values() if isinstance(value, Claim)]
+        target = [claim for claim in named if claim.__module__ == target.__name__]
     with oracle_env(no_lean=no_lean, no_cas=no_cas):
         if isinstance(target, str | os.PathLike):
             return check_path(target, verbose=verbose, fact_filter=fact_filter)

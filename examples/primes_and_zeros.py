@@ -6,9 +6,10 @@ on one sum over primes. This file is about the short rest: why that bound is eno
 takes the bound as given, in the box of part 4, and does not explain it.
 
     python examples/primes_and_zeros.py         prints the tables (a few seconds)
-    lanky check examples/primes_and_zeros.py    checks the four statements marked @claim
+    lanky check examples/primes_and_zeros.py    answers for each statement marked @claim
 
-A @claim reads as a sentence: for the inputs in the brackets, what follows the arrow holds.
+Two of the four, in parts 1 and 4, are taken from that proof and only cited here. The two in
+parts 5 and 6 are checked here. A @claim reads as a sentence: for the inputs in the brackets, what follows the arrow holds.
 """
 
 from __future__ import annotations
@@ -82,10 +83,10 @@ def trend(x):
 
 
 def wave(zero, x):
-    """What the zero, together with its mirror image below the real axis, adds at x.
+    """What the zero b + i*t, together with the zero b - i*t below it, adds at x.
 
-    Its size is x ** (b - 1), where b is the real part of the zero. The imaginary part
-    sets how fast it swings as log(x) grows.
+    Its size is x ** (b - 1), times 2 / |zero * (1 - zero)|, which does not depend on x.
+    The imaginary part t sets how fast it swings as log(x) grows.
     """
     return 2 * (x ** (zero - 1) / (zero * (1 - zero))).real
 
@@ -102,8 +103,9 @@ def wave(zero, x):
 #    30000              0.000045              0.000038
 #
 # So asking where the zeros are is asking how large the waves are. A zero on the line
-# makes a wave of size x ** (-1/2). A zero to its right, b > 1/2, makes one that dies out
-# more slowly, and for large x it stands far above every wave from the line.
+# makes a wave that shrinks like x ** (-1/2). A zero to its right, b > 1/2, makes one that
+# dies out more slowly, and for large x it stands far above any single wave from the line.
+# (Whether many of them together could hide it is the question of part 5.)
 
 
 # ---------------------------------------------------------------------------------------
@@ -115,11 +117,12 @@ def wave(zero, x):
 # as in wave above, so that the many zeros high up matter little.
 #
 # The proof does not bound prime_sum. It filters the primes twice, because the filtered
-# sum is the one its method can reach (18480 and 9239 come from there too):
+# sum is the one its method can reach. (Its deep part also sets 18480 = 16*3*5*7*11 and 9239.)
 #
 #   * keep only n = 1, 18481, 36961, ..., the numbers that leave remainder 1 modulo 18480;
-#   * pick a prime d, and drop n if it leaves the same remainder modulo d as some square
-#     does. That is about half of them. Count the others twice.
+#   * pick a prime d, and drop n if it leaves the same remainder modulo d as the square of
+#     a number that d does not divide. That is about half of them. Count the others twice,
+#     but a multiple of d once.
 
 STEP = 18480
 D = 9239  # the smallest d the proof allows: a prime that is 9239 modulo 18480
@@ -142,7 +145,7 @@ def filtered_sum(x, d=D):
 
 @cache
 def level(d):
-    """filtered_sum(x) - log(x)/3840 settles at a number as x grows. Here it is read at 10**9."""
+    """The number at which filtered_sum(x) - log(x)/3840 settles, read off roughly at 10**9."""
     return filtered_sum(10**9, d) - log(10**9) / 3840
 
 
@@ -160,10 +163,11 @@ def excess(x: Real, d: Nat) -> Real:
 #
 #   * every zero of zeta still adds its wave, now divided by 3840;
 #   * the first filter adds the zeros of relatives of zeta: the same sum with a repeating
-#     pattern of factors, such as 1 - 1/3**s + 1/5**s - 1/7**s + ... Their waves also carry
-#     a plus sign;
-#   * the second filter adds zeros of further functions, which depend on d. Their waves
-#     carry a MINUS sign.
+#     pattern of factors, such as 1 - 1/3**s + 1/5**s - 1/7**s + ... (Dirichlet
+#     L-functions). Their waves also carry a plus sign;
+#   * the second filter adds the zeros of zeta and those relatives with one more factor in
+#     each term: 1 if n passes as a square modulo d, 0 if d divides n, and otherwise -1.
+#     Their waves carry a MINUS sign.
 
 
 # ---------------------------------------------------------------------------------------
@@ -198,7 +202,8 @@ def primes_never_run_far_ahead() -> all(
 #     10000000        0.000537             0.00006               183
 #
 # The smallest n that counts: 258721. Before it, no power of a prime passes both filters, so
-# the first sum is exactly 0. The excess is far below the bound, which is not meant to be close.
+# the first sum is exactly 0. The excess is approximate, since level is, and far below the
+# bound, which is not meant to be close.
 
 
 # ---------------------------------------------------------------------------------------
@@ -224,7 +229,7 @@ def total(f, s):
 # Try it on two waves with b = 3/4. The steady one is x ** (b - 1). The swinging one is
 # x ** (b - 1) * cos(14 * log(x)), as from a zero at height 14. Let s come down to b:
 #
-#     s - b    steady wave    swinging wave    swinging wave, s + 14i in place of s
+#     s - b    steady wave    swinging wave    size, s + 14i in place of s
 #       0.1             10                0                    5
 #      0.05             20                0                   10
 #     0.025             40                0                   20
@@ -244,15 +249,15 @@ def total(f, s):
 #      wave that matters has a plus sign.
 #
 #   b. Let gap(x) = bound(x) - excess(x), with eps < b - 1/2. The box says that gap is never
-#      negative once x is large.
+#      negative once x is large. (Smaller x change the totals by a finite amount only.)
 #
-#   c. Let s come to b + i*t. Our wave is in gap, so the size of total(gap, s) grows without
+#   c. Let s come to b + i*t from the right. Our wave is in gap, so the size of total(gap, s) grows without
 #      limit, as in column 3.
 #
-#   d. Now leave out the turning: take s real, coming down to b. The pushes of gap all point
-#      the same way, so their total is at least as large as with turning. That is the next
-#      claim. So here too the total grows without limit, at b or before s gets there, at
-#      some real r. It is a total of pushes that are not negative, so it goes UP.
+#   d. Now leave out the turning: let s be real. For large x the pushes of gap all point the
+#      same way, so their total is at least as large as with turning. That is the next claim.
+#      So as s comes down, the total first grows without limit at some real r that is at
+#      least b. There it goes UP, since only finitely much of it can be negative.
 
 
 @claim
@@ -265,24 +270,25 @@ def turning_only_cancels(push: Fn[Nat, Complex], n: Nat) -> (
     """
 
 
-#   e. What makes it grow at the real number r? Not a swinging wave, by column 2. It takes a
-#      steady wave, from a zero at r itself, of zeta or of a relative. By (a) that wave has
-#      a plus sign in excess, so a minus sign in gap, and the total goes DOWN without limit.
+#   e. What makes it grow at the real number r? Not a swinging wave, by column 2, nor all the
+#      infinitely many together: this last point is taken from the proof, the table does not
+#      show it. It takes a steady wave, from a zero at r itself, of zeta or of a relative. By
+#      (a) it has a plus sign in excess, so a minus sign in gap, and the total goes DOWN.
 #
 # Up by (d), down by (e): it cannot be both, so there was no such zero. This is why a bound
 # from one side is enough: gap only had to be never negative.
 #
-# (Left out: three things that change the total near r by a finite amount only, namely gap at
-# small x, where it may be negative, bound, and all the other waves together. And r is below
-# 1, so that r * (1 - r) in a wave is positive. Lean has checked these too, see part 7.)
+# (Left out: bound also changes the total near r by a finite amount only. And r is below 1,
+# since zeta and its relatives have no zeros from 1 on, a fact from 1896 that is in Lean's
+# library; so r * (1 - r) in a wave is positive.)
 
 
 # ---------------------------------------------------------------------------------------
 # 6. Both sides
 #
 # So far: no zero of zeta has real part above 1/2. Zeta has a symmetry, known since 1859:
-# if b + i*t is a zero with 0 < b < 1, so is (1 - b) + i*t. A zero left of the line would
-# have a mirror image right of it.
+# if b + i*t is a zero with 0 < b < 1, so is (1 - b) + i*t, its mirror image in the line. A
+# zero left of the line would have its mirror image right of it.
 
 
 @claim
@@ -298,10 +304,11 @@ def only_the_line_is_left(b: Real, zero: b <= 1 / 2, mirror_image: 1 - b <= 1 / 
 #
 #   * The box and riemann_hypothesis are taken from the proof, which is not repeated here
 #     (github.com/leanprover-community/riemann-hypothesis). In primes_and_zeros.lean, next
-#     to this file, Lean confirms that the proof gives both for the functions as they are
-#     defined here, and that the box is enough for riemann_hypothesis, which is the step of
-#     parts 5 and 6. That the functions were copied correctly was checked by eye. The
-#     statements are about the exact zeta and level, the program computes some digits.
+#     to this file, Lean confirms that the proof gives both, and that the box is enough for
+#     riemann_hypothesis, which is the step of parts 5 and 6.
+#   * The Python functions compute approximations: zeta adds 1000 terms, level is read at
+#     10**9. The statements and Lean are about the exact functions. That Lean's definitions
+#     say the same as the Python ones, but exactly, was checked by eye.
 #   * The two short claims of parts 5 and 6 are tried on numbers when you run  lanky check,
 #     and proved if Lean and Mathlib are installed.
 #   * The comments a. to e. were written for people, and no program has checked them. The
@@ -333,7 +340,7 @@ if __name__ == "__main__":
         size = 2 * x ** (b - 1) / abs(zero * (1 - zero)) / 3840
         print(f"{x:8.0e}{size:28.0e}{bound(x, 0.01):28.0e}")
 
-    print("\n    s - b    steady wave    swinging wave    swinging wave, s + 14i in place of s")
+    print("\n    s - b    steady wave    swinging wave    size, s + 14i in place of s")
     for h in (0.1, 0.05, 0.025, 0.0125):
         steady = total(lambda x: x ** (b - 1), b + h)
         alone = total(lambda x: x ** (b - 1) * cos(14 * log(x)), b + h)

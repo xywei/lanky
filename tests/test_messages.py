@@ -141,7 +141,7 @@ def test_lanky_check_names_a_refused_script_under_the_table_and_fails(
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
     path = tmp_path / "pinned.py"
     path.write_text(REFUSED_FILE, encoding="utf-8")
-    assert lanky_main(["check", str(path)]) == 1
+    assert lanky_main(["check", "--table", str(path)]) == 1
     out = capsys.readouterr().out
     line = REFUSED_FILE.splitlines().index("@claim") + 1
     assert (

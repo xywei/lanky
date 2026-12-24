@@ -15,6 +15,7 @@ import pytest
 from lanky import Int, Nat, Real, claim, evaluate, render
 from lanky.lean import claim_statement
 from lanky.oracles.test import TestOracle as SamplingOracle
+from lanky.terms import NumbersOnly
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "primes_and_zeros.py"
 
@@ -103,19 +104,30 @@ def by_whole_part(x: Real) -> Int:
     return int(x)
 
 
-def by_logarithm(x: Real) -> Real:
+def by_float(x: Real) -> Real:
+    return float(x)
+
+
+def by_math(x: Real) -> Real:
     return log(x * x + 1)
 
 
 def test_a_choice_a_loop_and_a_conversion_need_numbers():
     @claim
     def named(x: Real, n: Nat) -> (
-        (by_choice(x) >= 1) & (by_loop(n) >= 1) & (by_whole_part(x) <= n) & (by_logarithm(x) >= 0)
+        (by_choice(x) >= 1) & (by_loop(n) >= 1) & (by_whole_part(x) <= n) & (by_float(x) <= n)
     ): ...
 
     said = render(named.goal)
-    for call in ("by_choice(x)", "by_loop(n)", "by_whole_part(x)", "by_logarithm(x)"):
+    for call in ("by_choice(x)", "by_loop(n)", "by_whole_part(x)", "by_float(x)"):
         assert call in said
+
+
+def test_a_function_lanky_has_is_named_in_a_body_too():
+    with pytest.raises(NumbersOnly, match="log comes from math .* from lanky import log"):
+
+        @claim
+        def refused(x: Real) -> by_math(x) >= 0: ...
 
 
 def test_two_statements_mean_the_same_function():
@@ -163,6 +175,8 @@ def test_the_example():
     waves = sum(page["wave"](0.5 + 1j * t, 1000) for t in page["HEIGHTS"])
     assert abs(primes - waves) < 1e-4
     assert page["turning_only_cancels"](lambda k: 1j**k, 7) is True
+    with pytest.raises(ValueError, match="infinitely many values of Complex"):
+        page["riemann_hypothesis"]()
     assert "excess(x, d)" in render(page["primes_never_run_far_ahead"].goal)
 
 

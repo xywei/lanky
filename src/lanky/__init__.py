@@ -1,5 +1,6 @@
-"""lanky: a Python-hosted proof language with Lean 4 as the platform.
+"""lanky: mathematics written as Python, that you can run and check.
 
+Property testing, SymPy, Lean and plug-ins check a statement.
 Annotations are evaluated in a symbolic scope to build terms, and evaluated at
 concrete values as property tests. Top-level exports are loaded lazily (PEP 562)
 so ``import lanky`` stays fast and never pulls in numpy, pymbolic, or oracles
@@ -78,12 +79,23 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "claim": ("lanky.theory", "claim"),
 }
 
-__all__ = sorted([*(_EXPORTS.keys()), "__version__"])
+
+
+def _library() -> dict[str, object]:
+    """The functions of :mod:`lanky.functions`, by name."""
+    from lanky.definitions import library
+
+    return library()
 
 
 def __getattr__(name: str) -> object:
+    if name == "__all__":
+        return sorted({*_EXPORTS, *_library(), "__version__"})
     target = _EXPORTS.get(name)
     if target is None:
+        if not name.startswith("_") and name in _library():
+            globals()[name] = _library()[name]
+            return globals()[name]
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     mod_name, attr = target
     mod = importlib.import_module(mod_name)
@@ -93,4 +105,4 @@ def __getattr__(name: str) -> object:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(globals()) | set(__getattr__("__all__")))

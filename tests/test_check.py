@@ -74,7 +74,7 @@ def test_oracle_lines_name_the_trust_classes() -> None:
 
 def test_cli_exits_one_on_a_refutation(tmp_path, capsys) -> None:
     out_json = tmp_path / "ledger.json"
-    code = cli.main(["check", write_file(tmp_path), "--json", str(out_json)])
+    code = cli.main(["check", "--table", write_file(tmp_path), "--json", str(out_json)])
     assert code == 1
     printed = capsys.readouterr().out
     assert "REFUTED false_claim" in printed
@@ -87,7 +87,7 @@ def test_cli_exits_one_on_a_refutation(tmp_path, capsys) -> None:
 
 def test_cli_exits_zero_when_nothing_is_refuted(tmp_path, capsys) -> None:
     text = FILE.split("@claim\ndef false_claim")[0]
-    code = cli.main(["check", write_file(tmp_path, text), "--verbose"])
+    code = cli.main(["check", "--table", write_file(tmp_path, text), "--verbose"])
     assert code == 0
     printed = capsys.readouterr().out
     assert "property-test (test): available" in printed
@@ -152,7 +152,7 @@ def test_subtraction_over_nat_is_refuted_with_or_without_lean(
     assert fact.status is Status.REFUTED
     assert fact.decided_by == "property-test"
     assert fact.provenance["counterexample"] == {"n": 0}
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     printed = capsys.readouterr().out
     assert "REFUTED truncated" in printed
     assert "SEMANTICS" not in printed
@@ -188,7 +188,7 @@ def test_cli_exits_one_on_a_false_closed_claim(tmp_path, capsys) -> None:
     path = tmp_path / "closed.py"
     path.write_text(CLOSED, encoding="utf-8")
     out_json = tmp_path / "ledger.json"
-    code = cli.main(["check", str(path), "--json", str(out_json)])
+    code = cli.main(["check", "--table", str(path), "--json", str(out_json)])
     printed = capsys.readouterr().out
     assert code == 1
     assert "REFUTED impossible" in printed
@@ -296,7 +296,7 @@ def test_an_application_outside_its_domain_is_never_proved(tmp_path, capsys) -> 
         '    """One point past the domain f declares."""\n',
         encoding="utf-8",
     )
-    assert cli.main(["check", str(path)]) == 0
+    assert cli.main(["check", "--table", str(path)]) == 0
     assert "assumed" in capsys.readouterr().out
     (fact,) = claims(check_path(path))
     assert fact.status is Status.ASSUMED
@@ -305,7 +305,7 @@ def test_an_application_outside_its_domain_is_never_proved(tmp_path, capsys) -> 
 
 
 def test_a_file_that_does_not_exist_is_a_mistake_in_the_command(capsys) -> None:
-    assert cli.main(["check", "/no/such/file.py"]) == 2
+    assert cli.main(["check", "--table", "/no/such/file.py"]) == 2
     assert "no such file" in capsys.readouterr().out
 
 
@@ -323,7 +323,7 @@ def test_a_missing_file_the_checked_file_opens_is_the_file_failing(tmp_path, cap
         "DATA = (Path(__file__).parent / 'missing-data.json').read_text()\n",
         encoding="utf-8",
     )
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     printed = capsys.readouterr().out
     assert "no such file" not in printed
     assert "could not be imported" in printed
@@ -347,7 +347,7 @@ def test_a_file_that_raises_on_import_fails_the_check(tmp_path, capsys) -> None:
         encoding="utf-8",
     )
     before = len(registry.objects)
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     printed = capsys.readouterr().out
     assert "could not be imported" in printed
     assert "RuntimeError: boom" in printed
@@ -394,7 +394,7 @@ def test_an_oracle_whose_availability_probe_raises_does_not_stop_the_check(
         "ImportError: libdemo.so"
     )
 
-    assert cli.main(["check", write_file(tmp_path), "--verbose"]) == 1
+    assert cli.main(["check", "--table", write_file(tmp_path), "--verbose"]) == 1
     printed = capsys.readouterr().out
     assert "could not be imported" not in printed
     assert "REFUTED false_claim" in printed
@@ -573,7 +573,7 @@ def test_the_cli_checks_a_neighbour_when_it_is_listed(tmp_path, monkeypatch, cap
     out_json = tmp_path / "ledger.json"
     try:
         for files in ([main, helper], [helper, main]):
-            code = cli.main(["check", *map(str, files), "--json", str(out_json)])
+            code = cli.main(["check", "--table", *map(str, files), "--json", str(out_json)])
             printed = capsys.readouterr().out
             assert code == 1  # false_claim
             assert printed.startswith(f"==> {files[0]} <==\n")
@@ -595,7 +595,7 @@ def test_the_cli_checks_a_neighbour_when_it_is_listed(tmp_path, monkeypatch, cap
 
 def test_the_cli_checks_nothing_when_one_of_several_files_is_missing(tmp_path, capsys) -> None:
     path = write_file(tmp_path)
-    assert cli.main(["check", path, str(tmp_path / "absent.py")]) == 2
+    assert cli.main(["check", "--table", path, str(tmp_path / "absent.py")]) == 2
     printed = capsys.readouterr().out
     assert printed == f"lanky check: no such file: {tmp_path / 'absent.py'}\n"
 
@@ -603,7 +603,7 @@ def test_the_cli_checks_nothing_when_one_of_several_files_is_missing(tmp_path, c
 def test_a_file_that_does_not_import_does_not_stop_the_others(tmp_path, capsys) -> None:
     broken = tmp_path / "broken.py"
     broken.write_text("raise RuntimeError('boom')\n", encoding="utf-8")
-    assert cli.main(["check", str(broken), write_file(tmp_path)]) == 1
+    assert cli.main(["check", "--table", str(broken), write_file(tmp_path)]) == 1
     printed = capsys.readouterr().out
     assert "could not be imported" in printed
     assert "REFUTED false_claim" in printed
@@ -617,8 +617,7 @@ def test_the_check_verb_reads_a_namespace_with_one_file(tmp_path, capsys) -> Non
     namespace = argparse.Namespace(file=write_file(tmp_path, text), json=None, verbose=False)
     assert cli.CheckVerb().run(namespace) == 0
     printed = capsys.readouterr().out
-    assert "==>" not in printed
-    assert "2 facts: 2 tested" in printed
+    assert printed == "true_claim is not proved: true at all 200 points tried here.\n"
 
 
 PLAIN = """
@@ -842,7 +841,7 @@ def test_the_cli_checks_twin_packages_in_processes_of_their_own(
     second, _deep = _package(tmp_path / "b", name)
     try:
         assert [fact.owner for fact in claims(check_path(first))] == ["mod_claim"]
-        assert cli.main(["check", str(second), str(first)]) == 0
+        assert cli.main(["check", "--table", str(second), str(first)]) == 0
         printed = capsys.readouterr().out
         assert "could not be imported" not in printed
         assert printed.startswith(f"==> {second} <==\n")
@@ -935,7 +934,7 @@ def test_files_from_two_roots_are_checked_against_their_own_helpers(
     out_json = tmp_path / "ledger.json"
     try:
         for files in ([first, second], [second, first]):
-            code = cli.main(["check", *map(str, files), "--json", str(out_json)])
+            code = cli.main(["check", "--table", *map(str, files), "--json", str(out_json)])
             captured = capsys.readouterr()
             assert "REFUTED" not in captured.out
             assert code == 0
@@ -973,7 +972,7 @@ def test_each_root_is_checked_in_one_process_of_its_own(tmp_path, monkeypatch, c
     y = _rooted(tmp_path / "b", 2, "y")
     z = _rooted(tmp_path / "a", 1, "z")
     try:
-        assert cli.main(["check", str(x), str(y), str(z), "--verbose"]) == 0
+        assert cli.main(["check", "--table", str(x), str(y), str(z), "--verbose"]) == 0
         printed = capsys.readouterr().out
         headings = [line for line in printed.splitlines() if line.startswith("==> ")]
         assert headings == [f"==> {x} <==", f"==> {z} <==", f"==> {y} <=="]
@@ -1016,7 +1015,7 @@ def test_a_childs_ledger_fits_the_terminal_its_parent_prints_to(
         (tmp_path / root).mkdir()
         files.append(tmp_path / root / "long.py")
         files[-1].write_text(LONG_CLAIM, encoding="utf-8")
-    assert cli.main(["check", *map(str, files)]) == 0
+    assert cli.main(["check", "--table", *map(str, files)]) == 0
     lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
     assert lines.count("|- a + b + c == c + b + a") == 2
     whole = "a : Nat, b : Nat, c : Nat |- a + b + c == c + b + a"
@@ -1036,7 +1035,7 @@ def test_files_of_one_root_are_checked_in_this_process(tmp_path, monkeypatch, ca
     x = _rooted(tmp_path / "a", 1, "x")
     z = _rooted(tmp_path / "a", 1, "z")
     try:
-        assert cli.main(["check", str(x), str(z)]) == 0
+        assert cli.main(["check", "--table", str(x), str(z)]) == 0
         printed = capsys.readouterr().out
         assert _pids(printed) == [os.getpid(), os.getpid()]
         assert printed.count("2 facts: 2 tested") == 2
@@ -1063,7 +1062,7 @@ def test_a_root_whose_process_stops_is_reported_and_the_others_checked(
     stops.write_text("raise SystemExit(3)\n", encoding="utf-8")
     good = _rooted(tmp_path / "b", 2)
     try:
-        assert cli.main(["check", str(stops), str(good)]) == 1
+        assert cli.main(["check", "--table", str(stops), str(good)]) == 1
         printed = capsys.readouterr().out
         assert (
             f"lanky check: the process checking {stops} stopped with exit code 3 "
@@ -1092,7 +1091,7 @@ def test_a_root_whose_process_cannot_start_is_reported(tmp_path, monkeypatch, ca
     first = _rooted(tmp_path / "a", 1)
     second = _rooted(tmp_path / "b", 2)
     try:
-        assert cli.main(["check", str(first), str(second)]) == 1
+        assert cli.main(["check", "--table", str(first), str(second)]) == 1
         printed = capsys.readouterr().out
         assert printed.startswith(
             f"lanky check: could not start a process to check {first}: no processes left\n\n"
@@ -1140,7 +1139,7 @@ def test_exit_codes_and_json_merge_across_roots(tmp_path, monkeypatch, capsys) -
     out_json = tmp_path / "ledger.json"
     alone = tmp_path / "alone.json"
     try:
-        assert cli.main(["check", str(good), str(bad), str(broken), "--json", str(out_json)]) == 1
+        assert cli.main(["check", "--table", str(good), str(bad), str(broken), "--json", str(out_json)]) == 1  # noqa: E501
         printed = capsys.readouterr().out
         assert printed.count("2 facts: 2 tested") == 1
         assert printed.count("2 facts: 1 refuted, 1 tested") == 1
@@ -1155,12 +1154,12 @@ def test_exit_codes_and_json_merge_across_roots(tmp_path, monkeypatch, capsys) -
         # each file's claim and its reading, in the order the ledgers were printed
         for file, entries in zip((good, bad), (data[:2], data[2:]), strict=True):
             sys.modules.pop(ROOTS_HELPER, None)
-            cli.main(["check", str(file), "--json", str(alone)])
+            cli.main(["check", "--table", str(file), "--json", str(alone)])
             assert json.loads(alone.read_text(encoding="utf-8")) == entries
 
-        assert cli.main(["check", str(broken), str(good)]) == 1
+        assert cli.main(["check", "--table", str(broken), str(good)]) == 1
         other = _rooted(tmp_path / "other", 2)
-        assert cli.main(["check", str(good), str(other)]) == 0
+        assert cli.main(["check", "--table", str(good), str(other)]) == 0
     finally:
         sys.modules.pop(ROOTS_HELPER, None)
 
@@ -1184,7 +1183,7 @@ def test_a_child_may_print_what_this_process_cannot_encode(tmp_path, monkeypatch
     out = io.TextIOWrapper(io.BytesIO(), encoding="ascii", newline="")
     monkeypatch.setattr(sys, "stdout", out)
     try:
-        assert cli.main(["check", str(accented), str(good)]) == 0
+        assert cli.main(["check", "--table", str(accented), str(good)]) == 0
         out.flush()
         printed = out.buffer.getvalue().decode("ascii")
         assert "caf\\xe9\n" in printed
@@ -1493,7 +1492,7 @@ def _lanky_check(tmp_path, *files, options=(), **popen):
     for name in ("PYTHONOPTIMIZE", "PYTHONWARNINGS", "PYTHONDEVMODE", "PYTHONINTMAXSTRDIGITS"):
         env.pop(name, None)
     return subprocess.Popen(
-        [sys.executable, *options, "-m", "lanky.cli", "check", *map(str, files)],
+        [sys.executable, *options, "-m", "lanky.cli", "check", "--table", *map(str, files)],
         cwd=tmp_path,
         env=env,
         **popen,
@@ -1664,7 +1663,7 @@ def test_a_process_a_checked_file_leaves_running_does_not_hold_the_check_up(
     good = _rooted(tmp_path / "b", 2)
     started = time.monotonic()
     try:
-        assert cli.main(["check", str(leaves), str(good)]) == 0
+        assert cli.main(["check", "--table", str(leaves), str(good)]) == 0
         assert time.monotonic() - started < 30
         printed = capsys.readouterr().out
         assert "left one running\n" in printed
@@ -1719,7 +1718,7 @@ def test_a_process_that_keeps_writing_does_not_hold_the_check_up(
     good = _rooted(tmp_path / "b", 2)
     started = time.monotonic()
     try:
-        assert cli.main(["check", str(writes), str(good)]) == 0
+        assert cli.main(["check", "--table", str(writes), str(good)]) == 0
         assert time.monotonic() - started < 20
         printed = capsys.readouterr().out
         before, after = printed.split(f"==> {good} <==\n")
@@ -1806,7 +1805,7 @@ def _refuted(**provenance) -> Fact:
 
 def _block(capsys, fact: Fact) -> list[str]:
     """The lines ``lanky check`` prints under the fact's ``REFUTED`` line."""
-    assert cli.CheckVerb._report(Ledger([fact])) is True
+    assert cli.CheckVerb._report(Ledger([fact]), table=True) is True
     printed = capsys.readouterr().out
     head = "REFUTED claim at claims.py:7: n : Nat |- n == n + 1"
     assert head in printed
@@ -1929,7 +1928,7 @@ def _left(status: Status = Status.ASSUMED, kind: str = "claim", **provenance) ->
 
 def _declined_block(capsys, fact: Fact) -> list[str] | None:
     """The lines under the fact's ``DECLINED`` line, or ``None`` when there is no such line."""
-    assert cli.CheckVerb._report(Ledger([fact])) is (fact.status is Status.REFUTED)
+    assert cli.CheckVerb._report(Ledger([fact]), table=True) is (fact.status is Status.REFUTED)
     printed = capsys.readouterr().out
     head = "DECLINED claim at claims.py:9: verdict(eta*I + D)"
     if head not in printed:
@@ -2027,7 +2026,7 @@ def test_lanky_check_prints_a_decline_and_exits_zero(tmp_path, monkeypatch, caps
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
     monkeypatch.setattr(registry, "oracles", [*registry.oracles, _DecliningOracle()])
     path = write_file(tmp_path, DECLINES)
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "DECLINED opaque at claims.py:" in printed
     assert "\n  stand-in: outside its fragment\n" in printed
@@ -2054,7 +2053,7 @@ def test_each_oracle_that_declined_is_named_under_the_table(tmp_path, monkeypatc
     (fact,) = claims(check_path(path))
     assert fact.status is Status.ASSUMED
     assert fact.provenance["declined"] == ["solver: outside its fragment", "rules: no rule applies"]
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     block = printed.split("DECLINED opaque at claims.py:", 1)[1].splitlines()
     assert block[1:3] == ["  solver: outside its fragment", "  rules: no rule applies"]
@@ -2143,7 +2142,7 @@ def test_a_free_name_is_declined_by_the_tester_and_named(tmp_path, capsys) -> No
         assert fact.provenance["declined"].startswith(_mentions(names)), fact.provenance
     later = by_owner["drawn_later"]
     assert (later.status, later.decided_by) == (Status.TESTED, "property-test")
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     for owner, names in declined:
         block = printed.split(f"DECLINED {owner} at claims.py:", 1)[1].splitlines()
@@ -2233,7 +2232,7 @@ def test_an_oracle_that_raises_is_named_in_the_ledger(tmp_path, monkeypatch, cap
     assert false_claim.provenance["raised"] == [said]
 
     out_json = tmp_path / "ledger.json"
-    assert cli.main(["check", path, "--json", str(out_json)]) == 1  # the false claim, as before
+    assert cli.main(["check", "--table", path, "--json", str(out_json)]) == 1  # as before
     lines = capsys.readouterr().out.splitlines()
     at = lines.index(f"RAISED true_claim at {true_claim.where}: {true_claim.statement}")
     assert lines[at + 1 : at + 3] == [
@@ -2245,7 +2244,7 @@ def test_an_oracle_that_raises_is_named_in_the_ledger(tmp_path, monkeypatch, cap
     written = {fact["owner"]: fact for fact in claims(json.loads(out_json.read_text()))}
     assert written["true_claim"]["provenance"]["raised"] == [said]
 
-    cli.main(["check", path, "--verbose"])
+    cli.main(["check", "--table", path, "--verbose"])
     printed = capsys.readouterr().out
     assert f"  {said}\n    Traceback (most recent call last):" in printed
     assert 'raise AttributeError("\'Var\' object has no attribute' in printed
@@ -2316,7 +2315,7 @@ def test_an_oracle_that_raises_over_a_question_of_vacuity_is_named(
         "crashing raised ValueError: no such dimension, while it was asked whether "
         "the hypotheses of rare are inconsistent"
     ]
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     printed = capsys.readouterr().out
     assert "RAISED rare at claims.py:" in printed
     assert "WARNING rare at claims.py:" in printed
@@ -2374,9 +2373,9 @@ def test_a_claim_the_lean_printer_declines_says_that_lean_was_not_asked(
     assert "declined" not in fact.provenance
     assert "raised" not in fact.provenance
 
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "NOT PROVED" not in capsys.readouterr().out
-    assert cli.main(["check", path, "--verbose"]) == 0
+    assert cli.main(["check", "--table", path, "--verbose"]) == 0
     lines = capsys.readouterr().out.splitlines()
     at = lines.index(f"NOT PROVED floor_below at {fact.where}: {fact.statement}")
     assert lines[at + 1] == f"  property-test tested it; Lean was not asked: {reason}"
@@ -2553,7 +2552,7 @@ def test_a_theorem_resting_on_an_axiom_is_worth_the_axiom(tmp_path, capsys) -> N
     assert ledger.support(gauss).effective is Status.TESTED
 
     out = tmp_path / "out.json"
-    assert cli.main(["check", path, "--json", str(out)]) == 0
+    assert cli.main(["check", "--table", path, "--json", str(out)]) == 0
     # a statement too long for its column goes on under it, on lines of its
     # own, and what the machine lacks to prove a row is said under the table
     lines = [
@@ -2599,7 +2598,7 @@ def test_an_axiom_false_as_written_is_refuted(tmp_path, capsys) -> None:
     assert nicomachus.provenance["counterexample"]
     assert ledger.support(cubes).effective is Status.REFUTED
 
-    assert cli.main(["check", path]) == 1
+    assert cli.main(["check", "--table", path]) == 1
     printed = capsys.readouterr().out
     assert "\nrefuted (cited)  " in printed
     assert "tested under nicomachus  refuted    property-test" in printed
@@ -2688,7 +2687,7 @@ def test_an_id_no_fact_in_the_ledger_has_is_named_under_the_table(tmp_path, caps
     """
     path = write_file(tmp_path, SPELLED)
     out = tmp_path / "out.json"
-    assert cli.main(["check", path, "--json", str(out)]) == 0
+    assert cli.main(["check", "--table", path, "--json", str(out)]) == 0
     printed = capsys.readouterr().out.splitlines()
     (index,) = [i for i, line in enumerate(printed) if line.startswith("UNRESOLVED")]
     assert printed[index].startswith("UNRESOLVED spelled at claims.py:")
@@ -2705,7 +2704,7 @@ def test_an_id_no_fact_in_the_ledger_has_is_named_under_the_table(tmp_path, caps
     assert rows[-1]["under"] == [nicomachus, "claim:helpers.lemma@12"]
     assert rows[-1]["effective"] == "assumed"
     # a file whose facts rest on facts it holds prints no such line
-    assert cli.main(["check", write_file(tmp_path, CITED)]) == 0
+    assert cli.main(["check", "--table", write_file(tmp_path, CITED)]) == 0
     assert "UNRESOLVED" not in capsys.readouterr().out
 
 
@@ -2838,7 +2837,7 @@ def test_a_theorem_has_one_id_whether_its_file_is_checked_or_imported(
             monkeypatch.chdir(directory)
             assert [fact.id for fact in claims(check_path(relative))] == [expected]
 
-        assert cli.main(["check", str(user), str(helper), "--json", str(out)]) == 0
+        assert cli.main(["check", "--table", str(user), str(helper), "--json", str(out)]) == 0
         printed = capsys.readouterr().out.splitlines()
         # each file has its own ledger, and the id named is the one the other holds
         unresolved = (
@@ -2949,7 +2948,7 @@ def test_two_claims_with_one_id_are_refused_and_fail_the_check(
     assert fact.provenance["duplicate_claims"] == ["n : Nat |- n + 0 == n"]
     assert [duplicated.id for duplicated in ledger.duplicated()] == [fact.id]
     out_json = tmp_path / "ledger.json"
-    assert cli.main(["check", str(path), "--json", str(out_json)]) == 1
+    assert cli.main(["check", "--table", str(path), "--json", str(out_json)]) == 1
     printed = capsys.readouterr().out
     assert (
         "DUPLICATE make.<locals>.lemma at factory.py:10: 2 claims have the id "
@@ -2971,7 +2970,7 @@ def test_two_claims_with_one_id_are_refused_and_fail_the_check(
     (fact,) = claims(check_path(path))
     assert fact.status is Status.TESTED
     assert fact.provenance["duplicate_claims"] == ["n : Nat |- n + 0 == n"]
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     assert "DUPLICATE make.<locals>.lemma at factory.py:10" in capsys.readouterr().out
 
 
@@ -3053,15 +3052,15 @@ def test_claims_a_factory_names_apart_are_two_facts(tmp_path, monkeypatch, capsy
     # each read in the module as it was when it was decorated, K = 2 and K = 0
     assert all(fact.status is Status.TESTED for fact in ledger)
     assert not ledger.duplicated()
-    assert cli.main(["check", str(path)]) == 0
+    assert cli.main(["check", "--table", str(path)]) == 0
     assert "DUPLICATE" not in capsys.readouterr().out
 
 
 # }}}
 
 
-def test_the_quickstart_shows_the_ledger_citation_prints(capsys) -> None:
-    """The quickstart's table for ``examples/citation.py`` is the real one.
+def test_the_documentation_shows_the_ledger_citation_prints(capsys) -> None:
+    """The documentation's table for ``examples/citation.py`` is the real one.
 
     Every statement in the file has a sum in it, which core Lean cannot print,
     so the table is the same with Lean and without it, and both CI jobs hold
@@ -3071,14 +3070,14 @@ def test_the_quickstart_shows_the_ledger_citation_prints(capsys) -> None:
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    lines = (root / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
-    start = lines.index("$ uv run lanky check examples/citation.py")
+    lines = (root / "docs" / "citations.md").read_text(encoding="utf-8").splitlines()
+    start = lines.index("$ uv run lanky check --table examples/citation.py")
     shown = []
     for line in lines[start + 1 :]:
         if line.startswith(("$ ", "```")):
             break
         shown.append(line)
-    assert cli.main(["check", str(root / "examples" / "citation.py")]) == 0
+    assert cli.main(["check", "--table", str(root / "examples" / "citation.py")]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     # a machine without Lean says so above what it lacks with Lean, Mathlib
     assert shown == without_lean_line(printed)
@@ -3102,7 +3101,7 @@ def test_lanky_check_prints_each_axioms_citation_under_the_table(tmp_path, capsy
     )
     path = write_file(tmp_path, text)
     _gauss, nicomachus, _cubes = claims(check_path(path))
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert "6 facts: 1 assumed, 5 tested" in lines
     # last, after what the machine lacks to prove the claims (WITHOUT ...)
@@ -3113,7 +3112,7 @@ def test_lanky_check_prints_each_axioms_citation_under_the_table(tmp_path, capsy
         "  book II, ch. 20",
     ]
 
-    assert cli.main(["check", write_file(tmp_path)]) == 1
+    assert cli.main(["check", "--table", write_file(tmp_path)]) == 1
     assert "CITED" not in capsys.readouterr().out
 
 
@@ -3165,7 +3164,7 @@ def test_a_fact_a_heuristic_decides_is_marked_in_the_table_and_the_json(
     assert false_claim.provenance["overruled"] == "simplifier, a heuristic, decided it"
     assert "n" in false_claim.provenance["counterexample"]
     out = tmp_path / "out.json"
-    assert cli.main(["check", path, "--json", str(out)]) == 1
+    assert cli.main(["check", "--table", path, "--json", str(out)]) == 1
     printed = capsys.readouterr().out
     lines = printed.splitlines()
     # the decision rests on the claim's reading, which the draws tested (#91)
@@ -3391,7 +3390,7 @@ def test_a_heuristic_is_not_enough_to_make_a_fact_vacuous(tmp_path, monkeypatch,
     (fact,) = claims(check_path(path))
     assert not fact.is_vacuous
     assert fact.provenance["unsatisfied"]
-    assert cli.main(["check", path]) == 0
+    assert cli.main(["check", "--table", path]) == 0
     assert "WARNING rare at claims.py:" in capsys.readouterr().out
 
 

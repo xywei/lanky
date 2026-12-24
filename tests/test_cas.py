@@ -273,11 +273,17 @@ def test_a_sympy_expression_becomes_lanky_terms(cas) -> None:
     assert from_sympy(sx, {"x": named}) is named
 
 
-@pytest.mark.parametrize("expression", ["pi", "Float(0.1)", "sin(x)", "oo", "zoo"])
+@pytest.mark.parametrize("expression", ["EulerGamma", "Float(0.1)", "gamma(x)", "oo", "zoo"])
 def test_what_has_no_lanky_counterpart_is_refused(cas, expression) -> None:
     sympy = cas
     with pytest.raises(Untranslatable):
         from_sympy(sympy.sympify(expression, locals={"x": sympy.Symbol("x")}))
+
+
+def test_a_function_of_the_library_is_handed_back_by_name(cas) -> None:
+    x = cas.Symbol("x", real=True)
+    assert render(from_sympy(cas.sin(x))) == "sin(x)"
+    assert render(from_sympy(cas.pi)) == "pi"
 
 
 def test_a_fully_substituted_sympy_expression_has_its_numeric_value(cas) -> None:
@@ -648,7 +654,7 @@ def test_a_check_decides_an_identity_and_says_it_is_a_heuristic(
     assert product.provenance["trust_class"] == "heuristic"
     assert (order.status, order.decided_by) == (Status.TESTED, "property-test")
     assert "declined" not in order.provenance
-    assert cli.main(["check", path, "--verbose"]) == 0
+    assert cli.main(["check", "--table", path, "--verbose"]) == 0
     printed = capsys.readouterr().out
     assert f"cas (heuristic): available (sympy {cas.__version__})" in printed
     rows = [line for line in printed.splitlines() if "product" in line and "|-" in line]
@@ -685,7 +691,7 @@ def test_a_check_leaves_a_square_root_of_what_may_be_negative_to_the_tester(
 def test_a_check_with_the_oracle_off_says_so(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("LANKY_CAS_DISABLE", "1")
     path = write(tmp_path, "@claim\ndef double(x: Real) -> x + x == 2 * x:\n    pass\n")
-    assert cli.main(["check", path, "--verbose"]) == 0
+    assert cli.main(["check", "--table", path, "--verbose"]) == 0
     assert "cas (heuristic): unavailable: disabled by LANKY_CAS_DISABLE" in capsys.readouterr().out
 
 

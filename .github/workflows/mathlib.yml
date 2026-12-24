@@ -121,7 +121,7 @@ jobs:
       - name: Check the worked example with Mathlib
         run: |
           set -euo pipefail
-          uv run lanky check examples/gauss.py | tee ledger.txt
+          uv run lanky check --table examples/gauss.py | tee ledger.txt
           proved=$(grep -cE '^proved +(tested +)?lean ' ledger.txt)
           if (( proved != 2 )); then
             echo "expected both rows proved by lean, found ${proved}" >&2
@@ -136,7 +136,7 @@ jobs:
       - name: Check the sumpy demonstration with Mathlib
         run: |
           set -euo pipefail
-          uv run lanky check examples/sumpy_recurrence.py | tee ledger.txt
+          uv run lanky check --table examples/sumpy_recurrence.py | tee ledger.txt
           grep -q '^tested  *tested  *mpmath ' ledger.txt
           grep -q '^decided (heuristic)  *decided (heuristic)  *cas ' ledger.txt
           grep -qE '^proved +tested +lean +sumpy_recurrence.py:[0-9]+ +harmonic ' ledger.txt
@@ -154,13 +154,13 @@ jobs:
       - name: Check the sum-factorization and line-Taylor demonstrations with Mathlib
         run: |
           set -euo pipefail
-          uv run lanky check examples/sum_factorization.py | tee ledger.txt
+          uv run lanky check --table examples/sum_factorization.py | tee ledger.txt
           proved=$(grep -cE '^proved +tested +lean ' ledger.txt)
           if (( proved != 3 )); then
             echo "expected three sum-exchange rows proved by lean, found ${proved}" >&2
             exit 1
           fi
-          uv run lanky check examples/line_taylor.py | tee ledger.txt
+          uv run lanky check --table examples/line_taylor.py | tee ledger.txt
           grep -qE '^proved.*lean +line_taylor.py:[0-9]+ +line_kernel_series ' ledger.txt
           grep -qE '^proved.*lean +line_taylor.py:[0-9]+ +line_coefficient_recurrence ' ledger.txt
           proved=$(grep -cE '^proved +tested +lean +line_taylor.py:[0-9]+ +line_(ode|taylor) ' ledger.txt)

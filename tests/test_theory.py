@@ -586,10 +586,8 @@ def test_math_of_a_variable_names_the_call_and_the_term_to_write() -> None:
 
     with pytest.raises(
         TypeError,
-        match=r"^x\*x was made a Python number by the annotation, as math\.sqrt, "
-        r"math\.isclose and the other functions of Python's math module make their "
-        r"arguments: .* lanky\.exp, lanky\.log and lanky\.sqrt are terms, and so is "
-        r"\(x\*x\) // 1, the floor of x\*x$",
+        match=r"^test_theory\.py:\d+: sqrt comes from math here and works on numbers only\. "
+        r"Write: from lanky import sqrt$",
     ):
         claim(root)
 
