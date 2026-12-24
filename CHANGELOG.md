@@ -6,6 +6,10 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: sums and quantifiers read in several threads at once keep their own `for`
+  clauses.** Before, a clause could go to a generator that another thread was reading,
+  so that one term lost a variable and the other got one more, without an error.
+
 ## [0.11.0] - 2026-12-22
 
 - **Core slim-down & 4×–450× performance overhaul (−10,240 LOC / −19.4%)** (#271–#275):
