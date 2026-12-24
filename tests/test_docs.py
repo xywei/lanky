@@ -6,7 +6,7 @@ has ``between.py``, the three things a ``with`` assumes; and
 ``docs/proofs.md`` has ``table.py``, a written proof over tables of integers,
 which core Lean checks. Each file is written here from the page's own
 snippets, and each block the page shows under it is held to what
-``lanky check`` prints: the table, the line that says what the native run
+``lanky check --table`` prints: the table, the line that says what the native run
 did without Lean, a step written wrong, and each refusal, at its line.
 
 The CFL story, the forms and every refusal read the same with core Lean and
@@ -83,8 +83,8 @@ def _text(anchor: str) -> list[str]:
     return [line[indent:].rstrip() for line in lines[start + 1 : end]]
 
 
-def _check(directory: Path, name: str, source: str, capsys, code: int) -> list[str]:
-    """``lanky check`` on ``source`` written as ``directory/name``, as the lines it prints.
+def _check(directory: Path, name: str, source: str, capsys, code: int, *flags: str) -> list[str]:
+    """``lanky check --table`` on ``source`` written as ``directory/name``, as the lines it prints.
 
     Each file gets a directory of its own, so that no import of one is taken
     for another, and the check has to exit with ``code``.
@@ -92,7 +92,7 @@ def _check(directory: Path, name: str, source: str, capsys, code: int) -> list[s
     directory.mkdir()
     path = directory / name
     path.write_text(source, encoding="utf-8")
-    assert cli.main(["check", str(path)]) == code
+    assert cli.main(["check", *(flags or ("--table",)), str(path)]) == code
     return [line.rstrip() for line in capsys.readouterr().out.splitlines()]
 
 
@@ -398,11 +398,11 @@ def test_the_readme_checks_print_what_it_shows(tmp_path, capsys, monkeypatch) ->
         for block in _blocks(README, "console")
         if block.startswith("$ lanky check upwind.py\n")
     )
-    _holds(held, _check(tmp_path / "held", "upwind.py", source, capsys, 0))
+    _holds(held, _check(tmp_path / "held", "upwind.py", source, capsys, 0, "--no-cas"))
     assert source.count("c * dt <= h") == 1
     assert "write `c * dt <= 2 * h` in the\ncondition" in README.read_text(encoding="utf-8")
     twice = source.replace("c * dt <= h", "c * dt <= 2 * h")
-    _holds(broken, _check(tmp_path / "broken", "upwind.py", twice, capsys, 1))
+    _holds(broken, _check(tmp_path / "broken", "upwind.py", twice, capsys, 1, "--no-cas"))
     _run_session(README, "upwind.py", source, tmp_path / "session", monkeypatch)
 
 
@@ -442,9 +442,9 @@ def test_the_rows_of_known_facts_are_at_their_lines(path, monkeypatch, capsys) -
     """
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
     page = (ROOT / "docs" / "known.md").read_text(encoding="utf-8")
-    command = f"$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check {path}\n"
+    command = f"$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table {path}\n"
     shown = page.split(command, 1)[1].split("```", 1)[0].splitlines()
-    assert cli.main(["check", str(ROOT / path)]) == 0
+    assert cli.main(["check", "--table", str(ROOT / path)]) == 0
     printed = capsys.readouterr().out.splitlines()
     name = re.escape(Path(path).name)
     row = re.compile(rf"^\w.*?\s(({name}:\d+|lanky\.known)\s+\w+)\s")

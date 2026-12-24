@@ -28,7 +28,7 @@ claim's fact. (lanky 0.5 wrote `@axiom(cite=...)`, which is refused now with
 the line to write.)
 
 ```console
-$ uv run lanky check examples/citation.py
+$ uv run lanky check --table examples/citation.py
 STATUS                   EFFECTIVE  BY             WHERE           OWNER       STATEMENT
 -----------------------  ---------  -------------  --------------  ----------  -------------------------------------------------------------------------
 tested                   tested     property-test  citation.py:34  gauss       n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)
@@ -166,7 +166,7 @@ of operators in general it uses only that compact ones form a linear space and
 that the identity is not one of them.
 
 ```console
-$ uv run lanky check examples/pytential_skie.py
+$ uv run lanky check --table examples/pytential_skie.py
 STATUS                                                        EFFECTIVE  BY             WHERE                  OWNER                     STATEMENT
 ------------------------------------------------------------  ---------  -------------  ---------------------  ------------------------  -----------------------------------------------------------------------------------------
 assumed (cited)                                               assumed    -              pytential_skie.py:100  jump_S                    gamma : C2Boundary, s : Side |- trace(S, s) == S

@@ -98,7 +98,7 @@ claim in a collected module becomes a test item.
 ## Check it
 
 ```console
-$ uv run lanky check examples/gauss.py
+$ uv run lanky check --table examples/gauss.py
 STATUS  EFFECTIVE  BY             WHERE        OWNER          STATEMENT
 ------  ---------  -------------  -----------  -------------  -------------------------------------------------------------------------
 tested  tested     property-test  gauss.py:31  gauss          n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)
@@ -113,6 +113,10 @@ tested  tested     python         gauss.py:39  scan_monotone  the term computes 
 
 WITHOUT MATHLIB: gauss is not proved, since only Lean with Mathlib can state it. To have Lean prove it: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```
+
+Without `--table` there is one plain line for each claim: that it holds and who
+checked it, where it breaks, or that it is not proved. The pages here show the
+table, which says everything that was checked.
 
 This is the command the project exists for. It imported the file, read the
 registry the decorators filled, turned each claim into a `Fact`, and offered
@@ -184,7 +188,7 @@ indented under a bracket where it cannot.
 `--verbose` prints the oracles and their availability first:
 
 ```console
-$ uv run lanky check examples/gauss.py --verbose
+$ uv run lanky check --table examples/gauss.py --verbose
 lean (kernel): available (untested until the first fact: the REPL is built on demand, Lean v4.29.1)
 property-test (test): available
 ...
@@ -224,7 +228,7 @@ def truncated(n: Nat) -> n - 1 >= 0:
 ```
 
 ```console
-$ uv run lanky check gap.py
+$ uv run lanky check --table gap.py
 STATUS   BY             WHERE     OWNER      STATEMENT
 -------  -------------  --------  ---------  ----------------------------------------------
 refuted  property-test  gap.py:7  truncated  n : Nat |- n - 1 >= 0
@@ -287,7 +291,7 @@ def looked_up(n: Nat, f: Fn[Fin[n], Nat]) -> all(f(i) * 0 == table(i) for i in F
 ```
 
 ```console
-$ uv run lanky check misread.py
+$ uv run lanky check --table misread.py
 STATUS                            EFFECTIVE  BY      WHERE          OWNER      STATEMENT
 --------------------------------  ---------  ------  -------------  ---------  ---------------------------------------------------------------
 assumed under faithful:looked_up  refuted    -       misread.py:11  looked_up  n : Nat, f : Fn[Fin(n), Nat] |- forall i in Fin(n). f(i)*0 == 0

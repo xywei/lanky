@@ -99,7 +99,7 @@ claim four times, with the evidence for each, and before the last two the one
 step the claim takes on a citation:
 
 ```console
-$ uv run lanky check examples/sumpy_recurrence.py
+$ uv run lanky check --table examples/sumpy_recurrence.py
 STATUS                                 EFFECTIVE            BY      WHERE                     OWNER              STATEMENT
 -------------------------------------  -------------------  ------  ------------------------  -----------------  ---------------------------------------------------------------------------------------------------
 decided (heuristic)                    tested               cas     sumpy_recurrence.py:154   harmonic           x : Real, y : Real

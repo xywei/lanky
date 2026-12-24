@@ -6,6 +6,16 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **The facts of `lanky.known` hold without Lean.** Lean proves each one when lanky is
+  released, and a plain install says so where it said `tested`. With
+  Mathlib, the same check proves it again and says so. A fact whose statement, proof or
+  pinned Mathlib changed since then is not taken as proved, and the answer says why.
+- **`lanky check FILE` answers in words**, a line for each claim: `gauss holds: Lean proved
+  it.`, or it is false, with the numbers that break it, or it is not proved, with what is
+  known. It says `holds` only of what was proved or decided for certain; what SymPy
+  simplifies to true is `not proved`. What `check(...)` returns prints the same lines, and
+  `check` also takes a module, as in `check(lanky.known)`.
+- **The table of `lanky check` comes with `--table`**, with the notes that followed it.
 - **The documentation starts with what you write and how you run it.** The README opens
   with the CFL condition as a claim you can save and check, and says after that who checks
   it. `docs/quickstart.md` is now one sitting long. The rest of it moved, with its text, to

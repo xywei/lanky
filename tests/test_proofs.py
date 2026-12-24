@@ -1719,7 +1719,7 @@ def test_without_lean_a_proof_is_not_checked_and_the_check_passes(
     (fact,) = claims(check_path(path))
     assert fact.provenance["proof"]["closed"] is None
     assert fact.provenance["proof"]["reason"].startswith("Lean is not available here")
-    assert lanky_main(["check", str(path)]) == 0
+    assert lanky_main(["check", "--table", str(path)]) == 0
     assert "NOT CHECKED sum_to" in capsys.readouterr().out
 
 
@@ -1897,7 +1897,7 @@ def test_lanky_check_exits_nonzero_on_a_broken_proof(tmp_path, capsys) -> None:
         ),
         encoding="utf-8",
     )
-    assert lanky_main(["check", str(path)]) == 1
+    assert lanky_main(["check", "--table", str(path)]) == 1
     out = capsys.readouterr().out
     lines = path.read_text(encoding="utf-8").splitlines()
     stated = next(number for number, line in enumerate(lines, 1) if line == "@claim")

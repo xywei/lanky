@@ -10,7 +10,7 @@ cases. To write the proof yourself, in Python, see
 ## Read the provenance
 
 ```console
-$ uv run lanky check examples/gauss.py --json out.json
+$ uv run lanky check --table examples/gauss.py --json out.json
 ```
 
 The proved fact carries the Lean version, the tactic script and the whole
@@ -152,7 +152,7 @@ line before `ready` says where they are. The REPL lanky builds goes where
 `LANKY_LEAN_CACHE_DIR` says, as in core mode. Then:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/gauss.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/gauss.py
 STATUS  EFFECTIVE  BY      WHERE        OWNER          STATEMENT
 ------  ---------  ------  -----------  -------------  -------------------------------------------------------------------------
 proved  tested     lean    gauss.py:31  gauss          n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)
@@ -265,7 +265,7 @@ With Mathlib, Lean verifies the two steps of the harmonicity proof, the PDE
 for every mixed derivative, and both induction proofs for reconstruction.
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sumpy_recurrence.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/sumpy_recurrence.py
 STATUS               EFFECTIVE            BY      WHERE                     OWNER              STATEMENT
 -------------------  -------------------  ------  ------------------------  -----------------  ---------------------------------------------------------------------------------------------------
 proved               tested               lean    sumpy_recurrence.py:154   harmonic           x : Real, y : Real
@@ -416,7 +416,7 @@ derivative both ways at orders 1 to 7 (`python examples/sum_factorization.py`);
 checked with Mathlib:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sum_factorization.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/sum_factorization.py
 STATUS  EFFECTIVE  BY             WHERE                     OWNER              STATEMENT
 ------  ---------  -------------  ------------------------  -----------------  --------------------------------------------------------------------------------------------------
 proved  tested     lean           sum_factorization.py:64   exchange           n : Nat, m : Nat, f : Fn[Fin(n), Fin(m), Real]
@@ -565,7 +565,7 @@ Mathlib is installed, as is the differential equation the kernel solves.
 and with Mathlib:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/line_taylor.py
 STATUS                                    EFFECTIVE            BY      WHERE               OWNER                        STATEMENT
 ----------------------------------------  -------------------  ------  ------------------  ---------------------------  --------------------------------------------------------------------------------------------------
 proved                                    tested               lean    line_taylor.py:122  line_ode                     alpha : Complex, beta : Complex, tau : Real
@@ -638,7 +638,7 @@ whose body is a chain, it is the proof lanky's search found on its own, in
 the shorter form a proof takes when every step is routine algebra:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py --proofs line_taylor
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/line_taylor.py --proofs line_taylor
 ...
 PROOF line_taylor at line_taylor.py:138, by induction on n, two at a time:
 
@@ -672,7 +672,7 @@ and the last `otherwise:`; a split under one that held says its condition
 the other way round, `if a < 2 and b >= 2:`.
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py --steps line_taylor
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/line_taylor.py --steps line_taylor
 ...
 STEPS line_taylor at line_taylor.py:138, as its proof says them:
   the claim, induction on n, 2 cases, 3 steps

@@ -249,7 +249,7 @@ def test_lanky_check_prints_the_claim_tested_decided_and_assumed_for_every_order
     state it in. Above them the kernel's harmonicity, a theorem the CAS
     oracle decides without Lean.
     """
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = capsys.readouterr().out
     rows = [_cells(line) for line in _whole_rows(printed) if "  compressed_taylor  " in line]
     assert [row[:3] for row in rows] == [
@@ -436,9 +436,9 @@ def test_the_documentation_shows_the_ledger_the_demo_prints(cas, capsys) -> None
     why ``harmonic``'s proof was not checked, which is the machine's.
     """
     shown = without_not_checked(
-        without_lean_line(_shown("uv run lanky check examples/sumpy_recurrence.py"))
+        without_lean_line(_shown("uv run lanky check --table examples/sumpy_recurrence.py"))
     )
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
     printed = without_not_checked(without_lean_line(printed))
     assert len(shown) == len(printed)
@@ -531,7 +531,7 @@ def test_a_wrong_recurrence_is_refuted_on_both_rows(cas, tmp_path, capsys) -> No
     assert symbolic.provenance["declined"].startswith(
         "cas: sympy simplifies the difference of the sides of "
     )
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     printed = capsys.readouterr().out
     assert "the reconstructed coefficient (2, 1) is" in printed
 
@@ -655,7 +655,7 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
     # read off the claim's own (#86)
     assert (triangle.status, triangle.decided_by) == (Status.PROVED, "lean")
     assert "induction a using Nat.strong_induction_on with" in triangle.provenance["tactic"]
-    assert cli.main(["check", str(DEMO)]) == 0
+    assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = capsys.readouterr().out
     rows = [
         line
@@ -672,7 +672,9 @@ def test_with_mathlib_the_claim_for_every_order_is_proved_under_the_pde_at_every
     # and harmonic, proved, and its reading of its annotations, tested (#91)
     assert "7 facts: 1 decided, 4 proved, 2 tested" in printed
     # and that is the table the documentation shows
-    shown = _shown("LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sumpy_recurrence.py")
+    shown = _shown(
+        "LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/sumpy_recurrence.py"
+    )
     printed_lines = [line.rstrip() for line in printed.splitlines()]
     assert len(shown) == len(printed_lines)
     for doc, real in zip(shown, printed_lines, strict=True):

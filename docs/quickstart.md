@@ -43,10 +43,11 @@ def upwind_bounded() -> all(
 docstring, with no goal and no body. `upwind_bounded` is a claim with no
 proof. It says that one step is never larger than the larger of the two
 values it mixes, whatever the Courant number. That is false, and the check
-shows where:
+shows where. (`lanky check` alone prints one plain line for each claim. This
+page asks for the table, which says more.)
 
 ```console
-$ lanky check upwind_step.py
+$ lanky check --table upwind_step.py
 STATUS   BY             WHERE              OWNER           STATEMENT
 -------  -------------  -----------------  --------------  ------------------------------------------------------------------------------------------
 tested   property-test  upwind_step.py:7   cfl             can hold: nu : Real | nu >= 0 and nu <= 1
@@ -79,7 +80,7 @@ with cfl as (nu, stable):
 ```
 
 ```console
-$ lanky check upwind_step.py
+$ lanky check --table upwind_step.py
 STATUS  BY             WHERE              OWNER           STATEMENT
 ------  -------------  -----------------  --------------  --------------------------------------------------------------------------------------------------
 tested  property-test  upwind_step.py:7   cfl             can hold: nu : Real | nu >= 0 and nu <= 1
@@ -194,7 +195,7 @@ Lanky runs the steps at drawn values even when Lean is not installed. Change
 `n**3` to `n**2` in the second line of the chain, and it finds the bad step:
 
 ```console
-$ uv run lanky check examples/nicomachus.py
+$ uv run lanky check --table examples/nicomachus.py
 ...
 UNPROVED nicomachus at nicomachus.py:65: a step of its proof is false.
 

@@ -55,7 +55,7 @@ library itself is checked like a file of yours, and with Mathlib every row is
 proved:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check src/lanky/known.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table src/lanky/known.py
 STATUS  EFFECTIVE  BY      WHERE         OWNER                         STATEMENT
 ------  ---------  ------  ------------  ----------------------------  ------------------------------------------
 proved  tested     lean    known.py:48   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
@@ -67,14 +67,22 @@ proved  tested     lean    known.py:88   modulus_squared               z : Compl
 56 facts: 28 proved, 28 tested
 ```
 
-That is the command in a clone of the repository. Beside a lanky installed
-from PyPI, a clone's `src/lanky/known.py` is refused, since the `lanky` it
-sits in is not the `lanky` the command imported; check the installed file
-instead:
+You need neither Lean nor Mathlib to use the library. Lean proved each fact
+when lanky was released, and a plain install says so:
 
-```sh
-lanky check "$(python -c 'import lanky.known; print(lanky.known.__file__)')"
+```pycon
+>>> from lanky import check
+>>> from lanky.known import exp_of_a_sum
+>>> check(exp_of_a_sum)
+exp_of_a_sum holds: Lean proved it when this version was made.
 ```
+
+With Mathlib set up, the same call has Lean prove it again and says `Lean
+proved it`. `check(known)`, after `from lanky import check, known`, does the whole
+library. In the table of `lanky check --table` the row reads `proved at release`. If a
+fact or its proof was changed after the release, the answer is `not proved`,
+with the reason. A proof at release is as good as the lanky you installed; to
+trust only your own Lean, run it here.
 
 `log_of_a_power` has no hypothesis that `x` is positive, because Lean's
 logarithm is total and agrees with Python's wherever Python's has a value.
@@ -89,7 +97,7 @@ file's ledger, marked with the module they come from, so that what the claim
 rests on is in the ledger it is counted in:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/log_of_the_modulus.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/log_of_the_modulus.py
 STATUS  EFFECTIVE  BY      WHERE                     OWNER               STATEMENT
 ------  ---------  ------  ------------------------  ------------------  -----------------------------------------------------------------------------------
 proved  tested     lean    log_of_the_modulus.py:44  log_of_the_modulus  alpha : Complex | alpha != 0 |- log(abs(alpha)) == log(real(alpha*conj(alpha))) / 2
@@ -181,7 +189,7 @@ yourself, give it as an input, written as a `lambda`:
 `--steps` shows the points lanky found:
 
 ```text
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --steps nicomachus examples/nicomachus.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table --steps nicomachus examples/nicomachus.py
 ...
 STEPS nicomachus at nicomachus.py:65, as its proof says them:
   the claim, induction on n, 2 cases, 4 steps, 1 routine, using one_more_term and gauss
@@ -200,7 +208,7 @@ and `Int`s as they are. With Mathlib all three claims of the file read
 `proved`, `gauss` and `cubes` by lanky's own induction:
 
 ```text
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/nicomachus.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/nicomachus.py
 STATUS  EFFECTIVE  BY      WHERE             OWNER          STATEMENT
 ------  ---------  ------  ----------------  -------------  -----------------------------------------------------------------------------------------------
 proved  tested     lean    nicomachus.py:60  gauss          n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)

@@ -1049,7 +1049,7 @@ def test_a_claim_built_on_a_cited_claim_reads_under_it(tmp_path, capsys) -> None
     assert rows["moves"].is_cited
     assert ledger.support(rows["twice"]).under == (rows["moves"].id,)
     assert ledger.support(rows["below"]).under == ()
-    cli.main(["check", str(path)])
+    cli.main(["check", "--table", str(path)])
     printed = capsys.readouterr().out
     assert "under moves" in next(line for line in printed.splitlines() if " twice " in line)
 
@@ -1317,7 +1317,7 @@ def test_a_refuted_claim_names_the_condition_that_excludes_its_failing_draws(
         "with cfl as (nu, stable)."
     )
     assert fact.provenance["suggestion"] == [line]
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     printed = capsys.readouterr().out.splitlines()
     at = next(index for index, text in enumerate(printed) if text.startswith("REFUTED"))
     assert f"  {line}" in printed[at:]
@@ -1384,9 +1384,9 @@ def test_the_documentation_shows_the_ledger_of_the_upwind_example(capsys, monkey
     from lanky import cli
 
     monkeypatch.delenv("LANKY_LEAN_MATHLIB", raising=False)
-    assert cli.main(["check", str(ROOT / "examples" / "upwind.py")]) == 0
+    assert cli.main(["check", "--table", str(ROOT / "examples" / "upwind.py")]) == 0
     printed = [line.rstrip() for line in capsys.readouterr().out.splitlines()]
-    shown = _shown("uv run lanky check examples/upwind.py")
+    shown = _shown("uv run lanky check --table examples/upwind.py")
     assert printed[: len(shown)] == shown
 
 

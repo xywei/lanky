@@ -62,21 +62,17 @@ Then let Lanky look for numbers that break it:
 
 ```console
 $ lanky check upwind.py
-...
-3 facts: 3 tested
-...
+cfl can be met.
+no_new_extremum is not proved: true at all 110 points tried here.
 ```
 
-`tested` means that the claim held at every value tried. It does not mean
-proved. Now allow a time step twice as long: write `c * dt <= 2 * h` in the
+The claim held at every value tried. That is evidence, not a proof. Now allow a time step twice as long: write `c * dt <= 2 * h` in the
 condition.
 
 ```console
 $ lanky check upwind.py
-...
-REFUTED no_new_extremum at upwind.py:20: under cfl (forward, positive, stable): u_left : Real, u : Real | u_left <= u |- u_left <= u - c*dt / h*(u - u_left) and u - c*dt / h*(u - u_left) <= u
-  counterexample: {'c': Fraction(7, 2), 'dt': Fraction(1, 1), 'h': Fraction(2, 1), 'u_left': Fraction(1, 2), 'u': Fraction(7, 2)}
-  the goal is false at this assignment
+cfl can be met.
+no_new_extremum is false: it breaks at c = 7/2, dt = 1, h = 2, u_left = 1/2 and u = 7/2.
 ```
 
 The command then exits with status 1, so it can guard a build. If you use
@@ -88,7 +84,8 @@ goes on from here, up to a proof written in Python with `for`, `if` and `assert`
 ## Who checks it
 
 Several checkers sit behind one command. You write the same Python for all of
-them, and the first column of the answer says what was achieved.
+them, and the answer never says more than was checked. `lanky check --table`
+prints everything that was checked, with the status in the first column.
 
 | Status | Checker | Install |
 | --- | --- | --- |
@@ -110,7 +107,7 @@ nonnegative counts, never decrease.
 <summary>See the full answer for gauss.py, with Lean installed</summary>
 
 ```console
-$ lanky check examples/gauss.py
+$ lanky check --table examples/gauss.py
 STATUS  EFFECTIVE  BY             WHERE        OWNER          STATEMENT
 ------  ---------  -------------  -----------  -------------  -------------------------------------------------------------------------
 tested  tested     property-test  gauss.py:31  gauss          n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)

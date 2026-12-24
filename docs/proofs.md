@@ -206,7 +206,7 @@ With core Lean, the claim reads `proved`, and its row says how, on a line
 of its own:
 
 ```console
-$ uv run lanky check table.py
+$ uv run lanky check --table table.py
 STATUS  EFFECTIVE  BY      WHERE       OWNER              STATEMENT
 ------  ---------  ------  ----------  -----------------  --------------------------------------------------------------------
 proved  tested     lean    table.py:7  compressed_taylor  D : Fn[Nat, Nat, Int], R : Fn[Nat, Nat, Int]
@@ -235,7 +235,7 @@ NOT CHECKED compressed_taylor at table.py:7: without Lean, its proof was not che
 with the points lanky found for the facts cited by name:
 
 ```text
-$ uv run lanky check --steps compressed_taylor table.py
+$ uv run lanky check --table --steps compressed_taylor table.py
 ...
 STEPS compressed_taylor at table.py:7, as its proof says them:
   the claim, induction on a, 2 cases, 2 steps
@@ -265,7 +265,7 @@ Write the last case as a calculation, and drop a sign in the middle:
 The native run finds it before Lean is asked, with Lean or without:
 
 ```console
-$ uv run lanky check table.py
+$ uv run lanky check --table table.py
 ...
 UNPROVED compressed_taylor at table.py:7: a step of its proof is false.
 
@@ -285,7 +285,7 @@ Every step holds at the draws, so the native run passes it, and Lean does
 not:
 
 ```console
-$ uv run lanky check table.py
+$ uv run lanky check --table table.py
 ...
 UNPROVED compressed_taylor at table.py:7: a step of its proof does not follow.
 

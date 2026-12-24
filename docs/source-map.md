@@ -36,6 +36,7 @@ A map of the repository for someone about to change it. See
 | the line-Taylor expansion pytential's QBX evaluates with | `examples/line_taylor.py` |
 | FlashAttention's online softmax, split-K merge, and attention sinks | `examples/online_softmax.py` |
 | what lanky knows: library facts under plain names, and their Lean proofs | `src/lanky/known.py`, `src/lanky/oracles/known.py` |
+| their proofs checked at release, for a machine without Lean | `src/lanky/oracles/release.py`, `src/lanky/oracles/make_receipts.py` |
 | the axiom audit, and the screen for Lean text lanky did not write | `src/lanky/audit.py` |
 | the known facts that fit a claim, by shape | `src/lanky/suggest.py` |
 | `log|alpha|` with no square root, by two known facts | `examples/log_of_the_modulus.py` |

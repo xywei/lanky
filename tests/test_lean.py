@@ -2358,7 +2358,7 @@ def test_a_pinned_tactic_reaches_the_registered_oracle() -> None:
 ROOT = Path(__file__).resolve().parent.parent
 
 #: The command both documents show the ledger of, as the documentation spells it.
-CHECK_GAUSS = "uv run lanky check examples/gauss.py"
+CHECK_GAUSS = "uv run lanky check --table examples/gauss.py"
 
 
 def _printed_after(document: str, command: str) -> list[str]:
@@ -2385,7 +2385,7 @@ def _check_gauss(capsys) -> list[str]:
     """``lanky check examples/gauss.py``, as the lines it prints."""
     from lanky import cli
 
-    assert cli.main(["check", str(ROOT / "examples" / "gauss.py")]) == 0
+    assert cli.main(["check", "--table", str(ROOT / "examples" / "gauss.py")]) == 0
     return [line.rstrip() for line in capsys.readouterr().out.splitlines()]
 
 
@@ -2484,12 +2484,12 @@ def test_without_lean_the_documented_ledger_reads_tested(monkeypatch, capsys) ->
     printed.remove(without)
     page = _printed_after("docs/check.md", CHECK_GAUSS)
     assert printed == [_read_as_tested(line) for line in page]
-    readme = _printed_after("README.md", "lanky check examples/gauss.py")
+    readme = _printed_after("README.md", "lanky check --table examples/gauss.py")
     _assert_abridged([_read_as_tested(line) for line in readme], printed)
 
 
 #: The command the documentation shows the ledger of ``gap.py`` for.
-CHECK_GAP = "uv run lanky check gap.py"
+CHECK_GAP = "uv run lanky check --table gap.py"
 
 
 def _python_after(document: str, marker: str) -> str:
@@ -2547,7 +2547,7 @@ def _check_gap(path: Path, capsys, code: int) -> list[str]:
     """``lanky check`` on one ``gap.py``, as the lines it prints; it has to exit with ``code``."""
     from lanky import cli
 
-    assert cli.main(["check", str(path)]) == code
+    assert cli.main(["check", "--table", str(path)]) == code
     return [line.rstrip() for line in capsys.readouterr().out.splitlines()]
 
 
@@ -2950,7 +2950,7 @@ def test_a_child_ended_with_the_command_stops_its_lean_repl(
     (tmp_path / "b").mkdir()
     (tmp_path / "b" / "other.py").write_text("OTHER = 1\n", encoding="utf-8")
     command = subprocess.Popen(
-        [sys.executable, "-m", "lanky.cli", "check", "a/sleeps.py", "b/other.py"],
+        [sys.executable, "-m", "lanky.cli", "check", "--table", "a/sleeps.py", "b/other.py"],
         cwd=tmp_path,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -3447,7 +3447,7 @@ def test_the_documented_ledger_is_the_one_check_prints(lean_oracle: LeanOracle, 
     """
     printed = _check_gauss(capsys)
     assert _printed_after("docs/check.md", CHECK_GAUSS) == printed
-    readme = _printed_after("README.md", "lanky check examples/gauss.py")
+    readme = _printed_after("README.md", "lanky check --table examples/gauss.py")
     _assert_abridged(readme, printed)
     # the proof, worth the reading it rests on, which the draws tested (#91)
     assert any(
@@ -3650,7 +3650,7 @@ def test_a_variable_only_in_an_exponent_does_not_make_the_claim_natural(
     (fact,) = claims(check_path(path))
     assert fact.status is Status.REFUTED
     assert fact.decided_by == "property-test"
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     assert "REFUTED power_below_one" in capsys.readouterr().out
 
 
@@ -3787,7 +3787,7 @@ def test_lean_shows_a_vacuous_claim_vacuous(lean_oracle: LeanOracle, tmp_path, c
     assert fact.is_vacuous
     assert fact.provenance["vacuous_by"] == "lean"
     assert ": False := by" in fact.provenance["vacuous_evidence"]["lean_source"]
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     # worth the reading it rests on, which the draws tested (#91)
     assert "proved (vacuous)  tested     lean" in capsys.readouterr().out
 
@@ -3836,7 +3836,7 @@ def test_lean_reads_a_parameterless_theorems_goal_as_its_goal(
     )
     assert not facts["closed_rare"].is_vacuous
     assert not facts["closed_nested"].is_vacuous
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     printed = capsys.readouterr().out
     assert "hypotheses never satisfied" not in printed
     assert "VACUOUS closed_flipped" in printed
@@ -3868,7 +3868,7 @@ def test_lean_shows_a_vacuous_axiom_vacuous_without_being_shown_the_axiom(
     assert fact.decided_by is None
     assert fact.is_vacuous
     assert fact.provenance["vacuous_by"] == "lean"
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     assert "assumed (cited) (vacuous)  -" in capsys.readouterr().out
 
 
@@ -3888,7 +3888,7 @@ def test_lean_leaves_hypotheses_the_sampler_misses_to_a_warning(
     assert fact.status is Status.PROVED
     assert not fact.is_vacuous
     assert fact.provenance["unsatisfied"] == "hypotheses never satisfied in 4000 draws"
-    assert cli.main(["check", str(path)]) == 0
+    assert cli.main(["check", "--table", str(path)]) == 0
     assert "WARNING vacuous at rare.py:7" in capsys.readouterr().out
 
 
@@ -3907,7 +3907,7 @@ def test_lean_refutes_hypotheses_under_a_goal_it_cannot_state(
     (fact,) = claims(check_path(path))
     assert fact.status is Status.ASSUMED
     assert fact.is_vacuous
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
 
 
 _FLIPPED = (
@@ -3948,7 +3948,7 @@ def test_lean_shows_a_goal_guard_empty_and_the_claim_vacuous(
     assert fact.provenance["vacuous"].startswith("the goal's guard is empty")
     source = fact.provenance["vacuous_evidence"]["lean_source"]
     assert "p < q → p > q → False := by" in source
-    assert cli.main(["check", str(path)]) == 1
+    assert cli.main(["check", "--table", str(path)]) == 1
     printed = capsys.readouterr().out
     assert "proved (vacuous)  tested     lean" in printed
     assert "VACUOUS flipped at flipped.py:7" in printed
@@ -3975,7 +3975,7 @@ def test_lean_leaves_a_goal_guard_the_sampler_misses_to_a_warning(
     assert fact.provenance["goal_unreached"] == (
         "the goal's guard p == 7 never held in 200 valid draws"
     )
-    assert cli.main(["check", str(path)]) == 0
+    assert cli.main(["check", "--table", str(path)]) == 0
     assert "WARNING flipped at rare.py:7" in capsys.readouterr().out
 
 
@@ -4013,7 +4013,7 @@ def test_lean_asks_whether_a_goal_guard_is_empty_under_the_hypotheses(
     assert fact.provenance["vacuous"] == (
         "the goal's guard is empty wherever the hypotheses hold: proved by lean"
     )
-    assert cli.main(["check", str(scoped)]) == 1
+    assert cli.main(["check", "--table", str(scoped)]) == 1
     assert "VACUOUS below_three at scoped.py:7" in capsys.readouterr().out
 
     unscoped = tmp_path / "unscoped.py"
@@ -4024,7 +4024,7 @@ def test_lean_asks_whether_a_goal_guard_is_empty_under_the_hypotheses(
     assert fact.provenance["goal_unreached"] == (
         "the goal's guard i > 5 never held in 200 valid draws"
     )
-    assert cli.main(["check", str(unscoped)]) == 0
+    assert cli.main(["check", "--table", str(unscoped)]) == 0
     printed = capsys.readouterr().out
     assert "WARNING below_three at unscoped.py:7" in printed
     assert "VACUOUS" not in printed

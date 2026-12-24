@@ -61,10 +61,10 @@ __all__ = [
 
 
 class CheckVerb:
-    """``lanky check FILE...``: print the ledger of everything each file claims."""
+    """``lanky check FILE...``: say of each claim of a file whether it holds, a line for each."""
 
     name = "check"
-    help = "check files: print every obligation and who decided it"
+    help = "check files: say of each claim whether it holds, and where a false one breaks"
 
     def add_arguments(self, parser: argparse.ArgumentParser, /) -> None:
         """Declare the arguments of ``check``."""
@@ -73,6 +73,11 @@ class CheckVerb:
             nargs="*",
             metavar="FILE",
             help="a Python file to check for the claims it defines (several may be listed)",
+        )
+        parser.add_argument(
+            "--table",
+            action="store_true",
+            help="print the table of everything that was checked, by whom, and what is missing",
         )
         parser.add_argument("--json", metavar="OUT", help="also write the ledger as JSON")
         parser.add_argument(
@@ -178,6 +183,7 @@ class CheckVerb:
                 "fact_filter": fact_filter,
                 "explain": explain,
                 "strict": strict,
+                "table": bool(getattr(args, "table", False)),
             }
             if len(groups) == 1:
                 code, checked, facts = self._check_files(
@@ -212,6 +218,7 @@ class CheckVerb:
         fact_filter: str | None = None,
         explain: bool = False,
         strict: bool = False,
+        table: bool = False,
     ) -> tuple[int, int, list[dict]]:
         """Check files in this process, printing each ledger as it is done."""
         code = 0
@@ -239,6 +246,7 @@ class CheckVerb:
                 steps=steps,
                 explain=explain,
                 strict=strict,
+                table=table,
             ):
                 code = 1
         return code, checked, facts
@@ -255,6 +263,7 @@ class CheckVerb:
         fact_filter: str | None = None,
         explain: bool = False,
         strict: bool = False,
+        table: bool = False,
     ) -> tuple[int, int, list[dict]]:
         """Check each group of files in a child process of its own, one after another."""
         code = 0
@@ -275,6 +284,7 @@ class CheckVerb:
                     "fact_filter": fact_filter,
                     "explain": explain,
                     "strict": strict,
+                    "table": table,
                     "facts": facts_wanted,
                     "results": str(results),
                     "path": [os.fsdecode(entry) for entry in sys.path if _is_path(entry)],
@@ -320,8 +330,37 @@ class CheckVerb:
         steps: str | None = None,
         explain: bool = False,
         strict: bool = False,
+        table: bool = False,
     ) -> bool:
-        """Print one ledger and what follows it; whether anything failed."""
+        """Print one ledger and what was asked for beside it; whether anything failed."""
+        if table:
+            CheckVerb._report_table(ledger, verbose=verbose)
+        else:
+            print(ledger)
+        if proofs is not None:
+            report_proofs(ledger, proofs)
+        if steps is not None:
+            report_steps(ledger, steps)
+        if show_lean is not None:
+            CheckVerb._report_lean(ledger, show_lean)
+        if explain:
+            from lanky.explain import explain_fact, select_facts
+
+            for entry in select_facts(ledger, all_facts=False):
+                print()
+                print(explain_fact(entry, ledger=ledger).render())
+        unproved = _strict_unproved(ledger) if strict else []
+        if unproved:
+            named = ", ".join(
+                f"{fact.owner or fact.id} ({fact.status.value})" for fact in unproved
+            )
+            print()
+            print(f"STRICT: {_count(len(unproved), 'fact')} not proved: {named}")
+        return _failed(ledger) or bool(unproved)
+
+    @staticmethod
+    def _report_table(ledger: Ledger, *, verbose: bool = False) -> None:
+        """``--table``: every fact, who decided it, and what each oracle said."""
         print(ledger.render(columns=terminal_columns()))
         report_proved(ledger)
         report_missing(ledger)
@@ -343,11 +382,11 @@ class CheckVerb:
                 print(f"  counterexample: {counterexample}")
             for note in fact.provenance.get("semantics", ()):
                 print(f"  {note}")
-        vacuous = CheckVerb._report_hypotheses(ledger)
+        CheckVerb._report_hypotheses(ledger)
         CheckVerb._report_unresolved(ledger)
-        duplicated = CheckVerb._report_duplicates(ledger)
-        refused = report_refused(ledger)
-        broken = report_written(ledger) or refused
+        CheckVerb._report_duplicates(ledger)
+        report_refused(ledger)
+        report_written(ledger)
         refuted = ledger.by_status(Status.REFUTED)
         if refuted:
             print()
@@ -355,26 +394,6 @@ class CheckVerb:
             print(f"REFUTED {fact.owner} at {fact.where}: {fact.statement}")
             for line in refutation_lines(fact):
                 print(f"  {line}")
-        if proofs is not None:
-            report_proofs(ledger, proofs)
-        if steps is not None:
-            report_steps(ledger, steps)
-        if show_lean is not None:
-            CheckVerb._report_lean(ledger, show_lean)
-        if explain:
-            from lanky.explain import explain_fact, select_facts
-
-            for entry in select_facts(ledger, all_facts=False):
-                print()
-                print(explain_fact(entry, ledger=ledger).render())
-        unproved = _strict_unproved(ledger) if strict else []
-        if unproved:
-            named = ", ".join(
-                f"{fact.owner or fact.id} ({fact.status.value})" for fact in unproved
-            )
-            print()
-            print(f"STRICT: {_count(len(unproved), 'fact')} not proved: {named}")
-        return bool(refuted) or vacuous or duplicated or broken or bool(unproved)
 
     @staticmethod
     def _report_unproved(ledger: Ledger, *, verbose: bool = False) -> None:
@@ -589,6 +608,19 @@ class ExplainVerb:
         return code
 
 
+def _failed(ledger: Ledger) -> bool:
+    """Whether a check of this ledger fails, whatever it was asked to print."""
+    return bool(ledger.vacuous() or ledger.duplicated()) or any(
+        fact.status is Status.REFUTED
+        or isinstance(fact.provenance.get("tactic_refused"), dict)
+        or (
+            isinstance(proof := fact.provenance.get("proof"), dict)
+            and proof.get("closed") is False
+        )
+        for fact in ledger
+    )
+
+
 def _explain_fact_filter(fact_query: Any) -> str | None:
     """Return a pre-oracle ``fact_filter`` for :func:`check_path`, or ``None``."""
     if not isinstance(fact_query, str):
@@ -692,6 +724,7 @@ def _check_in_child(spec: dict[str, Any]) -> int:
         fact_filter=spec.get("fact_filter"),
         explain=bool(spec.get("explain", False)),
         strict=bool(spec.get("strict", False)),
+        table=bool(spec.get("table", False)),
     )
     report = {"code": code, "checked": checked, "facts": facts if spec["facts"] else []}
     Path(spec["results"]).write_text(json.dumps(report, default=str), encoding="utf-8")

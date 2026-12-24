@@ -86,7 +86,7 @@ with cfl as (nu, stable), between as (u0, u1, rising):
 ```
 
 ```console
-$ uv run lanky check between.py
+$ uv run lanky check --table between.py
 STATUS  BY             WHERE          OWNER         STATEMENT
 ------  -------------  -------------  ------------  ----------------------------------------------------------------------------
 tested  property-test  between.py:7   cfl           can hold: nu : Real | nu >= 0 and nu <= 1
@@ -247,7 +247,7 @@ The ledger names the condition before each claim's own variables and
 hypotheses, as the file does:
 
 ```console
-$ uv run lanky check examples/upwind.py
+$ uv run lanky check --table examples/upwind.py
 STATUS  BY             WHERE         OWNER            STATEMENT
 ------  -------------  ------------  ---------------  -----------------------------------------------------------------------------
 tested  property-test  upwind.py:33  cfl              can hold: c : Real, dt : Real, h : Real | c >= 0, dt > 0 and h > 0, c*dt <= h
