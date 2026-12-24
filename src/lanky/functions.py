@@ -30,3 +30,9 @@ def cos(x: Real) -> Real:
 def pi() -> Real:
     """Half a turn in radians: twice the angle of the number 1j."""
     return 2 * imag(log(1j))
+
+
+@definition(proof="exact Real.tan_eq_sin_div_cos x")
+def tan(x: Real) -> Real:
+    """The tangent of an angle x in radians: the slope of the line at that angle."""
+    return sin(x) / cos(x)
