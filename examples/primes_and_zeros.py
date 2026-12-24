@@ -8,8 +8,9 @@ takes the bound as given, in the box of part 4, and does not explain it.
     python examples/primes_and_zeros.py         prints the tables (a few seconds)
     lanky check examples/primes_and_zeros.py    answers for each statement marked @claim
 
-Two of the four, in parts 1 and 4, are taken from that proof and only cited here. The two in
-parts 5 and 6 are checked here. A @claim reads as a sentence: for the inputs in the brackets, what follows the arrow holds.
+Two of the four, in parts 1 and 4, are only cited here from that proof. The two in parts 5
+and 6 are checked here. A @claim reads as a sentence: for the inputs in the brackets, what
+follows the arrow holds.
 """
 
 from __future__ import annotations
@@ -105,7 +106,7 @@ def wave(zero, x):
 # So asking where the zeros are is asking how large the waves are. A zero on the line
 # makes a wave that shrinks like x ** (-1/2). A zero to its right, b > 1/2, makes one that
 # dies out more slowly, and for large x it stands far above any single wave from the line.
-# (Whether many of them together could hide it is the question of part 5.)
+# Whether many of them together could hide it is the question of part 5.
 
 
 # ---------------------------------------------------------------------------------------
@@ -120,9 +121,9 @@ def wave(zero, x):
 # sum is the one its method can reach. (Its deep part also sets 18480 = 16*3*5*7*11 and 9239.)
 #
 #   * keep only n = 1, 18481, 36961, ..., the numbers that leave remainder 1 modulo 18480;
-#   * pick a prime d, and drop n if it leaves the same remainder modulo d as the square of
-#     a number that d does not divide. That is about half of them. Count the others twice,
-#     but a multiple of d once.
+#   * pick a prime d, and drop n if it is a square modulo d: it leaves the same remainder as
+#     k*k, for a k that d does not divide. That is about half of them. Count the others
+#     twice, but a multiple of d once.
 
 STEP = 18480
 D = 9239  # the smallest d the proof allows: a prime that is 9239 modulo 18480
@@ -166,7 +167,7 @@ def excess(x: Real, d: Nat) -> Real:
 #     pattern of factors, such as 1 - 1/3**s + 1/5**s - 1/7**s + ... (Dirichlet
 #     L-functions). Their waves also carry a plus sign;
 #   * the second filter adds the zeros of zeta and those relatives with one more factor in
-#     each term: 1 if n passes as a square modulo d, 0 if d divides n, and otherwise -1.
+#     each term: 1 if n is a square modulo d, 0 if d divides n, and otherwise -1.
 #     Their waves carry a MINUS sign.
 
 
@@ -238,22 +239,18 @@ def total(f, s):
 #   Column 1: a steady wave has the total 1 / (s - b), which grows without limit.
 #   Column 2: a swinging wave does not grow there, because its ups and downs cancel.
 #   Column 3: x ** (-14i) turns like the hand of a clock. In step with the swing it undoes
-#   the turning, and the total grows again. (Half as much: a cosine turns both ways at once.)
+#   the turning, and the total grows. (Half as much: a cosine turns both ways at once.)
 #
-# So a wave makes the total grow without limit only where s comes to its own zero. Now the
-# argument, for the zero at b + i*t:
+# So a wave makes the total grow only where s comes to its own zero. Now the argument:
 #
 #   a. Choose d so that the functions behind the MINUS waves have no zero as far right as
 #      ours, neither at its height nor on the real axis. There is always such a d. (That was
 #      known before 2026, and it is why the box is stated for every allowed d.) Now every
 #      wave that matters has a plus sign.
-#
 #   b. Let gap(x) = bound(x) - excess(x), with eps < b - 1/2. The box says that gap is never
 #      negative once x is large. (Smaller x change the totals by a finite amount only.)
-#
-#   c. Let s come to b + i*t from the right. Our wave is in gap, so the size of total(gap, s) grows without
-#      limit, as in column 3.
-#
+#   c. Let s come to b + i*t from the right. Our wave is in gap, so the size of total(gap, s)
+#      grows without limit, as in column 3.
 #   d. Now leave out the turning: let s be real. For large x the pushes of gap all point the
 #      same way, so their total is at least as large as with turning. That is the next claim.
 #      So as s comes down, the total first grows without limit at some real r that is at
@@ -275,12 +272,11 @@ def turning_only_cancels(push: Fn[Nat, Complex], n: Nat) -> (
 #      show it. It takes a steady wave, from a zero at r itself, of zeta or of a relative. By
 #      (a) it has a plus sign in excess, so a minus sign in gap, and the total goes DOWN.
 #
-# Up by (d), down by (e): it cannot be both, so there was no such zero. This is why a bound
-# from one side is enough: gap only had to be never negative.
+# Up by (d), down by (e): it cannot be both, so there was no such zero. A bound from one side
+# is enough, because gap only had to be never negative.
 #
-# (Left out: bound also changes the total near r by a finite amount only. And r is below 1,
-# since zeta and its relatives have no zeros from 1 on, a fact from 1896 that is in Lean's
-# library; so r * (1 - r) in a wave is positive.)
+# (Left out: bound changes the total near r by a finite amount only. And r is below 1, since
+# these functions have no zeros from 1 on, known since 1896; so r * (1 - r) is positive.)
 
 
 # ---------------------------------------------------------------------------------------
@@ -293,10 +289,7 @@ def turning_only_cancels(push: Fn[Nat, Complex], n: Nat) -> (
 
 @claim
 def only_the_line_is_left(b: Real, zero: b <= 1 / 2, mirror_image: 1 - b <= 1 / 2) -> b == 1 / 2:
-    """If neither a zero nor its mirror image is right of the line, both are on it."""
-
-
-# That is riemann_hypothesis of part 1.
+    """If neither a zero nor its mirror image is right of the line, both are on it: part 1."""
 
 
 # ---------------------------------------------------------------------------------------

@@ -2279,7 +2279,7 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         if self.sampler is not None:
             return self.sampler(base)
         raise ValueError(
-            f"this speaks of infinitely many values of {domain!r}, so Python cannot compute it; "
+            f"this speaks of infinitely many values of {domain}, so Python cannot compute it; "
             "lanky check says what is known about it"
         )
 
