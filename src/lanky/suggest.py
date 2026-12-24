@@ -25,6 +25,7 @@ from lanky.terms import (
     Elementary,
     Exists,
     Forall,
+    OpaqueCall,
     Sum,
     Var,
     conjuncts,
@@ -194,7 +195,7 @@ def _any_sum(side: Any, sorts: dict[str, Any]) -> bool:
 
 def _has_function(term: Any) -> bool:
     """Whether ``term`` applies a function: an elementary one, ``abs`` or a sum."""
-    if isinstance(term, Elementary | Abs | Sum):
+    if isinstance(term, Elementary | Abs | Sum | OpaqueCall):
         return True
     if isinstance(term, prim.ExpressionNode):
         return any(_has_function(arg) for arg in init_args(term))
@@ -338,6 +339,11 @@ class _Match:
         if pattern.mapper_method != term.mapper_method:
             return
         if isinstance(pattern, Elementary) and pattern.function != term.function:
+            return
+        if isinstance(pattern, OpaqueCall):
+            if pattern.symbol is term.symbol:
+                pairs = list(zip(pattern.arguments, term.arguments, strict=True))
+                yield from self._all(pairs, binding, bound, scope)
             return
         if isinstance(pattern, prim.Comparison) and pattern.operator != term.operator:
             return

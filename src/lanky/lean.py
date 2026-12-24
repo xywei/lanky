@@ -497,7 +497,7 @@ def _analyze(term: Any) -> tuple[set[str], set[str], bool, bool]:
                 walk(arg)
             return
         if t is OpaqueCall:
-            has_opaque = True
+            has_opaque = has_opaque or node.symbol.lean_name is None
             for arg in node.arguments:
                 walk(arg)
             return
@@ -1056,6 +1056,16 @@ def _render_elementary(expr: Elementary, outer: int, types: _Types) -> str:
     return _parens(f"{global_name(name)} {_render(expr.argument, _ATOM, types)}", _APP, outer)
 
 
+def _render_defined(expr: OpaqueCall, outer: int, types: _Types) -> str:
+    name = global_name(expr.symbol.lean_name)
+    if not expr.arguments:
+        return name
+    if any(_kind(argument, types) not in ("Int", "Real") for argument in expr.arguments):
+        raise UnsupportedTerm(f"{render(expr)}: {expr.symbol.name} takes real numbers")
+    given = " ".join(_render(argument, _ATOM, types) for argument in expr.arguments)
+    return _parens(f"{name} {given}", _APP, outer)
+
+
 def _render_part(expr: Elementary, outer: int, types: _Types) -> str:
     kind = _kind(expr.argument, types)
     argument = expr.argument
@@ -1521,6 +1531,10 @@ def _render(expr: Any, outer: int, types: _Types) -> str:
         )
     if t is Extremum:
         return _render_extremum(expr, outer, types)
+    if t is OpaqueCall and expr.symbol.lean_name is not None:
+        if _in_mathlib():
+            return _render_defined(expr, outer, types)
+        raise UnsupportedTerm(f"{expr.symbol.name} needs {expr.symbol.lean_name}, which is Mathlib")
     if t is OpaqueCall:
         from lanky.opaque_parameters import proof_application
 

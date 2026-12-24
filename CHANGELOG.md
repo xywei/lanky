@@ -6,6 +6,15 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **`sin`, `cos` and `pi`**: `from lanky import cos, pi, sin`. In a program they are numbers,
+  and in a claim they are exact, so `sin(x + 2 * pi) == sin(x)` is a claim about pi and not
+  about a float near it. `examples/alternating_current.py` shows them.
+- **A library function is one `def`** in `lanky.functions`: its body gives the value, the error
+  bound the tester needs, the function SymPy has and the form a compiler can fall back on. The
+  test suite has Lean prove that each body is the function Mathlib has by that name.
+- **A proof whose last line is the claim is finished**; it needs no `return by()` after it.
+- **A wrong claim about `exp`, `sin` and the like is reported with its two sides**, as in
+  `at t = 1, cos(t) is 0.540302 and 1 - t**2 / 2 is 0.5`.
 - **A citation file**, `CITATION.cff`, for citing lanky in a paper.
 - **Fixed: sums and quantifiers read in several threads at once keep their own `for`
   clauses.** Before, a clause could go to a generator that another thread was reading,

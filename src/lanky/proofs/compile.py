@@ -2213,6 +2213,8 @@ class _Compiler:
         return multipliers
 
     def _closer(self, step: Step, origin: Origin, context: _Context) -> list[_Line]:
+        from lanky.opaque_parameters import names_a_definition
+
         names = [lean_identifier(inst.lean_name) for inst in step.instances]
         claim = step.claim
         relation = claim.operator if isinstance(claim, Comparison) else None
@@ -2268,6 +2270,8 @@ class _Compiler:
                 arms.append("positivity")
             if relation == "==":
                 arms.extend(("ring1", "(field_simp; ring1)", self._exponential()))
+            if names_a_definition(claim):
+                arms.append("(simp; done)")
         else:
             cancel = self._qualified("Int.sub_add_cancel")
             arms.extend(("omega", f"(simp only [{cancel}] at *; omega)", "grind"))

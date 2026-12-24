@@ -200,6 +200,17 @@ def _intervals() -> Any:
     return intervals
 
 
+class NamedNumber:
+    """A number a statement keeps by its name, as ``pi`` (:mod:`lanky.definitions`)."""
+
+    term: Any
+
+
+def as_term(value: Any) -> Any:
+    """``value``, or the term of a number that has a name."""
+    return value.term if isinstance(value, NamedNumber) else value
+
+
 def conjoin(operands: Iterable[Callable[[], bool]]) -> bool:
     """The conjunction of ``operands``, read three-valued, as Kleene's strong ``and``."""
     pending: Exception | None = None
@@ -262,6 +273,7 @@ def _make_binary(name: str) -> Callable[..., Any]:
     def operation(self: Any, other: Any) -> Any:
         if name == "rpow" and isinstance(other, float):
             other = _fraction_base(other, sys._getframe(1))
+        other = as_term(other)
         result = build(self, other) if isinstance(other, Fraction) else base(self, other)
         if result is NotImplemented:
             return NotImplemented
@@ -378,27 +390,27 @@ class SymbolicMixin:
 
     def __eq__(self, other: Any) -> Comparison:  # type: ignore[override]
         """Build the proposition ``self == other``."""
-        return Comparison(self, "==", other)
+        return Comparison(self, "==", as_term(other))
 
     def __ne__(self, other: Any) -> Comparison:  # type: ignore[override]
         """Build the proposition ``self != other``."""
-        return Comparison(self, "!=", other)
+        return Comparison(self, "!=", as_term(other))
 
     def __lt__(self, other: Any) -> Comparison:
         """Build the proposition ``self < other``."""
-        return Comparison(self, "<", other)
+        return Comparison(self, "<", as_term(other))
 
     def __le__(self, other: Any) -> Comparison:
         """Build the proposition ``self <= other``."""
-        return Comparison(self, "<=", other)
+        return Comparison(self, "<=", as_term(other))
 
     def __gt__(self, other: Any) -> Comparison:
         """Build the proposition ``self > other``."""
-        return Comparison(self, ">", other)
+        return Comparison(self, ">", as_term(other))
 
     def __ge__(self, other: Any) -> Comparison:
         """Build the proposition ``self >= other``."""
-        return Comparison(self, ">=", other)
+        return Comparison(self, ">=", as_term(other))
 
     # }}}
 
@@ -432,7 +444,7 @@ class SymbolicMixin:
 
     def __call__(self, *args: Any) -> Call:
         """Build an application ``self(...)``, the way a family is indexed."""
-        return Call(self, tuple(args))
+        return Call(self, tuple(map(as_term, args)))
 
     def __getitem__(self, index: Any) -> Subscript:
         """Build a subscript ``self[...]``."""
@@ -1082,6 +1094,9 @@ class OpaqueFunction:
     evaluator: Callable[..., Any] | None
     sympy_name: str | None = None
     expand_func: bool = False
+    #: The Lean function this one is, for a function of the library. Without a name it is any
+    #: function of its signature, which a proof has to hold for.
+    lean_name: str | None = None
 
     def _with_frozen_evaluator(self, evaluator: Callable[..., Any]) -> OpaqueFunction:
         """Preserve this declaration's metadata when its callback is snapshotted."""
@@ -1490,7 +1505,7 @@ def sum_(gen: Iterable[Any]) -> Any:
     if not driven.binders:
         _refuse_a_dropped_guard(driven, "sum")
         return builtins.sum(driven.values)
-    return Sum(driven.binders, driven.body, driven.guard)
+    return Sum(driven.binders, as_term(driven.body), driven.guard)
 
 
 def mixed_partial(function: Any, point: Any, x_order: Any, y_order: Any) -> MixedPartial:
@@ -1537,6 +1552,8 @@ def abs_(value: Any) -> Any:
 
 def _extremum(function: str, values: tuple[Any, ...], given: dict[str, Any]) -> Any:
     """``max`` or ``min`` of two or more terms as an :class:`Extremum`; else Python's own."""
+    if reading_annotation():
+        values = tuple(map(as_term, values))
     if len(values) >= 2 and not given and any(
         isinstance(value, prim.ExpressionNode) for value in values
     ):
@@ -1589,6 +1606,8 @@ def _elementary(function: str) -> Callable[[Any], Any]:
     """The function a statement calls to apply one elementary function."""
 
     def apply(value: Any) -> Any:
+        if isinstance(value, NamedNumber):
+            value = value.term if reading_annotation() else float(value)  # type: ignore[arg-type]
         if isinstance(value, prim.ExpressionNode):
             return Elementary(function, value)
         if (
@@ -1762,6 +1781,7 @@ def evaluate_annotations(
     raw = inspect.get_annotations(fn, eval_str=False)
     namespace = getattr(fn, "__globals__", {})
     scope = Scope(namespace)
+    scope.update({k: v.term for k, v in namespace.items() if isinstance(v, NamedNumber)})
     scope.update(BUILTIN_OVERRIDES)
     parameters = list(inspect.signature(fn).parameters)
     for name in parameters:
@@ -3666,6 +3686,8 @@ def _render(expr: Any, outer: int) -> str:
         return f"{expr.function}({_render(expr.argument, _OR)})"
     if cls is Extremum:
         return f"{expr.function}({', '.join(_render(arg, _OR) for arg in expr.arguments)})"
+    if cls is OpaqueCall and not expr.arguments:
+        return expr.symbol.name
     if cls is OpaqueCall:
         return f"{expr.symbol.name}({', '.join(_render(arg, _OR) for arg in expr.arguments)})"
     if cls is MixedPartial:

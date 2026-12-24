@@ -106,6 +106,7 @@ select = ["E", "F", "I", "UP", "B"]
 "tests/test_chains.py" = ["F821"]
 "tests/test_written_chains.py" = ["F821"]
 "tests/test_known.py" = ["F821"]
+"tests/test_definitions.py" = ["F821"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

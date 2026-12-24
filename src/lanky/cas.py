@@ -19,6 +19,7 @@ from typing import Any
 import pymbolic.primitives as prim
 
 from lanky._term_ops import unrefined as _unrefined
+from lanky.definitions import named
 from lanky.prelude import FinType, Sort
 from lanky.terms import (
     Abs,
@@ -168,7 +169,12 @@ def _translate(expr: Any, symbols: Mapping[str, Any], sympy: Any) -> Any:
         if expr.symbol.sympy_name is None:
             raise Untranslatable(f"{expr.symbol.name} has no declared SymPy counterpart")
         args = [_translate(arg, symbols, sympy) for arg in expr.arguments]
-        return None if sympy is None else getattr(sympy, expr.symbol.sympy_name)(*args)
+        if sympy is None:
+            return None
+        counterpart = getattr(sympy, expr.symbol.sympy_name, None)
+        if counterpart is None:
+            raise Untranslatable(f"SymPy has no {expr.symbol.sympy_name}")
+        return counterpart(*args) if args else counterpart
     if isinstance(expr, Elementary):
         argument = _translate(expr.argument, symbols, sympy)
         if sympy is None:
@@ -377,6 +383,9 @@ def _from_sympy(sympy: Any, expr: Any, variables: Mapping[Any, Any]) -> Any:
             return Elementary(function, _from_sympy(sympy, expr.args[0], variables))
     if isinstance(expr, sympy.Abs):
         return Abs(_from_sympy(sympy, expr.args[0], variables))
+    found = named(expr.func.__name__ if expr.args else str(expr))
+    if found is not None:
+        return OpaqueCall(found, tuple(_from_sympy(sympy, a, variables) for a in expr.args))
     relation = _RELATIONS.get(type(expr).__name__)
     if relation is not None:
         left, right = (_from_sympy(sympy, arg, variables) for arg in expr.args)

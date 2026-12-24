@@ -6,6 +6,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+import pymbolic.primitives as prim
+
 from lanky.ledger import Fact, Ledger, Status
 from lanky.outline import proof_lines, step_lines
 from lanky.plugins import DiagnosticOracle, oracle_availability, registry
@@ -565,6 +567,7 @@ def refutation_lines(fact: Fact) -> list[str]:
     reason = provenance.get("reason")
     if _recorded(reason):
         lines.extend(str(reason).splitlines())
+    lines.extend(_sides(fact.term, provenance.get("counterexample")))
     if not lines:
         lines.append("no witness recorded")
     suggestion = provenance.get("suggestion")
@@ -576,6 +579,37 @@ def refutation_lines(fact: Fact) -> list[str]:
     if _recorded(checked):
         lines.extend(str(checked).splitlines())
     return lines
+
+
+def _sides(term: Any, point: Any) -> list[str]:
+    """The two sides at the counterexample, for a goal that applies a named function there."""
+    from lanky.terms import Elementary, Forall, OpaqueCall, evaluate, free_variables, init_args
+    from lanky.terms import render as shown
+
+    goal = term.body if isinstance(term, Forall) else term
+    if not isinstance(goal, prim.Comparison) or not isinstance(point, dict):
+        return []
+
+    def applied(node: Any) -> bool:
+        if isinstance(node, tuple):
+            return any(map(applied, node))
+        return isinstance(node, Elementary | OpaqueCall) or (
+            isinstance(node, prim.ExpressionNode) and applied(init_args(node))
+        )
+
+    if not applied(goal):
+        return []
+    sides = [side for side in (goal.left, goal.right) if applied(side) or free_variables(side)]
+    try:
+        where = ", ".join(f"{name} = {float(value):.6g}" for name, value in point.items())
+        values = [float(evaluate(side, dict(point))) for side in sides]
+    except Exception:  # noqa: BLE001 - a line of help is never worth failing a report over
+        return []
+    digits = 6 if len({f"{value:.6g}" for value in values}) == len(values) else 17
+    said = " and ".join(
+        f"{shown(side)} is {value:.{digits}g}" for side, value in zip(sides, values, strict=True)
+    )
+    return [f"at {where}, {said}"]
 
 
 def _indented(text: str) -> list[str]:
