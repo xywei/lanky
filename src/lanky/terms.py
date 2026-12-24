@@ -134,6 +134,10 @@ class UndefinedValue(ArithmeticError):
     """Raised when an elementary function is evaluated where Python gives it no value."""
 
 
+class NumbersOnly(TypeError):
+    """A statement applies ``math.sin`` or NumPy's ``sin``, which lanky has under the same name."""
+
+
 class UnorderedComplex(TypeError):
     """An ordering comparison that has no truth value at a complex operand."""
 
@@ -1813,6 +1817,13 @@ def evaluate_annotations(
                         value = eval(code, scope, None)
                     except Exception:  # noqa: BLE001 - the first refusal is the one to name
                         raise mixed from None
+            except (TypeError, UnsupportedExpressionError) as exc:
+                from lanky.definitions import numbers_only
+
+                said = None if isinstance(exc, SymbolicBoolError) else numbers_only(exc, fn)
+                if said is None:
+                    raise
+                raise NumbersOnly(said) from None
         _refuse_a_dim_sort_annotation(fn, name, value, namespace)
         out[name] = value
     return out

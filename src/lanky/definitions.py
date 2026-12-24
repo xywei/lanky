@@ -24,9 +24,12 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import inspect
+import math
 import numbers
 import operator
+import os
 from collections.abc import Callable
+from fractions import Fraction
 from typing import Any
 
 import pymbolic.primitives as prim
@@ -44,6 +47,7 @@ from lanky.terms import (
     as_term,
     evaluate,
     exact_reading,
+    init_args,
     reading_annotation,
     render,
 )
@@ -271,3 +275,68 @@ def named(name: str) -> Definition | None:
     """The library's definition of ``name``, which is also what SymPy calls it."""
     found = library().get(name)
     return found.definition if isinstance(found, Constant) else found
+
+
+# {{{ the same names from math and NumPy
+
+#: Where a reader may have taken a function from that lanky has under the same name.
+_ELSEWHERE = ("math", "cmath", "numpy")
+
+
+def numbers_only(exc: BaseException, claimed: Any) -> str | None:
+    """What to write instead, where ``exc`` came of ``math.sin`` or the like in a statement."""
+    found, trace = None, exc.__traceback__
+    while trace is not None:
+        package = str(trace.tb_frame.f_globals.get("__name__")).partition(".")[0]
+        if package not in ("lanky", "pymbolic") or trace.tb_frame.f_code.co_filename == "<string>":
+            found = trace
+        trace = trace.tb_next
+    if found is None:
+        return None
+    code, scope = found.tb_frame.f_code, found.tb_frame.f_globals
+    ours = {name for name, value in library().items() if isinstance(value, Definition)}
+    ours |= {"exp", "log", "sqrt"}
+    values = [dict.get(scope, name) for name in code.co_names]
+    names: dict[str, str] = {}
+    for value in values:
+        if inspect.ismodule(value) and value.__name__ in _ELSEWHERE:
+            names |= {n: value.__name__ for n in code.co_names if n in ours and hasattr(value, n)}
+            continue
+        home = getattr(value, "__module__", None) or type(value).__module__
+        if callable(value) and home in _ELSEWHERE and getattr(value, "__name__", None) in ours:
+            names[value.__name__] = home
+    if not names:
+        return None
+    path, line = code.co_filename, found.tb_lineno
+    if path == "<string>":
+        path, line = claimed.__code__.co_filename, claimed.__code__.co_firstlineno
+    many = len(names) > 1
+    return (
+        f"{os.path.basename(path)}:{line}: {' and '.join(sorted(names))} "
+        f"{'come' if many else 'comes'} from {' and '.join(sorted(set(names.values())))} here and "
+        f"{'work' if many else 'works'} on numbers only. "
+        f"Write: from lanky import {', '.join(sorted(names))}"
+    )
+
+
+def rounded_pi(term: Any) -> str:
+    """What to write instead, where ``term`` holds a float that is a simple multiple of pi."""
+
+    def rounded(node: Any) -> bool:
+        if isinstance(node, tuple):
+            return any(map(rounded, node))
+        if isinstance(node, prim.ExpressionNode):
+            return rounded(init_args(node))
+        if not isinstance(node, float | Fraction) or not node or not math.isfinite(node):
+            return False
+        value = float(node)
+        ratio = Fraction(value / math.pi).limit_denominator(12)
+        near = abs(float(ratio) * math.pi - value) <= 2 * math.ulp(value)
+        return near and 0 < abs(ratio.numerator) <= 24
+
+    if not rounded(term):
+        return ""
+    return "The pi here is rounded to 16 digits. Write: from lanky import pi"
+
+
+# }}}
