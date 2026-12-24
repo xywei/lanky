@@ -243,7 +243,7 @@ def test_two_sides_that_look_the_same_are_told_apart_or_left_out() -> None:
     from lanky.ledger import sides
 
     x = Var("x")
-    assert sides(exp(x) <= 2.7182818284, {"x": 1}) == "at x = 1, exp(x) is 2.7182818284590451"
+    assert sides(exp(x) <= 2.7182818284, {"x": 1}) == "at x = 1, exp(x) is 2.7182818284590452"
     assert sides(exp(x) == exp(x) + 0, {"x": 1}) == ""
 
 

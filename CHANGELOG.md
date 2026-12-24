@@ -6,6 +6,16 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Lean proves how far a polynomial is from `exp` on an interval**, from the claim alone:
+  `abs(exp(x) - p(x)) <= 0.0004` for `0 <= x <= 1 / 8`. The interval has to lie in
+  `[-1, 1]`. See `examples/fast_exp.py`. The claim is about real numbers: the rounding
+  of `p` in floating point is not part of it.
+- **A bound can be written as Python writes it**, `0 <= x <= 1 / 8`. Before, a chained
+  comparison of variables in an annotation was refused.
+- **Fixed: a real number that the conditions keep between two numbers is also drawn from
+  between them.** Before, only fractions with a denominator up to 4 were drawn, so that a
+  claim for `x` from 0 to 1/8 was tested at 0 alone, and a false one could read `tested`.
+  Those draws are still made, all of them; the new ones come after.
 - **`sin`, `cos` and `pi`**: `from lanky import cos, pi, sin`. In a program they are numbers,
   and in a claim they are exact, so `sin(x + 2 * pi) == sin(x)` is a claim about pi and not
   about a float near it. `examples/alternating_current.py` shows them.
@@ -14,7 +24,8 @@ All notable changes to lanky are recorded here. The format follows
   test suite has Lean prove that each body is the function Mathlib has by that name.
 - **A proof whose last line is the claim is finished**; it needs no `return by()` after it.
 - **A wrong claim about `exp`, `sin` and the like is reported with its two sides**, as in
-  `at t = 1, cos(t) is 0.540302 and 1 - t**2 / 2 is 0.5`.
+  `at t = 1, cos(t) is 0.540302 and 1 - t**2 / 2 is 0.5`. Two sides that look the same get
+  more digits: `at x = 1, exp(x) is 2.7182818284590452`.
 - **`sin` from `math` or NumPy in a claim is named in one line**, with the import to write
   instead, and so is the rounded `math.pi` in a claim it makes false.
 - **The facts of `lanky.known` hold without Lean.** Lean proves each one when lanky is
