@@ -5,7 +5,7 @@ CFL story, red and then green; ``between.py``, the three things a ``with``
 assumes; and ``table.py``, a written proof over tables of integers, which
 core Lean checks. Each file is written here from the quickstart's own
 snippets, and each block the quickstart shows under it is held to what
-``lanky check`` prints: the table, the line that says what the native run
+``lanky check --table`` prints: the table, the line that says what the native run
 did without Lean, a step written wrong, and each refusal, at its line.
 
 The CFL story, the forms and every refusal read the same with core Lean and
@@ -82,7 +82,7 @@ def _check(directory: Path, name: str, source: str, capsys, code: int) -> list[s
     directory.mkdir()
     path = directory / name
     path.write_text(source, encoding="utf-8")
-    assert cli.main(["check", str(path)]) == code
+    assert cli.main(["check", "--table", str(path)]) == code
     return [line.rstrip() for line in capsys.readouterr().out.splitlines()]
 
 

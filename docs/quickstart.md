@@ -121,7 +121,7 @@ claim in a collected module becomes a test item.
 ## Check it
 
 ```console
-$ uv run lanky check examples/gauss.py
+$ uv run lanky check --table examples/gauss.py
 STATUS  EFFECTIVE  BY             WHERE        OWNER          STATEMENT
 ------  ---------  -------------  -----------  -------------  -------------------------------------------------------------------------
 tested  tested     property-test  gauss.py:31  gauss          n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)
@@ -136,6 +136,10 @@ tested  tested     python         gauss.py:39  scan_monotone  the term computes 
 
 WITHOUT MATHLIB: gauss is not proved, since only Lean with Mathlib can state it. To have Lean prove it: python -m lanky.mathlib ~/mathlib (about 7 GB), then export LANKY_LEAN_MATHLIB=~/mathlib.
 ```
+
+Without `--table` there is one plain line for each claim: that it holds and who
+checked it, where it breaks, or that it is not proved. This page shows the tables,
+which say everything that was checked.
 
 This is the command the project exists for. It imported the file, read the
 registry the decorators filled, turned each claim into a `Fact`, and offered
@@ -207,7 +211,7 @@ indented under a bracket where it cannot.
 `--verbose` prints the oracles and their availability first:
 
 ```console
-$ uv run lanky check examples/gauss.py --verbose
+$ uv run lanky check --table examples/gauss.py --verbose
 lean (kernel): available (untested until the first fact: the REPL is built on demand, Lean v4.29.1)
 property-test (test): available
 ...
@@ -229,7 +233,7 @@ which is a one-line reason and not an error.
 ## Read the provenance
 
 ```console
-$ uv run lanky check examples/gauss.py --json out.json
+$ uv run lanky check --table examples/gauss.py --json out.json
 ```
 
 The proved fact carries the Lean version, the tactic script and the whole
@@ -362,7 +366,7 @@ def truncated(n: Nat) -> n - 1 >= 0:
 ```
 
 ```console
-$ uv run lanky check gap.py
+$ uv run lanky check --table gap.py
 STATUS   BY             WHERE     OWNER      STATEMENT
 -------  -------------  --------  ---------  ----------------------------------------------
 refuted  property-test  gap.py:7  truncated  n : Nat |- n - 1 >= 0
@@ -425,7 +429,7 @@ def looked_up(n: Nat, f: Fn[Fin[n], Nat]) -> all(f(i) * 0 == table(i) for i in F
 ```
 
 ```console
-$ uv run lanky check misread.py
+$ uv run lanky check --table misread.py
 STATUS                            EFFECTIVE  BY      WHERE          OWNER      STATEMENT
 --------------------------------  ---------  ------  -------------  ---------  ---------------------------------------------------------------
 assumed under faithful:looked_up  refuted    -       misread.py:11  looked_up  n : Nat, f : Fn[Fin(n), Nat] |- forall i in Fin(n). f(i)*0 == 0
@@ -548,7 +552,7 @@ values it mixes, whatever the Courant number. That is false, and the check
 shows where:
 
 ```console
-$ uv run lanky check upwind_step.py
+$ uv run lanky check --table upwind_step.py
 STATUS   BY             WHERE              OWNER           STATEMENT
 -------  -------------  -----------------  --------------  ------------------------------------------------------------------------------------------
 tested   property-test  upwind_step.py:7   cfl             can hold: nu : Real | nu >= 0 and nu <= 1
@@ -581,7 +585,7 @@ with cfl as (nu, stable):
 ```
 
 ```console
-$ uv run lanky check upwind_step.py
+$ uv run lanky check --table upwind_step.py
 STATUS  BY             WHERE              OWNER           STATEMENT
 ------  -------------  -----------------  --------------  --------------------------------------------------------------------------------------------------
 tested  property-test  upwind_step.py:7   cfl             can hold: nu : Real | nu >= 0 and nu <= 1
@@ -692,7 +696,7 @@ with cfl as (nu, stable), between as (u0, u1, rising):
 ```
 
 ```console
-$ uv run lanky check between.py
+$ uv run lanky check --table between.py
 STATUS  BY             WHERE          OWNER         STATEMENT
 ------  -------------  -------------  ------------  ----------------------------------------------------------------------------
 tested  property-test  between.py:7   cfl           can hold: nu : Real | nu >= 0 and nu <= 1
@@ -853,7 +857,7 @@ The ledger names the condition before each claim's own variables and
 hypotheses, as the file does:
 
 ```console
-$ uv run lanky check examples/upwind.py
+$ uv run lanky check --table examples/upwind.py
 STATUS  BY             WHERE         OWNER            STATEMENT
 ------  -------------  ------------  ---------------  -----------------------------------------------------------------------------
 tested  property-test  upwind.py:33  cfl              can hold: c : Real, dt : Real, h : Real | c >= 0, dt > 0 and h > 0, c*dt <= h
@@ -909,7 +913,7 @@ claim's fact. (lanky 0.5 wrote `@axiom(cite=...)`, which is refused now with
 the line to write.)
 
 ```console
-$ uv run lanky check examples/citation.py
+$ uv run lanky check --table examples/citation.py
 STATUS                   EFFECTIVE  BY             WHERE           OWNER       STATEMENT
 -----------------------  ---------  -------------  --------------  ----------  -------------------------------------------------------------------------
 tested                   tested     property-test  citation.py:34  gauss       n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)
@@ -1047,7 +1051,7 @@ of operators in general it uses only that compact ones form a linear space and
 that the identity is not one of them.
 
 ```console
-$ uv run lanky check examples/pytential_skie.py
+$ uv run lanky check --table examples/pytential_skie.py
 STATUS                                                        EFFECTIVE  BY             WHERE                  OWNER                     STATEMENT
 ------------------------------------------------------------  ---------  -------------  ---------------------  ------------------------  -----------------------------------------------------------------------------------------
 assumed (cited)                                               assumed    -              pytential_skie.py:100  jump_S                    gamma : C2Boundary, s : Side |- trace(S, s) == S
@@ -1253,7 +1257,7 @@ claim four times, with the evidence for each, and before the last two the one
 step the claim takes on a citation:
 
 ```console
-$ uv run lanky check examples/sumpy_recurrence.py
+$ uv run lanky check --table examples/sumpy_recurrence.py
 STATUS                                 EFFECTIVE            BY      WHERE                     OWNER              STATEMENT
 -------------------------------------  -------------------  ------  ------------------------  -----------------  ---------------------------------------------------------------------------------------------------
 decided (heuristic)                    tested               cas     sumpy_recurrence.py:154   harmonic           x : Real, y : Real
@@ -1395,7 +1399,7 @@ line before `ready` says where they are. The REPL lanky builds goes where
 `LANKY_LEAN_CACHE_DIR` says, as in core mode. Then:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/gauss.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/gauss.py
 STATUS  EFFECTIVE  BY      WHERE        OWNER          STATEMENT
 ------  ---------  ------  -----------  -------------  -------------------------------------------------------------------------
 proved  tested     lean    gauss.py:31  gauss          n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)
@@ -1507,7 +1511,7 @@ With Mathlib, Lean verifies the two steps of the harmonicity proof, the PDE
 for every mixed derivative, and both induction proofs for reconstruction.
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sumpy_recurrence.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/sumpy_recurrence.py
 STATUS               EFFECTIVE            BY      WHERE                     OWNER              STATEMENT
 -------------------  -------------------  ------  ------------------------  -----------------  ---------------------------------------------------------------------------------------------------
 proved               tested               lean    sumpy_recurrence.py:154   harmonic           x : Real, y : Real
@@ -1658,7 +1662,7 @@ derivative both ways at orders 1 to 7 (`python examples/sum_factorization.py`);
 checked with Mathlib:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/sum_factorization.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/sum_factorization.py
 STATUS  EFFECTIVE  BY             WHERE                     OWNER              STATEMENT
 ------  ---------  -------------  ------------------------  -----------------  --------------------------------------------------------------------------------------------------
 proved  tested     lean           sum_factorization.py:64   exchange           n : Nat, m : Nat, f : Fn[Fin(n), Fin(m), Real]
@@ -1807,7 +1811,7 @@ Mathlib is installed, as is the differential equation the kernel solves.
 and with Mathlib:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/line_taylor.py
 STATUS                                    EFFECTIVE            BY      WHERE               OWNER                        STATEMENT
 ----------------------------------------  -------------------  ------  ------------------  ---------------------------  --------------------------------------------------------------------------------------------------
 proved                                    tested               lean    line_taylor.py:122  line_ode                     alpha : Complex, beta : Complex, tau : Real
@@ -1880,7 +1884,7 @@ whose body is a chain, it is the proof lanky's search found on its own, in
 the shorter form a proof takes when every step is routine algebra:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py --proofs line_taylor
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/line_taylor.py --proofs line_taylor
 ...
 PROOF line_taylor at line_taylor.py:138, by induction on n, two at a time:
 
@@ -1914,7 +1918,7 @@ and the last `otherwise:`; a split under one that held says its condition
 the other way round, `if a < 2 and b >= 2:`.
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/line_taylor.py --steps line_taylor
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/line_taylor.py --steps line_taylor
 ...
 STEPS line_taylor at line_taylor.py:138, as its proof says them:
   the claim, induction on n, 2 cases, 3 steps
@@ -2135,7 +2139,7 @@ With core Lean, the claim reads `proved`, and its row says how, on a line
 of its own:
 
 ```console
-$ uv run lanky check table.py
+$ uv run lanky check --table table.py
 STATUS  EFFECTIVE  BY      WHERE       OWNER              STATEMENT
 ------  ---------  ------  ----------  -----------------  --------------------------------------------------------------------
 proved  tested     lean    table.py:7  compressed_taylor  D : Fn[Nat, Nat, Int], R : Fn[Nat, Nat, Int]
@@ -2164,7 +2168,7 @@ NOT CHECKED compressed_taylor at table.py:7: without Lean, its proof was not che
 with the points lanky found for the facts cited by name:
 
 ```text
-$ uv run lanky check --steps compressed_taylor table.py
+$ uv run lanky check --table --steps compressed_taylor table.py
 ...
 STEPS compressed_taylor at table.py:7, as its proof says them:
   the claim, induction on a, 2 cases, 2 steps
@@ -2194,7 +2198,7 @@ Write the last case as a calculation, and drop a sign in the middle:
 The native run finds it before Lean is asked, with Lean or without:
 
 ```console
-$ uv run lanky check table.py
+$ uv run lanky check --table table.py
 ...
 UNPROVED compressed_taylor at table.py:7: a step of its proof is false.
 
@@ -2214,7 +2218,7 @@ Every step holds at the draws, so the native run passes it, and Lean does
 not:
 
 ```console
-$ uv run lanky check table.py
+$ uv run lanky check --table table.py
 ...
 UNPROVED compressed_taylor at table.py:7: a step of its proof does not follow.
 
@@ -2403,7 +2407,7 @@ library itself is checked like a file of yours, and with Mathlib every row is
 proved:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check src/lanky/known.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table src/lanky/known.py
 STATUS  EFFECTIVE  BY      WHERE         OWNER                         STATEMENT
 ------  ---------  ------  ------------  ----------------------------  ------------------------------------------
 proved  tested     lean    known.py:98   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
@@ -2422,12 +2426,12 @@ when lanky was released, and a plain install says so:
 >>> from lanky import check
 >>> from lanky.known import exp_of_a_sum
 >>> check(exp_of_a_sum)
-exp_of_a_sum holds: proved at release, and true at all 200 points tried here.
+exp_of_a_sum holds: Lean proved it when this version was made.
 ```
 
-With Mathlib set up, the same call has Lean prove it again and says `proved
-here`. `check(known)`, after `from lanky import check, known`, does the whole
-library. In the table of `lanky check` the row reads `proved at release`. If a
+With Mathlib set up, the same call has Lean prove it again and says `Lean
+proved it`. `check(known)`, after `from lanky import check, known`, does the whole
+library. In the table of `lanky check --table` the row reads `proved at release`. If a
 fact or its proof was changed after the release, the answer is `not proved`,
 with the reason. A proof at release is as good as the lanky you installed; to
 trust only your own Lean, run it here.
@@ -2445,7 +2449,7 @@ file's ledger, marked with the module they come from, so that what the claim
 rests on is in the ledger it is counted in:
 
 ```console
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/log_of_the_modulus.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/log_of_the_modulus.py
 STATUS  EFFECTIVE  BY      WHERE                     OWNER               STATEMENT
 ------  ---------  ------  ------------------------  ------------------  -----------------------------------------------------------------------------------
 proved  tested     lean    log_of_the_modulus.py:45  log_of_the_modulus  alpha : Complex | alpha != 0 |- log(abs(alpha)) == log(real(alpha*conj(alpha))) / 2
@@ -2537,7 +2541,7 @@ yourself, give it as an input, written as a `lambda`:
 `--steps` shows the points lanky found:
 
 ```text
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --steps nicomachus examples/nicomachus.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table --steps nicomachus examples/nicomachus.py
 ...
 STEPS nicomachus at nicomachus.py:66, as its proof says them:
   the claim, induction on n, 2 cases, 4 steps, 1 routine, using one_more_term and gauss
@@ -2556,7 +2560,7 @@ and `Int`s as they are. With Mathlib all three claims of the file read
 `proved`, `gauss` and `cubes` by lanky's own induction:
 
 ```text
-$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check examples/nicomachus.py
+$ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table examples/nicomachus.py
 STATUS  EFFECTIVE  BY      WHERE             OWNER          STATEMENT
 ------  ---------  ------  ----------------  -------------  -----------------------------------------------------------------------------------------------
 proved  tested     lean    nicomachus.py:61  gauss          n : Nat |- 2*sum(i for i in Fin(n + 1)) == n*(n + 1)

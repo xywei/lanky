@@ -110,7 +110,7 @@ def test_a_wrong_step_is_refuted_with_its_numbers(tmp_path, capsys, monkeypatch)
     path = tmp_path / "wrong_step.py"
     path.write_text(source.replace(RIGHT_STEP, WRONG_STEP), encoding="utf-8")
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
-    code = cli.main(["check", str(path)])
+    code = cli.main(["check", "--table", str(path)])
     out = capsys.readouterr().out
     assert code == 1, out
     block = out[out.index("REFUTED online_step") :]

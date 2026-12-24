@@ -165,7 +165,7 @@ jobs:
       - name: Check the worked example, and the README's proved-lean row
         run: |
           set -euo pipefail
-          uv run lanky check examples/gauss.py | tee ledger.txt
+          uv run lanky check --table examples/gauss.py | tee ledger.txt
           row=$(grep -m1 -E '^proved +(tested +)?lean ' README.md)
           prefix=${row%...}
           found=0
@@ -266,7 +266,7 @@ jobs:
       - name: Check lanky.known, every row proved
         run: |
           set -euo pipefail
-          uv run lanky check src/lanky/known.py | tee ledger.txt
+          uv run lanky check --table src/lanky/known.py | tee ledger.txt
           facts=$(uv run python -c 'import lanky.known as known; print(len(known.__all__))')
           proved=$(grep -cE '^proved +tested +lean ' ledger.txt)
           if (( proved != facts )); then

@@ -12,6 +12,7 @@ import pytest
 
 import lanky
 from lanky import known
+from lanky.cli import main
 from lanky.ledger import Fact, Status
 from lanky.oracles import known as table
 from lanky.oracles import release
@@ -57,7 +58,7 @@ def test_every_receipt_fits_the_library_as_it_is(entry: Claim) -> None:
 
 def test_without_lean_a_library_fact_holds_in_one_line() -> None:
     assert repr(lanky.check(known.exp_of_a_sum)) == (
-        "exp_of_a_sum holds: proved at release, and true at all 200 points tried here."
+        "exp_of_a_sum holds: Lean proved it when this version was made."
     )
     fact = claimed(known.exp_of_a_sum)
     assert (fact.status, fact.decided_by) == (Status.PROVED, "lean")
@@ -201,22 +202,150 @@ def test_the_answer_says_where_a_claim_breaks_and_what_is_not_proved() -> None:
         """True, and nobody here proves it."""
 
     lines = repr(lanky.check([too_strong, tangent])).splitlines()
-    assert lines[0].startswith("too_strong is false: it breaks at x = -")
+    assert lines[0].startswith("too_strong is false: at x = -")
+    assert ", exp(x) is " in lines[0] and " and 1 + x + x**2 / 2 is " in lines[0]
     assert lines[1] == "tangent is not proved: true at all 200 points tried here."
 
 
-def test_the_answer_for_a_proof_made_here_and_for_one_that_rests_on_an_open_fact() -> None:
-    proved = Fact("claim:a", "claim", "a", status=Status.PROVED, decided_by="lean", owner="a")
-    open_fact = Fact("claim:b", "claim", "b", owner="b")
-    assert repr(lanky.Ledger([proved])) == "a holds: proved here."
+def test_what_only_sympy_agrees_with_is_not_proved(cas) -> None:
+    """``x / x == 1`` read ``holds: decided here by cas``, while the table said ``tested``."""
+
+    @claim
+    def x_over_x(x: Real) -> x / x == 1:
+        """Not at 0."""
+
+    said = "x_over_x is not proved: SymPy simplifies it to true."
+    assert repr(lanky.check(x_over_x)) == said
+
+
+def lean_says(name: str, **more: Any) -> Fact:
+    return Fact(
+        f"claim:{name}", "claim", name, status=Status.PROVED, decided_by="lean", owner=name, **more
+    )
+
+
+def lines_of(*facts: Fact) -> list[str]:
+    return repr(lanky.Ledger(facts)).splitlines()
+
+
+def test_the_answer_for_a_proof_and_for_one_that_rests_on_an_open_fact() -> None:
+    proved, open_fact = lean_says("a"), Fact("claim:b", "claim", "b", owner="b")
+    assert lines_of(proved) == ["a holds: Lean proved it."]
     resting = replace(proved, rests_on=("claim:b",))
-    assert repr(lanky.Ledger([resting, open_fact])).splitlines() == [
-        "a is not settled: it rests on b.",
+    assert lines_of(resting, open_fact) == [
+        "a is not settled: it rests on b, which is not proved here.",
         "b is not settled: nothing here could prove it or try it.",
     ]
-    doubted = proved.with_status(Status.PROVED, semantics_disagreement="they differ")
-    assert "holds" not in repr(lanky.Ledger([doubted]))
+    assert lines_of(resting, lean_says("b"))[0] == "a holds: Lean proved it."
     assert repr(lanky.Ledger()) == "nothing to check"
+
+
+@pytest.mark.parametrize(
+    "lemma",
+    [
+        {"status": Status.TESTED, "decided_by": "property-test"},
+        {"status": Status.DECIDED, "decided_by": "cas", "provenance": {"trust_class": "heuristic"}},
+        {"status": Status.REFUTED},
+    ],
+)
+def test_nothing_holds_on_a_lemma_that_is_not_proved(lemma: dict[str, Any]) -> None:
+    held = Fact("claim:b", "claim", "b", owner="b", **lemma)
+    said = lines_of(lean_says("a", rests_on=("claim:b",)), held)[0]
+    assert said == "a is not settled: it rests on b, which is not proved here."
+
+
+@pytest.mark.parametrize(
+    ("marks", "said"),
+    [
+        (
+            {"semantics_disagreement": "they differ", "semantics_counterexample": {"x": 0}},
+            "is not settled: Lean proved it, but in Python it breaks at x = 0.",
+        ),
+        (
+            {"semantics_undecided": "no value"},
+            "is not settled: Python has no answer at any input tried here.",
+        ),
+        ({"vacuous": "empty"}, "says nothing: no input meets its conditions."),
+        (
+            {"unsatisfied": "never"},
+            "holds: Lean proved it, but no input tried here meets its conditions.",
+        ),
+        (
+            {"duplicate_claims": ["a"]},
+            "holds: Lean proved it. Another claim of the same name was not checked.",
+        ),
+    ],
+)
+def test_a_proof_with_a_doubt_says_the_doubt(marks: dict[str, Any], said: str) -> None:
+    assert lines_of(lean_says("a", provenance=marks)) == [f"a {said}"]
+
+
+def test_a_plugin_that_decides_for_certain_and_one_that_guesses() -> None:
+    fact = Fact("bounds:k", "bounds", "i < n", status=Status.DECIDED, decided_by="isl", owner="k")
+    guess = fact.with_status(Status.DECIDED, trust_class="heuristic")
+    other = replace(fact, id="bounds:k2", statement="0 <= i")
+    assert lines_of(fact) == ["k holds: isl decided it."]
+    assert lines_of(guess) == ["k is not proved: isl agrees with it, which is no proof."]
+    assert lines_of(fact, other) == [
+        "k (i < n) holds: isl decided it.",
+        "k (0 <= i) holds: isl decided it.",
+    ]
+
+
+PAGE = """\
+from __future__ import annotations
+from lanky import Real, by, claim, exp
+
+
+@claim
+def right(x: Real) -> exp(x) >= 1 + x:
+    \"\"\"True.\"\"\"
+
+
+@claim
+def wrong(x: Real) -> exp(x) <= 2 + x:
+    \"\"\"False from x = 2 on.\"\"\"
+
+
+@claim
+def badly_argued(x: Real) -> 2 * x <= x**2 + 1:
+    \"\"\"True, and the argument is not.\"\"\"
+    assert x**2 >= x + 1
+    assert 2 * x <= x**2 + 1
+    return by()
+"""
+
+#: What only ``--table`` says.
+MACHINERY = ("STATUS", "EFFECTIVE", "heuristic", "cas", "property-test", "|-", "faithful", "facts:")
+
+
+def test_lanky_check_prints_a_line_for_each_claim_and_the_table_when_asked(
+    tmp_path, capsys
+) -> None:
+    file = tmp_path / "page.py"
+    file.write_text(PAGE, encoding="utf-8")
+    assert main(["check", str(file)]) == 1
+    printed = capsys.readouterr().out
+    lines = printed.splitlines()
+    assert [line.split()[0] for line in lines] == ["right", "wrong", "badly_argued"]
+    assert lines[0] == "right is not proved: true at all 200 points tried here."
+    assert lines[1].startswith("wrong is false: at x = ")
+    assert lines[2].startswith("badly_argued is not proved: a step of its proof is false (page.py:")
+    assert ". At x = " in lines[2]
+    assert not [word for word in MACHINERY if word in printed]
+    assert main(["check", "--table", str(file)]) == 1
+    printed = capsys.readouterr().out
+    assert printed.startswith("STATUS") and "REFUTED wrong at page.py" in printed
+
+
+def test_files_checked_in_processes_of_their_own_print_the_same_lines(tmp_path, capfd) -> None:
+    files = [tmp_path / name / "page.py" for name in ("one", "two")]
+    for file in files:
+        file.parent.mkdir()
+        file.write_text(PAGE, encoding="utf-8")
+    assert main(["check", *map(str, files)]) == 1
+    printed = capfd.readouterr().out
+    assert printed.count("right is not proved: true at all") == 2 and "STATUS" not in printed
 
 
 # }}}
