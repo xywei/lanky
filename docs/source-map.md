@@ -36,6 +36,7 @@ A map of the repository for someone about to change it. See
 | sum factorization on hexahedra, grudge's tensor-product operators | `examples/sum_factorization.py` |
 | the line-Taylor expansion pytential's QBX evaluates with | `examples/line_taylor.py` |
 | FlashAttention's online softmax, split-K merge, and attention sinks | `examples/online_softmax.py` |
+| bounds on `exp`, `cos` and `sin` beside a polynomial: the search, the check on whole numbers, and the script Lean checks | `src/lanky/series_bounds.py`, `src/lanky/oracles/series.py` |
 | what lanky knows: library facts under plain names, and their Lean proofs | `src/lanky/known.py`, `src/lanky/oracles/known.py` |
 | their proofs checked at release, for a machine without Lean | `src/lanky/oracles/release.py`, `src/lanky/oracles/make_receipts.py` |
 | the axiom audit, and the screen for Lean text lanky did not write | `src/lanky/audit.py` |

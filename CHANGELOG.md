@@ -19,10 +19,15 @@ All notable changes to lanky are recorded here. The format follows
   computed.
 - **Lean finds that a sum is no longer than its terms together**,
   `abs(sum(z[k] for k in Fin[n])) <= sum(abs(z[k]) for k in Fin[n])`, by itself.
-- **Lean proves how far a polynomial is from `exp` on an interval**, from the claim alone:
-  `abs(exp(x) - p(x)) <= 0.0004` for `0 <= x <= 1 / 8`. The interval has to lie in
-  `[-1, 1]`. See `examples/fast_exp.py`. The claim is about real numbers: the rounding
-  of `p` in floating point is not part of it.
+- **How far a polynomial is from `exp`, `cos` or `sin` on an interval is decided without
+  Lean**, from the claim alone: `abs(exp(x) - p(x)) <= 0.0004` for `0 <= x <= 1 / 8` reads
+  `holds: series decided it.` The argument can be a multiple of `x`, the interval can be
+  wide, `-8 <= x <= 0`, and a coefficient can be a float: it is read as the exact number it
+  holds. The decision is arithmetic on whole numbers. It rests on one theorem about the rest
+  of the series, `Complex.exp_bound'` in Mathlib. See `examples/fast_exp.py`. The claim is
+  about real numbers: the rounding of `p` in floating point is not part of it.
+- **With Mathlib, Lean proves the same bounds.** For a long polynomial with float
+  coefficients Lean can run into its limit. The bound is then still decided.
 - **A bound can be written as Python writes it**, `0 <= x <= 1 / 8`. Before, a chained
   comparison of variables in an annotation was refused.
 - **Fixed: a real number that the conditions keep between two numbers is also drawn from

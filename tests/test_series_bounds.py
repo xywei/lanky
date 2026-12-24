@@ -1,8 +1,9 @@
-"""Bounds on a polynomial beside ``exp``: read, tested where they are worst, and proved."""
+"""Bounds on a polynomial beside ``exp``, ``cos`` or ``sin``: read, tested, and proved."""
 
 from __future__ import annotations
 
 import copy
+import math
 import subprocess
 import sys
 from fractions import Fraction
@@ -10,11 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from lanky import Fin, Fn, Nat, Real, claim, cos, exp, exp_bounds, pi, sin
+from lanky import Fin, Fn, Nat, Real, claim, cos, exp, pi, series_bounds, sin
 from lanky._cli_report import refutation_lines
 from lanky.cli import main
 from lanky.ledger import Status
 from lanky.oracles.lean import LeanOracle, claim_statement
+from lanky.oracles.series import SeriesOracle
 from lanky.oracles.test import TestOracle as SamplingOracle
 from lanky.testing import check
 
@@ -49,10 +51,47 @@ def tight(x: Real, small: abs(x) <= 1 / 8) -> (
 ): ...
 
 
+@claim
+def with_minus(x: Real, given: 0 <= x <= 1) -> (
+    abs(exp(-x) - (1 - x + x**2 / 2 - x**3 / 6 + x**4 / 24)) <= 0.0085
+): ...
+
+
+@claim
+def wide(x: Real, given: -8 <= x <= 0) -> exp(x) <= 1.0001 + x / 9: ...
+
+
+@claim
+def of_cos(x: Real, small: abs(x) <= 1.6) -> (
+    abs(cos(x) - (1 - x**2 / 2 + x**4 / 24 - x**6 / 720)) <= 1.2e-3
+): ...
+
+
+@claim
+def of_sin(x: Real, small: abs(x) <= 1.6) -> abs(sin(x) - (x - x**3 / 6 + x**5 / 120)) <= 6e-3: ...
+
+
+@claim
+def of_both(x: Real, given: 0 <= x <= 1.5) -> cos(2 * x) + sin(x) / 2 <= 1.0626: ...
+
+
+# what a program stores: floats, none of them a short decimal
+STORED = [1 / math.factorial(k) for k in range(8)]
+
+
+@claim
+def stored(x: Real, given: -1 / 2 <= x <= 0) -> (
+    abs(exp(x) - sum(STORED[k] * x**k for k in range(8))) <= 1e-7
+): ...
+
+
+MORE = [with_minus, wide, of_cos, of_sin, of_both, stored]
+
+
 def _problem(theorem):
     statement = claim_statement(theorem.fact(), True)
     name = statement.binders[0][0]
-    return exp_bounds.read(name, statement.hypothesis_terms, statement.goal_term), statement
+    return series_bounds.read(name, statement.hypothesis_terms, statement.goal_term), statement
 
 
 def test_a_chained_comparison_is_all_of_its_links():
@@ -152,7 +191,7 @@ def test_the_example_prints_its_largest_error():
 @pytest.mark.parametrize("theorem", [close, one_side, tight])
 def test_the_pieces_say_what_the_polynomial_is(theorem):
     problem, _ = _problem(theorem)
-    reason = exp_bounds.search(problem)
+    reason = series_bounds.search(problem)
     for margin in reason["margins"]:
         whole, pieces = margin["polynomial"], margin["pieces"]
         degree = len(whole) - 1
@@ -170,34 +209,24 @@ def test_the_pieces_say_what_the_polynomial_is(theorem):
 
 def test_no_reason_is_found_for_a_false_bound():
     problem, _ = _problem(_too_close())
-    assert exp_bounds.search(problem) is None
+    assert series_bounds.search(problem) is None
 
 
 def test_what_is_outside_is_left_alone():
-    @claim
-    def far(x: Real, large: 0 <= x <= 3) -> exp(x) <= 21: ...
-
     @claim
     def product(x: Real, small: 0 <= x <= 1) -> x * exp(x) <= 3: ...
 
     @claim
     def open_ended(x: Real, small: 0 <= x) -> 1 + x <= exp(x): ...
 
-    assert all(_problem(theorem)[0] is None for theorem in (far, product, open_ended))
-
-
-def test_a_bound_with_sin_or_cos_in_it_is_left_alone():
     @claim
-    def with_cos(x: Real, given: 0 <= x <= 1) -> cos(x) <= exp(x): ...
+    def two_functions(x: Real, given: 0 <= x <= 1) -> abs(exp(x) * sin(x)) <= 3: ...
 
     @claim
-    def with_a_product(x: Real, given: 0 <= x <= 1) -> abs(exp(x) * sin(x)) <= 3: ...
+    def nested(x: Real, given: 0 <= x <= 1) -> exp(cos(x)) <= 3: ...
 
     @claim
-    def one_part_with_sin(x: Real, given: 0 <= x <= 1) -> (exp(x) <= 3) & (sin(x) <= x): ...
-
-    @claim
-    def of_cos(x: Real, given: 0 <= x <= 1) -> exp(cos(x)) <= 3: ...
+    def shifted(x: Real, given: 0 <= x <= 1) -> exp(x + 1) <= 8: ...
 
     @claim
     def with_pi(x: Real, given: 0 <= x <= 1) -> exp(x) <= pi: ...
@@ -205,8 +234,10 @@ def test_a_bound_with_sin_or_cos_in_it_is_left_alone():
     @claim
     def up_to_pi(x: Real, given: 0 <= x <= pi / 4) -> exp(x) <= 3: ...
 
-    claims = (with_cos, with_a_product, one_part_with_sin, of_cos, with_pi, up_to_pi)
+    claims = (product, open_ended, two_functions, nested, shifted, with_pi, up_to_pi)
     assert all(_problem(theorem)[0] is None for theorem in claims)
+    assert not any(SeriesOracle().can_establish(theorem.fact()) for theorem in claims)
+
     # the parts it does read are still read beside a condition it does not
     @claim
     def also_below_pi(x: Real, given: 0 <= x <= 1, more: x <= pi) -> exp(x) <= 3: ...
@@ -215,9 +246,109 @@ def test_a_bound_with_sin_or_cos_in_it_is_left_alone():
     assert (problem.low, problem.high) == (0, 1)
 
 
+@claim
+def far_from_zero(x: Real, given: -30 <= x <= 5) -> cos(x) <= 1.5: ...
+
+
+@pytest.mark.parametrize("theorem", [close, one_side, tight, *MORE, far_from_zero])
+def test_it_is_decided_without_lean(theorem):
+    fact = SeriesOracle().establish(theorem.fact())
+    assert (fact.status, fact.decided_by) == (Status.DECIDED, "series"), fact.provenance
+
+
+def test_a_float_is_read_as_the_number_it_holds():
+    @claim
+    def one_tenth(x: Real, given: 0 <= x <= 1) -> exp(x) >= 1 + 0.1 * x: ...
+
+    ((polynomial, _),) = _problem(one_tenth)[0].margins
+    assert polynomial[1] == -Fraction(0.1)
+
+
+def _false_ones():
+    @claim
+    def a_coefficient(x: Real, small: abs(x) <= 1.6) -> (
+        abs(cos(x) - (1 - x**2 / 2 + x**4 / 24 - x**6 / 700)) <= 1.2e-3
+    ): ...
+
+    @claim
+    def an_interval(x: Real, small: abs(x) <= 2) -> (
+        abs(sin(x) - (x - x**3 / 6 + x**5 / 120)) <= 6e-3
+    ): ...
+
+    @claim
+    def a_sign(x: Real, given: -8 <= x <= 0) -> exp(x) >= 1.0001 + x / 9: ...
+
+    return [_too_close(), a_coefficient, an_interval, a_sign]
+
+
+@pytest.mark.parametrize("theorem", _false_ones())
+def test_a_false_bound_is_refuted_and_never_decided(theorem):
+    fact = SeriesOracle().establish(theorem.fact())
+    assert fact.status is Status.ASSUMED
+    assert "no proof found" in fact.provenance["declined"]
+    assert SamplingOracle().establish(theorem.fact()).status is Status.REFUTED
+
+
+@pytest.mark.parametrize("theorem", [close, of_cos, of_both])
+def test_a_changed_reason_is_not_accepted(theorem):
+    problem, _ = _problem(theorem)
+    reason = series_bounds.search(problem)
+    assert series_bounds.accepts(problem, reason)
+    first = reason["margins"][0]
+    _, _, terms = first["pieces"][0]
+    for change in (
+        lambda new: new["pieces"][0][2].__setitem__(1, terms[1] + 1),
+        lambda new: new["pieces"].pop(),
+        lambda new: new["pieces"].pop(0),
+        lambda new: new["polynomial"].__setitem__(0, first["polynomial"][0] + 1),
+    ):
+        changed = copy.deepcopy(reason)
+        change(changed["margins"][0])
+        assert not series_bounds.accepts(problem, changed)
+    for name, less in (("terms", 1), ("cells", reason["cells"] - 1)):
+        short = copy.deepcopy(reason)
+        short[name] -= less
+        assert not series_bounds.accepts(problem, short)
+    # nor is a reason for one claim a reason for another
+    assert not series_bounds.accepts(_problem(_too_close())[0], reason)
+
+
+def test_a_strict_bound_needs_room():
+    @claim
+    def breaks_at_zero(x: Real, given: 0 <= x <= 1) -> (exp(x) <= 30) & (0 < x): ...
+
+    @claim
+    def allows_zero(x: Real, given: 0 <= x <= 1) -> (exp(x) <= 30) & (0 <= x): ...
+
+    @claim
+    def cancels(x: Real, given: 0 <= x <= 1) -> (exp(x) <= 30) & (exp(x) < x + exp(x)): ...
+
+    series = SeriesOracle()
+    for theorem in (breaks_at_zero, cancels):
+        assert series.establish(theorem.fact()).status is Status.ASSUMED
+        assert SamplingOracle().establish(theorem.fact()).status is Status.REFUTED
+    assert series.establish(allows_zero.fact()).status is Status.DECIDED
+    # the reason for the bound with <= is no reason for the one with <
+    reason = series_bounds.search(_problem(allows_zero)[0])
+    assert not series_bounds.accepts(_problem(breaks_at_zero)[0], reason)
+
+
+def test_a_changed_claim_that_holds_keeps_no_old_reason():
+    """The reason names its own numbers: it does not carry over to a tighter bound."""
+
+    @claim
+    def tighter(x: Real, given: 0 <= x <= 1 / 8) -> abs(exp(x) - fast_exp(x)) <= 0.00034: ...
+
+    reason = series_bounds.search(_problem(close)[0])
+    problem, _ = _problem(tighter)
+    assert not series_bounds.accepts(problem, reason)
+    assert series_bounds.decided(problem) is not None
+
+
 def test_the_example_answers_in_one_line(capsys):
     assert main(["check", "--no-lean", str(EXAMPLE)]) == 0
-    assert capsys.readouterr().out.startswith("fast_exp_is_close is not proved")
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first == "fast_exp_is_close holds: series decided it."
 
 
 @pytest.fixture
@@ -233,18 +364,18 @@ def oracle(mathlib_project, monkeypatch):
     return oracle
 
 
-@pytest.mark.parametrize("theorem", [close, one_side, tight])
+@pytest.mark.parametrize("theorem", [close, one_side, tight, *MORE])
 def test_lean_proves_it(oracle, theorem):
     fact = oracle.establish(theorem.fact())
     assert fact.status is Status.PROVED, fact.provenance
-    assert "series of exp" in fact.provenance["found_proof"]["how"]
+    assert "by the series of " in fact.provenance["found_proof"]["how"]
 
 
 def test_lean_refuses_a_reason_with_one_number_changed(oracle):
-    problem, statement = _problem(tight)
-    reason = exp_bounds.search(problem)
+    problem, _ = _problem(tight)
+    reason = series_bounds.search(problem)
     changed = copy.deepcopy(reason)
     changed["margins"][0]["pieces"][0][2][1] += 1
     fact = tight.fact()
-    oracle.tactics[fact.id] = exp_bounds.script(problem, changed, statement.binders[0][0])
+    oracle.tactics[fact.id] = series_bounds.script(problem, changed, {("exp", 1): "x"})
     assert oracle.establish(fact).status is not Status.PROVED
