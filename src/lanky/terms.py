@@ -15,6 +15,7 @@ import math
 import numbers
 import operator
 import os
+import re
 import sys
 import types
 import weakref
@@ -1769,6 +1770,26 @@ def _names_in(code: types.CodeType) -> set[str]:
     return names
 
 
+def _needs_a_number(stop: Exception) -> bool:
+    """Whether a body stopped because it was given a term where only a number will do.
+
+    That is a choice (``if x > 0``), a loop (``range(n)``) or a conversion (``int(x)``,
+    ``math.log(x)``). Any other error is a mistake in the body, and is the reader's to see.
+    """
+    if not isinstance(stop, TypeError) or isinstance(stop, SymbolicBoolError):
+        return True
+    said = re.fullmatch(
+        r"'(\w+)' object cannot be interpreted as an integer|int\(\) argument must .* not '(\w+)'",
+        str(stop),
+    )
+    return said is not None and (said[1] or said[2]) in _term_names(SymbolicMixin)
+
+
+def _term_names(cls: type) -> set[str]:
+    """The names of the classes of terms under ``cls``."""
+    return {cls.__name__}.union(*(_term_names(sub) for sub in cls.__subclasses__()))
+
+
 def _kept_by_name(fn: Any, namespace: Any) -> Any:
     """``fn`` as a statement calls it, or ``None`` where its type hints are not all sorts.
 
@@ -1804,7 +1825,9 @@ def _kept_by_name(fn: Any, namespace: Any) -> Any:
             return fn(*arguments)
         try:
             return fn(*arguments)
-        except Exception:  # noqa: BLE001 - the body needs numbers, so the name stands for it
+        except (SymbolicBoolError, UnknownVariableError, TypeError) as stop:
+            if not _needs_a_number(stop):
+                raise
             return symbol(*arguments)
 
     _KEPT_BY_NAME[fn] = call

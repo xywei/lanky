@@ -42,9 +42,10 @@ class TestOracle:
             variables, hypotheses, goal = [], [], term
         try:
             report = check(variables, hypotheses, goal, self.samples, self.seed)
-        except OpenStatement as exc:
-            # A name nothing binds has no value at a draw (#67): say which, as
-            # the reason the tester declined, which `lanky check` prints.
+        except (OpenStatement, NameError, AttributeError) as exc:
+            # A name nothing binds has no value at a draw (#67), nor has one misspelt
+            # in the body of a function the statement calls: say which, as the reason
+            # the tester declined, which `lanky check` prints.
             return fact.with_status(fact.status, declined=f"{self.name}: {exc}")
         except Exception as exc:  # noqa: BLE001 - an oracle that cannot run declines
             return fact.with_status(

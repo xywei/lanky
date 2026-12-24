@@ -13,7 +13,8 @@ All notable changes to lanky are recorded here. The format follows
 - **A typed function can be used in a statement even if its body needs numbers.** After
   `def excess(x: Real, d: Nat) -> Real:`, a claim can say `excess(x, d) <= 1` though
   `excess` loops over primes. The tester runs the body; to Lean it is any function of that
-  type. A formula opens up in a statement as before.
+  type. A formula opens up in a statement as before. A mistake in the body, such as a
+  misspelt name, is still said.
 - **Lean finds that a sum is no longer than its terms together**,
   `abs(sum(z[k] for k in Fin[n])) <= sum(abs(z[k]) for k in Fin[n])`, by itself.
 - **A citation file**, `CITATION.cff`, for citing lanky in a paper.
