@@ -143,6 +143,95 @@ def test_blocked_sum_requires_positive_width() -> None:
         known.blocked_sum(0, 0, [])
 
 
+@pytest.mark.parametrize(("n", "width"), [(0, 3), (3, 5), (5, 2), (6, 3), (5, 1)])
+def test_blocks_and_a_remainder_read_each_term_once(n: int, width: int) -> None:
+    def value(i: int) -> int:
+        assert 0 <= i < n
+        return 1 << i
+
+    assert known.blocks_and_a_remainder(n, width, value)
+
+
+def test_packed_triangles_and_rows_hold_where_python_computes_them() -> None:
+    """Every size up to 6, every cell and every place, the empty triangle included."""
+    for size in range(7):
+        cells = [(i, j) for i in range(size) for j in range(size)]
+        assert all(known.lower_triangle_in_bounds(i, j, size) for i, j in cells if j <= i)
+        assert all(known.upper_triangle_in_bounds(i, j, size) for i, j in cells if i <= j)
+        for place in range(size * (size + 1) // 2):
+            assert known.lower_triangle_covered_once(size, place)
+            assert known.upper_triangle_covered_once(size, place)
+    # rows of 2, 0, 3 and 1 cells
+    starts = [0, 2, 2, 5, 6]
+    assert all(known.rows_in_bounds(starts, 4, b) for b in range(4))
+    assert all(known.rows_covered_once(starts, 4, place) for place in range(6))
+
+
+def test_a_place_outside_the_buffer_and_rows_out_of_order_are_not_the_facts_inputs() -> None:
+    with pytest.raises(ConditionNotMet, match="place"):
+        known.lower_triangle_covered_once(3, 6)
+    with pytest.raises(ConditionNotMet, match="starts"):
+        known.rows_covered_once([0, 3, 2, 5], 3, 4)
+
+
+def test_an_address_that_may_not_fit_in_32_bits_is_refuted() -> None:
+    @claim
+    def always_fits(
+        i: Nat, j: Nat, rows: Nat, columns: Nat, row: i < rows, column: j < columns
+    ) -> i * columns + j < 2**4:
+        """Wrong on purpose, with a bound that small draws reach."""
+
+    assert not always_fits.report(n=200, seed=1).ok
+
+
+def test_wrong_packings_are_refuted() -> None:
+    """The slips a packed loop is written with: each has a place it breaks at."""
+
+    @claim
+    def rows_too_short(
+        size: Nat, place: Nat, in_buffer: place < size * (size + 1) // 2
+    ) -> sum(
+        1 for i in Fin[size] for j in Fin[i + 1] if i * (i - 1) // 2 + j == place
+    ) == 1:
+        """Wrong on purpose: the starts of a triangle with no diagonal."""
+
+    @claim
+    def lower_starts_in_an_upper_triangle(
+        size: Nat, place: Nat, in_buffer: place < size * (size + 1) // 2
+    ) -> sum(
+        1
+        for i in Fin[size]
+        for j in Fin[size]
+        if (i <= j) & (i * (i + 1) // 2 + j == place)
+    ) == 1:
+        """Wrong on purpose: in bounds, and two cells share a place from size 4 on."""
+
+    @claim
+    def overlapping_rows(
+        starts: Fn[Nat, Int],
+        rows: Nat,
+        place: Nat,
+        from_zero: starts[0] == 0,
+        in_order: all(starts[b] <= starts[b + 1] for b in Fin[rows]),
+        in_buffer: place < starts[rows],
+    ) -> sum(1 for b in Fin[rows] if (starts[b] <= place) & (place <= starts[b + 1])) == 1:
+        """Wrong on purpose: a row that takes the first place of the next one."""
+
+    @claim
+    def no_tail(n: Nat, width: Nat, f: Fn[Int, Real], positive: width > 0) -> (
+        sum(f[k] for k in Fin[n])
+        == sum(sum(f[b * width + j] for j in Fin[width]) for b in Fin[n // width])
+    ):
+        """Wrong on purpose: the terms left over are dropped."""
+
+    for wrong in (
+        rows_too_short, lower_starts_in_an_upper_triangle, overlapping_rows, no_tail,
+    ):
+        report = wrong.report(n=200, seed=1)
+        assert not report.ok, wrong.__name__
+        assert report.counterexample is not None
+
+
 def test_two_passes_accepts_rectangular_and_empty_families() -> None:
     assert known.two_passes(2, 3, [2, -1], [3, 1, 4], [[1, 2, 3], [4, 5, 6]])
     assert known.two_passes(0, 3, [], [3, 1, 4], [])
@@ -169,6 +258,9 @@ def test_domain_specific_gpu_and_attention_lemmas_are_evicted_from_core_known() 
         "running_sum_between",
         "rescaled_running_sum_between",
         "one_more_block",
+        "rows_covered_once",
+        "lower_triangle_covered_once",
+        "blocks_and_a_remainder",
     }
     assert general <= set(known.__all__)
 
@@ -705,6 +797,20 @@ def test_with_mathlib_every_fact_is_proved_by_its_table_proof(
     assert proved.status is Status.PROVED, proved.provenance.get("lean_reason")
     assert proved.decided_by == "lean"
     assert proved.provenance["tactic"] == table.PROOFS[entry.__name__]
+
+
+def test_with_mathlib_lean_alone_proves_that_an_address_fits_in_32_bits(
+    mathlib_oracle: LeanOracle,
+) -> None:
+    """The claim of ``docs/known.md`` that needs no fact, as the page writes it."""
+    page = (ROOT / "docs" / "known.md").read_text(encoding="utf-8")
+    start = page.index("@claim\ndef address_fits_in_int32")
+    code = "from __future__ import annotations\n" + page[start : page.index("```", start)]
+    namespace = {"claim": claim, "Nat": Nat, "__name__": "page"}
+    exec(compile(code, "page.py", "exec"), namespace)  # noqa: S102 - our own page
+    fact = namespace["address_fits_in_int32"].fact()  # type: ignore[attr-defined]
+    proved = mathlib_oracle.establish(fact)
+    assert proved.status is Status.PROVED, proved.provenance.get("lean_reason")
 
 
 def test_with_mathlib_the_two_facts_as_cited_prove_the_log_of_the_modulus(
