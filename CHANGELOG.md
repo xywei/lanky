@@ -12,10 +12,12 @@ All notable changes to lanky are recorded here. The format follows
   of `p` in floating point is not part of it.
 - **A bound can be written as Python writes it**, `0 <= x <= 1 / 8`. Before, a chained
   comparison of variables in an annotation was refused.
-- **Fixed: a real number that the conditions keep between two numbers is drawn from between
-  them.** Before, only fractions with a denominator up to 4 were drawn, so that a claim for
-  `x` from 0 to 1/8 was tested at 0 alone, and a false one could read `tested`.
-- A refuted bound on `exp` says the numbers: `0.000335953 <= 0.0003`.
+- **Fixed: a real number that the conditions keep between two numbers is also drawn from
+  between them.** Before, only fractions with a denominator up to 4 were drawn, so that a
+  claim for `x` from 0 to 1/8 was tested at 0 alone, and a false one could read `tested`.
+  Those draws are still made, all of them; the new ones come after.
+- A refuted claim about a named function says its value where it breaks:
+  `at x = 1, exp(x) is 2.7182818284590452`, with as many digits as it takes to see it.
 - **A citation file**, `CITATION.cff`, for citing lanky in a paper.
 - **Fixed: sums and quantifiers read in several threads at once keep their own `for`
   clauses.** Before, a clause could go to a generator that another thread was reading,

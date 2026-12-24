@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import copy
+import subprocess
+import sys
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
 
 from lanky import Fin, Fn, Nat, Real, claim, exp, exp_bounds
+from lanky._cli_report import refutation_lines
 from lanky.ledger import Status
 from lanky.oracles.lean import LeanOracle, claim_statement
+from lanky.oracles.test import TestOracle as SamplingOracle
 from lanky.testing import check
+
+EXAMPLE = Path(__file__).parent.parent / "examples" / "fast_exp.py"
 
 
 def fast_exp(x):
@@ -18,13 +25,13 @@ def fast_exp(x):
 
 
 @claim
-def close(x: Real, small: 0 <= x <= 1 / 8) -> abs(exp(x) - fast_exp(x)) <= 0.0004: ...
+def close(x: Real, given: 0 <= x <= 1 / 8) -> abs(exp(x) - fast_exp(x)) <= 0.0004: ...
 
 
 def _too_close():
     # inside a function, so that pytest does not collect a false claim
     @claim
-    def too_close(x: Real, small: 0 <= x <= 1 / 8) -> abs(exp(x) - fast_exp(x)) <= 0.0003: ...
+    def too_close(x: Real, given: 0 <= x <= 1 / 8) -> abs(exp(x) - fast_exp(x)) <= 0.0003: ...
 
     return too_close
 
@@ -75,7 +82,70 @@ def test_a_bound_that_is_slightly_too_small_is_refuted_where_it_is_worst():
     report = check([("x", Real)], [term.guard], term.body)
     assert not report.ok
     assert report.counterexample == {"x": Fraction(1, 8)}
-    assert report.reason.endswith("where it says 0.000335953 <= 0.0003")
+
+
+def _broken_at_one_point():
+    @claim
+    def not_three(x: Real, given: 0 <= x <= 10) -> x != 3: ...
+
+    @claim
+    def not_a_third(x: Real, given: 0 <= x <= 1) -> 3 * x != 1: ...
+
+    @claim
+    def not_two(x: Real, given: 0 <= x <= 7) -> (x - 2) * (x - 2) > 0: ...
+
+    @claim
+    def not_five(x: Real, low: x >= 0, high: x <= 100) -> (x - 5) ** 2 > 0: ...
+
+    return [
+        (not_three, Fraction(3)),
+        (not_a_third, Fraction(1, 3)),
+        (not_two, Fraction(2)),
+        (not_five, Fraction(5)),
+    ]
+
+
+@pytest.mark.parametrize(("theorem", "where"), _broken_at_one_point())
+def test_whole_numbers_and_simple_fractions_in_an_interval_are_still_tried(theorem, where):
+    fact = SamplingOracle().establish(theorem.fact())
+    assert fact.status is Status.REFUTED
+    assert fact.provenance["counterexample"] == {"x": where}
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_the_draws_every_claim_gets_come_first(seed):
+    # the point that breaks it is the same with and without the interval being noticed
+    x = close.fact().term.binders[0][0]
+    noticed = check([("x", Real)], [x >= 0, x <= 7], x != 3, seed=seed)
+    hidden = check([("x", Real)], [x * x * x >= 0, x * x * x <= 343], x != 3, seed=seed)
+    assert noticed.samples == hidden.samples
+    assert noticed.counterexample == hidden.counterexample == {"x": Fraction(3)}
+
+
+def _said(theorem):
+    fact = SamplingOracle().establish(theorem.fact())
+    assert fact.status is Status.REFUTED
+    return refutation_lines(fact)
+
+
+def test_a_broken_bound_says_its_number_once():
+    lines = _said(_too_close())
+    assert sum("0.000335953" in line for line in lines) == 1
+    assert lines[-1].startswith("at x = 0.125, abs(") and lines[-1].endswith("is 0.000335953")
+
+
+def test_two_sides_that_look_equal_get_more_digits():
+    @claim
+    def rounded(x: Real, given: 0 <= x <= 1) -> exp(x) <= 2.718281828459045: ...
+
+    assert _said(rounded)[-1] == "at x = 1, exp(x) is 2.7182818284590452"
+
+
+def test_the_example_prints_its_largest_error():
+    printed = subprocess.run(
+        [sys.executable, str(EXAMPLE)], capture_output=True, text=True, check=True
+    ).stdout
+    assert printed == "largest error at 0, 1/32, ..., 1/8: 0.000336\n"
 
 
 @pytest.mark.parametrize("theorem", [close, one_side, tight])

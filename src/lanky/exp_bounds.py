@@ -7,9 +7,6 @@ are smallest, and :func:`search` a reason they are never negative: ``exp`` is re
 its series with a bound on the rest, and the interval is cut into pieces on which the
 polynomial left over is a sum of nonnegative terms. :func:`script` writes that reason out
 for Lean, which checks each number again and takes nothing from the search on trust.
-
-What :func:`search` returns is plain data, so another program can do the search and hand
-over a file (see :func:`complete`).
 """
 
 from __future__ import annotations
@@ -26,7 +23,6 @@ from lanky.terms import Abs, Elementary, Forall, conjuncts
 
 __all__ = [
     "Problem",
-    "complete",
     "hard_points",
     "interval",
     "read",
@@ -299,7 +295,7 @@ def _cut(whole: list[int]) -> list[int] | None:
     return cuts
 
 
-def complete(problem: Problem, terms: int, cuts: list[list[int]]) -> dict[str, Any]:
+def _reason(problem: Problem, terms: int, cuts: list[list[int]]) -> dict[str, Any]:
     """The exact numbers of a reason, from the terms of the series and the cuts alone."""
     margins = []
     for margin, places in zip(problem.margins, cuts, strict=True):
@@ -327,7 +323,7 @@ def search(problem: Problem) -> dict[str, Any] | None:
             cost = sum(len(places) - 1 for places in cuts) * terms**2
             if best is not None and cost >= best[0]:
                 break
-            best = cost, complete(problem, terms, cuts)
+            best = cost, _reason(problem, terms, cuts)
     return None if best is None else best[1]
 
 

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from decimal import Decimal, localcontext
+from fractions import Fraction
 from typing import Any
+
+import pymbolic.primitives as prim
 
 from lanky.ledger import Fact, Ledger, Status
 from lanky.outline import proof_lines, step_lines
@@ -565,6 +569,7 @@ def refutation_lines(fact: Fact) -> list[str]:
     reason = provenance.get("reason")
     if _recorded(reason):
         lines.extend(str(reason).splitlines())
+    lines.extend(_sides(fact.term, provenance.get("counterexample")))
     if not lines:
         lines.append("no witness recorded")
     suggestion = provenance.get("suggestion")
@@ -576,6 +581,60 @@ def refutation_lines(fact: Fact) -> list[str]:
     if _recorded(checked):
         lines.extend(str(checked).splitlines())
     return lines
+
+
+def _sides(term: Any, point: Any) -> list[str]:
+    """The two sides at the counterexample, for a goal that applies a named function there."""
+    from lanky.intervals import Interval
+    from lanky.terms import (
+        Elementary,
+        Forall,
+        OpaqueCall,
+        evaluate,
+        exact_reading,
+        free_variables,
+        init_args,
+    )
+    from lanky.terms import render as shown
+
+    goal = term.body if isinstance(term, Forall) else term
+    if not isinstance(goal, prim.Comparison) or not isinstance(point, dict):
+        return []
+
+    def applied(node: Any) -> bool:
+        if isinstance(node, tuple):
+            return any(map(applied, node))
+        return isinstance(node, Elementary | OpaqueCall) or (
+            isinstance(node, prim.ExpressionNode) and applied(init_args(node))
+        )
+
+    def decimal(value: Any, digits: int) -> str:
+        """A rational, or the middle of an enclosure, past the digits a float has."""
+        if isinstance(value, Interval):
+            value = (value.lo + value.hi) / 2
+        value = Fraction(value)
+        with localcontext(prec=digits + 5):
+            return f"{Decimal(value.numerator) / Decimal(value.denominator):.{digits}g}"
+
+    if not applied(goal):
+        return []
+    sides = (goal.left, goal.right)
+    try:
+        where = ", ".join(f"{name} = {float(value):.6g}" for name, value in point.items())
+        with exact_reading():
+            values = [evaluate(side, dict(point)) for side in sides]
+        # more digits when the two sides would look equal
+        digits = next(
+            (d for d in (6, 17) if decimal(values[0], d) != decimal(values[1], d)), 25
+        )
+        said = " and ".join(
+            f"{shown(side)} is {decimal(value, digits)}"
+            for side, value in zip(sides, values, strict=True)
+            if applied(side) or free_variables(side)
+        )
+    except Exception:  # noqa: BLE001 - a line of help is never worth failing a report over
+        return []
+    return [f"at {where}, {said}"]
 
 
 def _indented(text: str) -> list[str]:

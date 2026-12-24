@@ -1244,26 +1244,39 @@ def _sample_draws(
     )
     intervals = _stated_intervals(variables, hypotheses)
     hard = _hard_points(variables, hypotheses, goal)
-    watched = bool(hard)
+
+    def draws() -> Iterator[dict[str, Any]]:
+        """For each draw, the variables that are not drawn from their whole sort.
+
+        The draws every claim gets come in full, whole numbers and simple fractions among
+        them. Points between two stated ends are drawn after them, not in their place.
+        """
+        for point in hard:
+            yield {variables[0][0]: point}
+        for ends in ({}, intervals) if intervals else ({},):
+            wanted = report.valid + samples
+            for _ in range(samples * REJECTION_FACTOR):
+                if report.valid >= wanted:
+                    break
+                yield {
+                    name: low + (high - low) * Fraction(rng.randrange(65), 64)
+                    for name, (low, high) in ends.items()
+                }
+
     undecided_reason = ""
     unsampleable_reason = ""
     decided: dict[str, dict[str, Any]] = {}
     reached: set[str] = set()
     track_distinct = True
-    for _ in range(samples * REJECTION_FACTOR):
-        if report.valid >= samples:
-            break
+    for chosen in draws():
         report.samples += 1
         budget.remaining = DRAW_POINTS
         context: dict[str, Any] = {}
         sampler = sort_sampler(rng, context)
         try:
             for name, sort, max_int in var_specs:
-                if hard:
-                    context[name] = hard.pop(0)
-                elif name in intervals:
-                    low, high = intervals[name]
-                    context[name] = low + (high - low) * Fraction(rng.randrange(65), 64)
+                if name in chosen:
+                    context[name] = chosen[name]
                 else:
                     context[name] = sample_value(sort, rng, context, name, largest_integer=max_int)
             if def_plan:
@@ -1313,8 +1326,6 @@ def _sample_draws(
             found = {**context, **{k: v for k, v in witness.items() if k not in context}}
             report.counterexample = {k: _describe(v) for k, v in found.items()}
             report.reason = _refutation_reason(failing)
-            if watched:
-                report.reason += _sides(goal, context)
             return report
     if report.valid == 0:
         if report.undecided:
@@ -1480,23 +1491,6 @@ def _refutation_reason(failing: Any) -> str:
             f"{why}"
         )
     return "the goal is false at this assignment"
-
-
-def _sides(goal: Any, context: dict[str, Any]) -> str:
-    """The numbers of a broken bound, as ``: 0.000335953 <= 0.0003`` is what it says there."""
-    for part in _conjuncts_of([goal]):
-        if truth_value(evaluate(part, context), part):
-            continue
-        left, right = (_decimal(evaluate(side, context)) for side in (part.left, part.right))
-        return f", where it says {left} {part.operator} {right}"
-    return ""
-
-
-def _decimal(value: Any) -> str:
-    """A number for a reader: six digits of a rational, or of the middle of an enclosure."""
-    if isinstance(value, Interval):
-        value = (value.lo + value.hi) / 2
-    return f"{float(value):.6g}"
 
 
 def _constant_report(goal: Any) -> TestReport:
