@@ -16,7 +16,9 @@ import math
 import numbers
 import operator
 import os
+import re
 import sys
+import types
 import weakref
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager, nullcontext
@@ -1779,6 +1781,88 @@ def _is_builtin(name: str) -> bool:
     return not name.startswith("_") and hasattr(builtins, name)
 
 
+#: The function kept by its name for each typed ``def`` a statement has called.
+_KEPT_BY_NAME: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+
+
+def _names_in(code: types.CodeType) -> set[str]:
+    """The global names ``code`` and the generators in it look up."""
+    names = set(code.co_names)
+    for constant in code.co_consts:
+        if isinstance(constant, types.CodeType):
+            names |= _names_in(constant)
+    return names
+
+
+def _needs_a_number(stop: Exception) -> bool:
+    """Whether a body stopped because it was given a term where only a number will do.
+
+    That is a choice (``if x > 0``), a loop (``range(n)``) or a conversion (``int(x)``,
+    ``float(x)``). Any other error is a mistake in the body, and is the reader's to see.
+    """
+    if not isinstance(stop, TypeError) or isinstance(stop, SymbolicBoolError):
+        return True
+    said = re.fullmatch(
+        r"'(\w+)' object cannot be interpreted as an integer|int\(\) argument must .* not '(\w+)'",
+        str(stop),
+    )
+    return said is not None and (said[1] or said[2]) in _term_names(SymbolicMixin)
+
+
+def _term_names(cls: type) -> set[str]:
+    """The names of the classes of terms under ``cls``."""
+    return {cls.__name__}.union(*(_term_names(sub) for sub in cls.__subclasses__()))
+
+
+def _kept_by_name(fn: Any, namespace: Any) -> Any:
+    """``fn`` as a statement calls it, or ``None`` where its type hints are not all sorts.
+
+    This is the one rule for a function the user wrote. A formula opens up in a statement.
+    A body that needs numbers, such as a loop over the primes up to ``x``, has no term: the
+    statement keeps the call by its name. The tester computes it with the body, and to Lean
+    it is any function of its type, so nothing is proved from a body Lean has not seen. A
+    ``math.sin`` in the body is not such a need, since lanky has the function, and is said.
+
+    Only a function of :mod:`lanky.functions` keeps its name and a meaning for Lean
+    (:mod:`lanky.definitions`).
+    """
+    from lanky.definitions import numbers_only
+    from lanky.prelude import Fn, Sort
+
+    if not isinstance(fn, types.FunctionType | functools._lru_cache_wrapper):
+        return None
+    if fn in _KEPT_BY_NAME:
+        return _KEPT_BY_NAME[fn]
+    hints = inspect.get_annotations(fn)
+    sorts = [namespace.get(hint) if isinstance(hint, str) else hint for hint in hints.values()]
+    parameters = tuple(inspect.signature(fn).parameters)
+    if (
+        not parameters
+        or tuple(hints) != (*parameters, "return")
+        or not all(isinstance(s, Sort) and s.name in ("Nat", "Int", "Real", "Complex")
+                   for s in sorts)
+    ):
+        _KEPT_BY_NAME[fn] = None
+        return None
+    symbol = opaque(fn.__name__, len(parameters), evaluate=fn, signature=Fn[tuple(sorts)])
+
+    @functools.wraps(fn)
+    def call(*arguments: Any) -> Any:
+        if len(arguments) != len(parameters) or not any(
+            isinstance(argument, prim.ExpressionNode) for argument in arguments
+        ):
+            return fn(*arguments)
+        try:
+            return fn(*arguments)
+        except (SymbolicBoolError, UnknownVariableError, TypeError) as stop:
+            if not _needs_a_number(stop) or numbers_only(stop, fn, "") is not None:
+                raise
+            return symbol(*arguments)
+
+    _KEPT_BY_NAME[fn] = call
+    return call
+
+
 _ORDER = (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)
 
 
@@ -1842,6 +1926,9 @@ def evaluate_annotations(
         # does not
         code = _compiled(annotation.lstrip(" \t"))
         _refuse_a_shadowed_override(fn, name, code, namespace, own)
+        for used in _names_in(code) - own - BUILTIN_OVERRIDES.keys():
+            if kept := _kept_by_name(namespace.get(used), namespace):
+                scope[used] = kept
         with _reading(code), (_binding_literals() if name in quantified else nullcontext()):
             try:
                 value = eval(code, scope, None)
@@ -2191,7 +2278,10 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
             return points(self.rec)
         if self.sampler is not None:
             return self.sampler(base)
-        raise ValueError(f"cannot enumerate the binder domain {domain!r}")
+        raise ValueError(
+            f"this speaks of infinitely many values of {domain}, so Python cannot compute it; "
+            "lanky check says what is known about it"
+        )
 
     def _admits(self, domain: Any, polarity: Polarity) -> bool:
         """Whether the point just bound is a point of ``domain``."""

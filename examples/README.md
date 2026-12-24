@@ -18,6 +18,7 @@ New here? Read `upwind.py`, then `gauss.py`, then `nicomachus.py`.
 | [gauss.py](gauss.py) | The sum of the first n integers, and why the row offsets of a sparse matrix never decrease. |
 | [alternating_current.py](alternating_current.py) | Voltage and current a quarter turn apart: two true claims about the power, and a wrong one about the cosine. |
 | [fast_exp.py](fast_exp.py) | A fast exp for small numbers, and how far off it can be. |
+| [primes_and_zeros.py](primes_and_zeros.py) | Why a bound on one sum over primes gives the Riemann hypothesis. The bound is cited, and the rest is Python you can run. |
 | [citation.py](citation.py) | A theorem taken from a book, and how a claim built on it says so. |
 
 ## Read a proof

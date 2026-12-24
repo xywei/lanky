@@ -291,7 +291,8 @@ def numbers_only(exc: BaseException, claimed: Any, annotation: str) -> str | Non
     while trace is not None:
         frame, trace = trace, trace.tb_next
         package = str(frame.tb_frame.f_globals.get("__name__")).partition(".")[0]
-        if package not in ("lanky", "pymbolic") or frame.tb_frame.f_code.co_filename == "<string>":
+        ours = package in ("lanky", "pymbolic", "pytools")  # pymbolic multiplies with pytools
+        if not ours or frame.tb_frame.f_code.co_filename == "<string>":
             found = frame
     if found is None:
         return None

@@ -6,6 +6,19 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **A reader's edition of the last step of the 2026 proof of the Riemann hypothesis**,
+  `examples/primes_and_zeros.py`: why a bound on a sum over primes puts the zeros of zeta on
+  a line, with every definition as Python that runs. `examples/primes_and_zeros.lean` ties
+  its statements to the declarations of the proof.
+- **A typed function can be used in a statement even if its body needs numbers.** After
+  `def excess(x: Real, d: Nat) -> Real:`, a claim can say `excess(x, d) <= 1` though
+  `excess` loops over primes. The tester runs the body; to Lean it is any function of that
+  type. A formula opens up in a statement as before. A mistake in the body, such as a
+  misspelt name or a `log` from `math`, is still said.
+- Calling a claim about every real or complex number says in plain words that it cannot be
+  computed.
+- **Lean finds that a sum is no longer than its terms together**,
+  `abs(sum(z[k] for k in Fin[n])) <= sum(abs(z[k]) for k in Fin[n])`, by itself.
 - **Lean proves how far a polynomial is from `exp` on an interval**, from the claim alone:
   `abs(exp(x) - p(x)) <= 0.0004` for `0 <= x <= 1 / 8`. The interval has to lie in
   `[-1, 1]`. See `examples/fast_exp.py`. The claim is about real numbers: the rounding

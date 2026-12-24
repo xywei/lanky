@@ -312,7 +312,7 @@ def test_a_literal_domain_alone_is_walked_and_a_point_python_needs_is_refused() 
 def test_a_quantifier_over_a_sort_is_sampled_not_enumerated() -> None:
     claim = forall(x >= 0 for x in Nat)
     assert render(claim) == "forall x in Nat. x >= 0"
-    with pytest.raises(ValueError, match="cannot enumerate"):
+    with pytest.raises(ValueError, match="infinitely many values"):
         evaluate(claim, {})
     assert evaluate(claim, {}, sort_sampler(random.Random(0), {})) is True
 
