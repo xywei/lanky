@@ -21,8 +21,8 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
-from lanky import exp_bounds
 from lanky import mathlib as mathlib_mode
+from lanky import series_bounds
 from lanky._term_ops import applications as _applications
 from lanky.audit import audited, declares, refusal, screen
 from lanky.citations import Proved, ProvedTexts, restatements
@@ -1216,7 +1216,7 @@ def tactic_ladder(
     refuting = _goal_is_false(statement)
     ladder = list(BASE_TACTICS)
     if statement.mathlib and not refuting:
-        bounded = exp_bounds.script_for(statement)
+        bounded = series_bounds.script_for(statement)
         if bounded is not None:
             ladder.insert(0, bounded)
     if statement.mathlib:

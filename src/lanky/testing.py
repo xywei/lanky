@@ -1190,7 +1190,7 @@ def _make_goal_checker(
 
 def _stated_intervals(variables: Any, hypotheses: Any) -> dict[str, tuple[Fraction, Fraction]]:
     """The interval each real variable is kept in, where the hypotheses name both its ends."""
-    from lanky.exp_bounds import interval
+    from lanky.series_bounds import interval
 
     found = {}
     for name, sort in variables:
@@ -1202,8 +1202,8 @@ def _stated_intervals(variables: Any, hypotheses: Any) -> dict[str, tuple[Fracti
 
 
 def _hard_points(variables: Any, hypotheses: Any, goal: Any) -> list[Fraction]:
-    """Where a bound on ``exp`` is closest to breaking, to be tried first; often empty."""
-    from lanky.exp_bounds import hard_points, read
+    """Where a bound on ``exp``, ``cos`` or ``sin`` is closest to breaking; often empty."""
+    from lanky.series_bounds import hard_points, read
 
     if len(variables) != 1 or getattr(variables[0][1], "name", "") != "Real":
         return []
