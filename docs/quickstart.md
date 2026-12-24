@@ -2412,17 +2412,25 @@ tested  tested     python  known.py:98   log_of_a_power                the term 
 proved  tested     lean    known.py:138  modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
 ...
 
-48 facts: 24 proved, 24 tested
+56 facts: 28 proved, 28 tested
 ```
 
-That is the command in a clone of the repository. Beside a lanky installed
-from PyPI, a clone's `src/lanky/known.py` is refused, since the `lanky` it
-sits in is not the `lanky` the command imported; check the installed file
-instead:
+You need neither Lean nor Mathlib to use the library. Lean proved each fact
+when lanky was released, and a plain install says so:
 
-```sh
-lanky check "$(python -c 'import lanky.known; print(lanky.known.__file__)')"
+```pycon
+>>> from lanky import check
+>>> from lanky.known import exp_of_a_sum
+>>> check(exp_of_a_sum)
+exp_of_a_sum holds: proved at release, and true at all 200 points tried here.
 ```
+
+With Mathlib set up, the same call has Lean prove it again and says `proved
+here`. `check(known)`, after `from lanky import check, known`, does the whole
+library. In the table of `lanky check` the row reads `proved at release`. If a
+fact or its proof was changed after the release, the answer is `not proved`,
+with the reason. A proof at release is as good as the lanky you installed; to
+trust only your own Lean, run it here.
 
 `log_of_a_power` has no hypothesis that `x` is positive, because Lean's
 logarithm is total and agrees with Python's wherever Python's has a value.
@@ -2760,6 +2768,7 @@ tested  tested     python  lanky.known       one_more_term  the term computes wh
 | the line-Taylor expansion pytential's QBX evaluates with | `examples/line_taylor.py` |
 | FlashAttention's online softmax, split-K merge, and attention sinks | `examples/online_softmax.py` |
 | what lanky knows: library facts under plain names, and their Lean proofs | `src/lanky/known.py`, `src/lanky/oracles/known.py` |
+| their proofs checked at release, for a machine without Lean | `src/lanky/oracles/release.py`, `src/lanky/oracles/make_receipts.py` |
 | the axiom audit, and the screen for Lean text lanky did not write | `src/lanky/audit.py` |
 | the known facts that fit a claim, by shape | `src/lanky/suggest.py` |
 | `log|alpha|` with no square root, by two known facts | `examples/log_of_the_modulus.py` |

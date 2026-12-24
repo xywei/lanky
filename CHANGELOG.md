@@ -6,6 +6,13 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **The facts of `lanky.known` hold without Lean.** Lean proves each one when lanky is
+  released, and a plain install says `proved at release` where it said `tested`. With
+  Mathlib, the same check proves it again and says so. A fact whose statement, proof or
+  pinned Mathlib changed since then is not taken as proved, and the answer says why.
+- **`check(...)` answers in words.** What it returns prints one line for each claim: it
+  holds and who proved it, or it is false and where it breaks. `check` also takes a
+  module, as in `check(lanky.known)`.
 - **A citation file**, `CITATION.cff`, for citing lanky in a paper.
 - **Fixed: sums and quantifiers read in several threads at once keep their own `for`
   clauses.** Before, a clause could go to a generator that another thread was reading,

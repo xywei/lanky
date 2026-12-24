@@ -361,7 +361,7 @@ class Ledger:
         self, fact: Fact, support: Support, owners: Counter, missing: dict[str, str]
     ) -> str:
         """The status column of one row: the status, its marks, and what it is under."""
-        cell = fact.status.value
+        cell = _status_word(fact)
         if fact.is_cited:
             cell += " (cited)"
         if fact.is_heuristic:
@@ -430,7 +430,8 @@ class Ledger:
                 ).rstrip()
             )
             lines += [" " * indent + line for line in more]
-        summary = ", ".join(f"{n} {name}" for name, n in sorted(self.counts().items()))
+        counts = Counter(_status_word(fact) for fact in facts)
+        summary = ", ".join(f"{n} {name}" for name, n in sorted(counts.items()))
         vacuous = len(self.vacuous())
         if vacuous:
             summary += f"; {vacuous} vacuous"
@@ -438,8 +439,63 @@ class Ledger:
         return "\n".join(lines)
 
     def __repr__(self) -> str:
-        """Summarize the ledger by status counts."""
-        return f"Ledger({len(self)} facts, {self.counts()})"
+        """The answer in words, a line for each claim (see :meth:`sentence`)."""
+        lines = [self.sentence(fact) for fact in self if not fact.is_reading]
+        return "\n".join(lines) or "nothing to check"
+
+    def sentence(self, fact: Fact) -> str:
+        """One plain line for a fact: it holds and who checked it, or where it breaks."""
+        name = fact.owner.rsplit("<locals>.", 1)[-1] or _one_line(fact.statement)
+        said = fact.provenance
+        if fact.status is Status.REFUTED:
+            point = said.get("counterexample")
+            if not isinstance(point, dict) or not point:
+                return f"{name} is false."
+            return f"{name} is false: it breaks at {_point(point)}."
+        if fact.is_vacuous:
+            return f"{name} says nothing: no input meets its conditions."
+        if fact.is_cited:
+            return f"{name} is taken from its source, not proved."
+        if fact.is_condition:
+            met = fact.status is Status.TESTED
+            return f"{name} can be met." if met else f"{name}: no input tried here meets it."
+        if any(said.get(key) for key in _DOUBTS):
+            return f"{name} is not settled: Python and Lean may read it differently."
+        support = self.support(fact)
+        valid = said.get("valid")
+        points = f"all {valid} points" if valid != 1 else "the one point"
+        tried = f"true at {points} tried here" if valid else ""
+        if support.under:
+            owners = Counter((entry.is_reading, entry.owner) for entry in self)
+            names = " and ".join(self._label(entry, owners, {}) for entry in support.under)
+            return f"{name} is not settled: it rests on {names}."
+        if fact.status in (Status.PROVED, Status.CERTIFIED):
+            where = "at release" if said.get("proved_at_release") else "here"
+            return f"{name} holds: proved {where}{', and ' + tried if tried else ''}."
+        why = said.get("release_refused")
+        if fact.status is Status.TESTED and tried:
+            return f"{name} is not proved: {why + ', but it is ' if why else ''}{tried}."
+        if fact.status is Status.DECIDED and not support.heuristic:
+            return f"{name} holds: decided here by {fact.decided_by}."
+        if fact.status in (Status.DECIDED, Status.CHECKED):
+            return f"{name} is not proved, but {fact.decided_by} agrees with it."
+        return f"{name} is not settled: nothing here could prove it or try it."
+
+
+#: What an oracle records when the Python and the Lean of a claim may differ.
+_DOUBTS = ("unfaithful", "semantics_disagreement", "semantics_undecided")
+
+
+def _status_word(fact: Fact) -> str:
+    """A status as the table and its summary print it."""
+    released = fact.status is Status.PROVED and fact.provenance.get("proved_at_release")
+    return "proved at release" if released else fact.status.value
+
+
+def _point(values: dict) -> str:
+    """``x = -7/3 and n = 2``: the inputs of a counterexample."""
+    parts = [f"{name} = {value}" for name, value in values.items()]
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
 def _locations(facts: list[Fact]) -> list[str]:

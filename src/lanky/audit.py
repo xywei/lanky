@@ -11,6 +11,7 @@ __all__ = [
     "audit_failure",
     "audit_lines",
     "audited",
+    "axioms_of",
     "refusal",
     "screen",
 ]
@@ -56,10 +57,8 @@ def _plain(name: str) -> str:
     return name.replace("«", "").replace("»", "")
 
 
-def audit_failure(
-    messages: Sequence[str], names: Sequence[str], allowed: Collection[str] = TRUSTED_AXIOMS
-) -> str | None:
-    """Why Lean's answers do not pass the audit of ``names``; ``None`` when they do."""
+def axioms_of(messages: Sequence[str]) -> dict[str, list[tuple[str, ...]]]:
+    """The axioms Lean named for each theorem ``#print axioms`` asked about, answer by answer."""
     answers: dict[str, list[tuple[str, ...]]] = {}
     for message in messages:
         found = _ANSWER.match(str(message).strip())
@@ -70,6 +69,14 @@ def audit_failure(
             part.strip() for part in (said or "").replace("\n", " ").split(",") if part.strip()
         )
         answers.setdefault(_plain(found.group("name")), []).append(axioms)
+    return answers
+
+
+def audit_failure(
+    messages: Sequence[str], names: Sequence[str], allowed: Collection[str] = TRUSTED_AXIOMS
+) -> str | None:
+    """Why Lean's answers do not pass the audit of ``names``; ``None`` when they do."""
+    answers = axioms_of(messages)
     for name in names:
         got = answers.get(_plain(name), [])
         if not got:

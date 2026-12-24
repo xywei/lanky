@@ -274,6 +274,14 @@ jobs:
             exit 1
           fi
 
+      # What a plain install calls "proved at release" is what Lean says now: the
+      # receipts are written again from Lean, and must be the ones committed.
+      - name: Prove lanky.known for its receipts, and compare
+        run: |
+          set -euo pipefail
+          uv run python -m lanky.oracles.make_receipts
+          git diff --exit-code src/lanky/oracles/receipts.json
+
       # FlashAttention's online softmax, every claim proved by Lean: the laws
       # of the exponential, sums over blocks and the induction over the loop.
       # A step that takes its facts in a linear combination has the
