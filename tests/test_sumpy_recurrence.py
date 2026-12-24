@@ -246,8 +246,8 @@ def test_lanky_check_prints_the_claim_tested_decided_and_assumed_for_every_order
     Then the analytic PDE at every order, and the claim for
     every order and its corollary on the triangle of every order, each
     ``assumed under harmonic at every order`` where Lean has no Mathlib to
-    state it in. Above them the kernel's harmonicity, a theorem the CAS
-    oracle decides without Lean.
+    state it in. Above them the kernel's harmonicity, a theorem exact
+    algebra decides without Lean.
     """
     assert cli.main(["check", "--table", str(DEMO)]) == 0
     printed = capsys.readouterr().out
@@ -265,7 +265,7 @@ def test_lanky_check_prints_the_claim_tested_decided_and_assumed_for_every_order
     theorem_row, reading_row = [
         _cells(line) for line in printed.splitlines() if "  harmonic  " in line
     ]
-    assert theorem_row[:3] == ["decided (heuristic)", "tested", "cas"]
+    assert theorem_row[:3] == ["decided", "tested", "polynomials"]
     # the theorem's annotations, sympy's Laplacian included, run again at
     # drawn points, compute what its term does (#91)
     assert reading_row[:3] == ["tested", "tested", "python"]
