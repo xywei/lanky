@@ -16,6 +16,16 @@ All notable changes to lanky are recorded here. The format follows
   simplifies to true is `not proved`. What `check(...)` returns prints the same lines, and
   `check` also takes a module, as in `check(lanky.known)`.
 - **The table of `lanky check` comes with `--table`**, with the notes that followed it.
+- **The documentation starts with what you write and how you run it.** The README opens
+  with the CFL condition as a claim you can save and check, and says after that who checks
+  it. `docs/quickstart.md` is now one sitting long. The rest of it moved, with its text, to
+  pages of their own: `check.md`, `conditions.md`, `proofs.md`, `known.md`, `lean.md`,
+  `computer-algebra.md`, `citations.md`, `unusual-claims.md` and `source-map.md`. Old links
+  to sections of the quickstart still land. `examples/README.md` lists the examples from the
+  easiest on, and `CONTRIBUTING.md` says how to add a fact.
+- **Fixed: output shown in the documentation that had drifted** from the files it was
+  copied from: line numbers of `nicomachus.py`, `log_of_the_modulus.py`, `every_box.py` and
+  `known.py`, the size of `lanky.known`, and the table of a vacuous claim.
 - **A citation file**, `CITATION.cff`, for citing lanky in a paper.
 - **Fixed: sums and quantifiers read in several threads at once keep their own `for`
   clauses.** Before, a clause could go to a generator that another thread was reading,
