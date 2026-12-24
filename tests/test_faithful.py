@@ -2386,17 +2386,17 @@ def test_a_theorem_whose_reading_is_refuted_fails_under_pytest(
 # }}}
 
 
-def test_the_quickstart_shows_what_check_prints_for_a_misread_claim(tmp_path, capsys) -> None:
-    """The quickstart's ``misread.py`` block is a real run, with Lean and without.
+def test_the_documentation_shows_what_check_prints_for_a_misread_claim(tmp_path, capsys) -> None:
+    """The documentation's ``misread.py`` block is a real run, with Lean and without.
 
-    The file is written from the quickstart's own snippet, after the imports
-    ``examples/gauss.py`` has, as the quickstart has a reader write it. No
+    The file is written from the documentation's own snippet, after the imports
+    ``examples/gauss.py`` has, as the documentation has a reader write it. No
     oracle is asked about the claim, so the output is the same either way.
     """
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    doc = (root / "docs" / "quickstart.md").read_text(encoding="utf-8").splitlines()
+    doc = (root / "docs" / "check.md").read_text(encoding="utf-8").splitlines()
     marker = next(index for index, line in enumerate(doc) if "Put this in `misread.py`" in line)
     start = doc.index("```python", marker) + 1
     snippet = "\n".join(doc[start : doc.index("```", start)]) + "\n"

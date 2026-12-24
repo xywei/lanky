@@ -2357,7 +2357,7 @@ def test_a_pinned_tactic_reaches_the_registered_oracle() -> None:
 
 ROOT = Path(__file__).resolve().parent.parent
 
-#: The command both documents show the ledger of, as the quickstart spells it.
+#: The command both documents show the ledger of, as the documentation spells it.
 CHECK_GAUSS = "uv run lanky check examples/gauss.py"
 
 
@@ -2478,17 +2478,17 @@ def test_without_lean_the_documented_ledger_reads_tested(monkeypatch, capsys) ->
     """
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
     printed = _check_gauss(capsys)
-    # and the line that says what Lean would prove, which the quickstart shows
+    # and the line that says what Lean would prove, which the documentation shows
     (without,) = [line for line in printed if line.startswith("WITHOUT LEAN:")]
-    assert _block_from("docs/quickstart.md", "WITHOUT LEAN:") == [without]
+    assert _block_from("docs/check.md", "WITHOUT LEAN:") == [without]
     printed.remove(without)
-    quickstart = _printed_after("docs/quickstart.md", CHECK_GAUSS)
-    assert printed == [_read_as_tested(line) for line in quickstart]
+    page = _printed_after("docs/check.md", CHECK_GAUSS)
+    assert printed == [_read_as_tested(line) for line in page]
     readme = _printed_after("README.md", "lanky check examples/gauss.py")
     _assert_abridged([_read_as_tested(line) for line in readme], printed)
 
 
-#: The command the quickstart shows the ledger of ``gap.py`` for.
+#: The command the documentation shows the ledger of ``gap.py`` for.
 CHECK_GAP = "uv run lanky check gap.py"
 
 
@@ -2518,19 +2518,19 @@ def _block_from(document: str, first: str) -> list[str]:
 
 
 def _div_zero_snippet() -> str:
-    """``div_zero`` as the quickstart spells it inline, decorated and given a body."""
-    text = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8")
+    """``div_zero`` as the documentation spells it inline, decorated and given a body."""
+    text = (ROOT / "docs" / "check.md").read_text(encoding="utf-8")
     found = re.search(r"`(def div_zero\([^`]*)`", text)
-    assert found is not None, "docs/quickstart.md no longer shows div_zero"
+    assert found is not None, "docs/check.md no longer shows div_zero"
     return f'@claim\n{found.group(1)}:\n    """Total in Lean, an exception in Python."""\n'
 
 
 def _write_gap(directory: Path, snippet: str) -> Path:
-    """``gap.py`` as the quickstart has a reader write it: gauss.py's imports, then ``snippet``.
+    """``gap.py`` as the documentation has a reader write it: gauss.py's imports, then ``snippet``.
 
     The imports are read off ``examples/gauss.py``, from its ``__future__``
     import up to its first theorem, which is what puts the snippet's
-    decorator on line 7, where the quickstart's ``WHERE`` column has it. Each
+    decorator on line 7, where the documentation's ``WHERE`` column has it. Each
     file gets a directory of its own, so no import of one is taken for the
     other.
     """
@@ -2553,23 +2553,23 @@ def _check_gap(path: Path, capsys, code: int) -> list[str]:
 
 def _gap_rows(tmp_path: Path, capsys) -> tuple[list[str], list[str]]:
     """What ``lanky check`` prints for ``truncated`` and for ``div_zero``."""
-    snippet = _python_after("docs/quickstart.md", "Put this in `gap.py`")
+    snippet = _python_after("docs/check.md", "Put this in `gap.py`")
     truncated = _check_gap(_write_gap(tmp_path / "truncated", snippet), capsys, 1)
     div_zero = _check_gap(_write_gap(tmp_path / "div_zero", _div_zero_snippet()), capsys, 0)
     return truncated, div_zero
 
 
-def test_without_lean_the_quickstart_gap_transcripts_hold(monkeypatch, tmp_path, capsys) -> None:
-    """The quickstart's ``gap.py`` blocks are a real run too, without Lean.
+def test_without_lean_the_documented_gap_transcripts_hold(monkeypatch, tmp_path, capsys) -> None:
+    """The documentation's ``gap.py`` blocks are a real run too, without Lean.
 
     ``truncated`` prints the same block with Lean and without, the refutation
     included, and exits 1; ``div_zero`` reads ``assumed`` with no
     ``SEMANTICS`` block, because the only oracle left could not run it, and
-    exits 0. The file is written from the quickstart's own snippet.
+    exits 0. The file is written from the documentation's own snippet.
     """
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
     truncated, div_zero = _gap_rows(tmp_path, capsys)
-    assert truncated == _printed_after("docs/quickstart.md", CHECK_GAP)
+    assert truncated == _printed_after("docs/check.md", CHECK_GAP)
     assert div_zero[2].split()[:4] == ["assumed", "-", "gap.py:7", "div_zero"]
     assert not any(line.startswith("SEMANTICS") for line in div_zero)
 
@@ -2579,7 +2579,7 @@ def _check_flipped_gauss(
 ) -> list[str]:
     """``examples/gauss.py`` with the guard of ``scan_monotone``'s goal flipped, as checked.
 
-    The quickstart has a reader flip ``if a <= b`` to ``if (a < b) & (a > b)``
+    The documentation has a reader flip ``if a <= b`` to ``if (a < b) & (a > b)``
     in the example itself, so the file keeps its name and its lines; it
     mentions ``a == 7`` as well, a guard only the sampler misses.
     """
@@ -2591,13 +2591,13 @@ def _check_flipped_gauss(
     return _check_gap(path, capsys, code)
 
 
-def test_without_lean_the_quickstart_goal_guard_warning_holds(
+def test_without_lean_the_documented_goal_guard_warning_holds(
     monkeypatch, tmp_path, capsys
 ) -> None:
-    """The quickstart's warning for a flipped goal guard is a real run, without Lean."""
+    """The documentation's warning for a flipped goal guard is a real run, without Lean."""
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
     printed = _check_flipped_gauss(tmp_path / "flipped", capsys, 0)
-    warning = _block_from("docs/quickstart.md", "WARNING scan_monotone at gauss.py:39")
+    warning = _block_from("docs/unusual-claims.md", "WARNING scan_monotone at gauss.py:39")
     at = printed.index(warning[0])
     assert printed[at : at + len(warning)] == warning
     row = next(line for line in printed if "scan_monotone" in line and "gauss.py:39" in line)
@@ -3438,7 +3438,7 @@ def test_checking_the_example_file_proves_the_scan(lean_oracle: LeanOracle) -> N
 
 
 def test_the_documented_ledger_is_the_one_check_prints(lean_oracle: LeanOracle, capsys) -> None:
-    """The README's table and the quickstart's are what ``lanky check`` prints.
+    """The README's table and the documentation's are what ``lanky check`` prints.
 
     Both were copied from a terminal with Lean installed, and the row they are
     there to show is ``scan_monotone`` reading ``proved lean``, so a machine
@@ -3446,7 +3446,7 @@ def test_the_documented_ledger_is_the_one_check_prints(lean_oracle: LeanOracle, 
     table, ``scan_monotone``'s statement on the lines under its row.
     """
     printed = _check_gauss(capsys)
-    assert _printed_after("docs/quickstart.md", CHECK_GAUSS) == printed
+    assert _printed_after("docs/check.md", CHECK_GAUSS) == printed
     readme = _printed_after("README.md", "lanky check examples/gauss.py")
     _assert_abridged(readme, printed)
     # the proof, worth the reading it rests on, which the draws tested (#91)
@@ -3455,20 +3455,20 @@ def test_the_documented_ledger_is_the_one_check_prints(lean_oracle: LeanOracle, 
     )
 
 
-def test_the_quickstart_gap_transcripts_are_what_check_prints(
+def test_the_documented_gap_transcripts_are_what_check_prints(
     lean_oracle: LeanOracle, tmp_path, capsys
 ) -> None:
-    """The quickstart's ``gap.py`` blocks are what ``lanky check`` prints with Lean.
+    """The documentation's ``gap.py`` blocks are what ``lanky check`` prints with Lean.
 
     They were kept by hand: the rendering of a refuted fact, the tester's
     counterexample and the semantics note could all drift from them. With
     Lean, ``truncated`` is still refuted by the tester, and ``div_zero`` reads
-    ``proved lean`` with the ``SEMANTICS`` block the quickstart shows.
+    ``proved lean`` with the ``SEMANTICS`` block the documentation shows.
     """
     truncated, div_zero = _gap_rows(tmp_path, capsys)
-    assert truncated == _printed_after("docs/quickstart.md", CHECK_GAP)
+    assert truncated == _printed_after("docs/check.md", CHECK_GAP)
     assert div_zero[2].split()[:5] == ["proved", "tested", "lean", "gap.py:7", "div_zero"]
-    semantics = _block_from("docs/quickstart.md", "SEMANTICS div_zero")
+    semantics = _block_from("docs/check.md", "SEMANTICS div_zero")
     assert semantics[0] in div_zero
     at = div_zero.index(semantics[0])
     assert div_zero[at : at + len(semantics)] == semantics
@@ -4030,10 +4030,10 @@ def test_lean_asks_whether_a_goal_guard_is_empty_under_the_hypotheses(
     assert "VACUOUS" not in printed
 
 
-def test_lean_shows_the_quickstart_flipped_goal_guard_vacuous(
+def test_lean_shows_the_documented_flipped_goal_guard_vacuous(
     lean_oracle: LeanOracle, tmp_path, capsys
 ) -> None:
-    """What the quickstart says Lean does with the flipped guard: vacuous, and exit 1."""
+    """What the documentation says Lean does with the flipped guard: vacuous, and exit 1."""
     printed = _check_flipped_gauss(tmp_path / "flipped", capsys, 1)
     row = next(line for line in printed if "scan_monotone" in line and "gauss.py:39" in line)
     assert row.startswith("proved (vacuous)  tested     lean")
@@ -4041,10 +4041,10 @@ def test_lean_shows_the_quickstart_flipped_goal_guard_vacuous(
     assert not any(line.startswith("WARNING") for line in printed)
 
 
-def test_lean_leaves_the_quickstart_guard_the_sampler_misses_to_a_warning(
+def test_lean_leaves_the_documented_guard_the_sampler_misses_to_a_warning(
     lean_oracle: LeanOracle, tmp_path, capsys
 ) -> None:
-    """What the quickstart says of ``a == 7``: the warning with Lean too, and exit 0.
+    """What the documentation says of ``a == 7``: the warning with Lean too, and exit 0.
 
     No draw has a point ``7``, since the sizes drawn stay below it, and Lean
     cannot show the guard empty, because it is not.
