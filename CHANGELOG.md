@@ -6,6 +6,16 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **A reader's edition of the last step of the 2026 proof of the Riemann hypothesis**,
+  `examples/primes_and_zeros.py`: why a bound on a sum over primes puts the zeros of zeta on
+  a line, with every definition as Python that runs. `examples/primes_and_zeros.lean` ties
+  its statements to the declarations of the proof.
+- **A typed function can be used in a statement even if its body needs numbers.** After
+  `def excess(x: Real, d: Nat) -> Real:`, a claim can say `excess(x, d) <= 1` though
+  `excess` loops over primes. The tester runs the body; to Lean it is any function of that
+  type. A formula opens up in a statement as before.
+- **Lean finds that a sum is no longer than its terms together**,
+  `abs(sum(z[k] for k in Fin[n])) <= sum(abs(z[k]) for k in Fin[n])`, by itself.
 - **A citation file**, `CITATION.cff`, for citing lanky in a paper.
 - **Fixed: sums and quantifiers read in several threads at once keep their own `for`
   clauses.** Before, a clause could go to a generator that another thread was reading,

@@ -162,6 +162,8 @@ def _mathlib_tactics(
         "field_simp",
         "linarith",
         "nlinarith",
+        # a sum is no longer than its terms together
+        "exact norm_sum_le _ _",
         "(push_cast; ring)",
         "(field_simp; ring)",
         f"simp [{', '.join(lemmas)}]",
