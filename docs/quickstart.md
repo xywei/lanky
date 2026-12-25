@@ -11,7 +11,11 @@ python -m pip install lanky
 
 Every output below was copied from a terminal. The test suite writes the files
 from the snippets on this page and compares what Lanky prints with the blocks
-shown.
+shown. Every claim file starts with `from __future__ import annotations` (keep
+it at the top across Python 3.12–3.14, including Python 3.14's PEP 649); if you
+run Ruff or Pyright on your claim files, see
+[Read a claim file](setup.md#read-a-claim-file) for a copy-pasteable
+`pyproject.toml` snippet.
 
 ## Red, then green
 

@@ -10,7 +10,8 @@ import pymbolic.primitives as prim
 from lanky._term_ops import is_positive_literal as _is_positive_literal
 from lanky.mathlib import project_directory
 from lanky.prelude import FinType, FnType, Refined, Sort
-from lanky.terms import Exists, Forall, OpaqueCall, Sum, init_args
+from lanky.terms import Exists, Forall, OpaqueCall, Sum
+from lanky.visitor import TermVisitor
 
 __all__ = [
     "DIVISION_BY_ZERO",
@@ -50,34 +51,52 @@ OUTSIDE_THE_DOMAIN = (
 )
 
 
-def _children(expr: Any) -> tuple[Any, ...]:
-    if isinstance(expr, Forall | Exists | Sum):
-        parts: list[Any] = [expr.body]
-        if expr.guard is not None:
-            parts.append(expr.guard)
-        for _var, domain in expr.binders:
-            parts.append(domain)
-        return tuple(parts)
-    if isinstance(expr, Refined):
-        return (expr.base, *expr.props)
-    if isinstance(expr, FnType):
-        return (expr.domain, expr.codomain)
-    if isinstance(expr, FinType):
-        return (expr.bound,)
-    if isinstance(expr, prim.ExpressionNode):
-        return init_args(expr)
-    if isinstance(expr, tuple):
-        return expr
-    return ()
+class _SemanticsVisitor(TermVisitor[None]):
+    """Collect reachable sub-terms, binder domains, and unfolded library definitions."""
+
+    def __init__(self, out: list[Any]) -> None:
+        self.out = out
+
+    def visit(self, node: Any) -> None:
+        self.out.append(node)
+        super().visit(node)
+
+    def visit_OpaqueCall(self, node: OpaqueCall) -> None:
+        if node.symbol.lean_name is not None:
+            # a function of the library is undefined where its body is
+            self.visit(node.symbol.unfold(*node.arguments))
+        self.generic_visit(node)
+
+    def _visit_binder(self, node: Forall | Exists | Sum) -> None:
+        self.generic_visit(node)
+        for _var, domain in node.binders:
+            self.visit(domain)
+
+    visit_Forall = _visit_binder
+    visit_Exists = _visit_binder
+    visit_Sum = _visit_binder
+
+    def visit_Refined(self, node: Refined) -> None:
+        self.visit(node.base)
+        for prop in node.props:
+            self.visit(prop)
+
+    def visit_FnType(self, node: FnType) -> None:
+        self.visit(node.domain)
+        self.visit(node.codomain)
+
+    def visit_FinType(self, node: FinType) -> None:
+        self.visit(node.bound)
+
+    def visit_tuple(self, node: tuple[Any, ...]) -> None:
+        for item in node:
+            self.visit(item)
 
 
-def _walk(expr: Any) -> Any:
-    yield expr
-    if isinstance(expr, OpaqueCall) and expr.symbol.lean_name is not None:
-        # a function of the library is undefined where its body is
-        yield from _walk(expr.symbol.unfold(*expr.arguments))
-    for child in _children(expr):
-        yield from _walk(child)
+def _walk(expr: Any) -> list[Any]:
+    out: list[Any] = []
+    _SemanticsVisitor(out).visit(expr)
+    return out
 
 
 def sorts_of(term: Any) -> set[str]:

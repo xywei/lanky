@@ -13,7 +13,7 @@ import pymbolic.primitives as prim
 
 from lanky._term_ops import application_spine as _applied
 from lanky.intervals import ComplexValue, Interval
-from lanky.prelude import FinType, FnType, LankyType, Refined, Sort, SumType
+from lanky.prelude import FinType, FnType, Refined, Sort, SumType
 from lanky.terms import (
     _OPEN,
     _POINT_COUNTER,
@@ -34,13 +34,13 @@ from lanky.terms import (
     exact_reading,
     free_names,
     free_variables,
-    init_args,
     is_totalized,
     render,
     sort_free_names,
     truth_value,
 )
 from lanky.terms import Sum as SumTerm
+from lanky.visitor import TermFolder
 
 __all__ = [
     "OpenStatement",
@@ -788,45 +788,57 @@ def valid_draws(
         yield context
 
 
+class _WalkShapeFolder(TermFolder[int]):
+    """Collect free size names and maximum domain-nesting depth in a statement."""
+
+    def __init__(self) -> None:
+        self.sizes: set[str] = set()
+
+    def combine(self, node: Any, child_results: tuple[int, ...]) -> int:
+        return max(child_results, default=0)
+
+    def visit_FinType(self, node: FinType) -> int:
+        names = sort_free_names(node)
+        self.sizes.update(names)
+        return 1 if names else 0
+
+    def visit_FnType(self, node: FnType) -> int:
+        return self.visit(node.domain) + self.visit(node.codomain)
+
+    def visit_Refined(self, node: Refined) -> int:
+        return max(self.visit(node.base), *(self.visit(prop) for prop in node.props))
+
+    def visit_SumType(self, node: SumType) -> int:
+        return max((self.visit(piece) for piece in node.pieces), default=0)
+
+    def _visit_binder(self, node: Forall | Exists | SumTerm) -> int:
+        for _var, domain in node.binders:
+            self.visit(domain)
+        return len(node.binders) + max(self.visit(node.body), self.visit(node.guard))
+
+    visit_Forall = _visit_binder
+    visit_Exists = _visit_binder
+    visit_Sum = _visit_binder
+
+    def _visit_seq(self, node: tuple[Any, ...] | list[Any]) -> int:
+        return max((self.visit(item) for item in node), default=0)
+
+    visit_tuple = _visit_seq
+    visit_list = _visit_seq
+
+
 def walk_shape(variables: Any, hypotheses: Any, goal: Any) -> tuple[set[str], int]:
     """The free size names and the nesting depth of domains in a statement."""
-    sizes: set[str] = set()
-
-    def sort_depth(sort: Any) -> int:
-        if isinstance(sort, FinType):
-            names = sort_free_names(sort)
-            sizes.update(names)
-            return 1 if names else 0
-        if isinstance(sort, FnType):
-            return sort_depth(sort.domain) + sort_depth(sort.codomain)
-        if isinstance(sort, Refined):
-            return max(sort_depth(sort.base), *(term_depth(prop) for prop in sort.props))
-        if isinstance(sort, SumType):
-            return max((sort_depth(piece) for piece in sort.pieces), default=0)
-        return 0
-
-    def term_depth(expr: Any) -> int:
-        if isinstance(expr, Forall | Exists | SumTerm):
-            for _var, domain in expr.binders:
-                sort_depth(domain)
-            return len(expr.binders) + max(term_depth(expr.body), term_depth(expr.guard))
-        if isinstance(expr, prim.ExpressionNode):
-            return max((term_depth(child) for child in init_args(expr)), default=0)
-        if isinstance(expr, tuple | list):
-            return max((term_depth(item) for item in expr), default=0)
-        if isinstance(expr, LankyType):
-            return sort_depth(expr)
-        return 0
-
+    folder = _WalkShapeFolder()
     depth = max(
         [
-            *(sort_depth(sort) for _, sort in variables),
-            *(term_depth(prop) for prop in hypotheses),
-            term_depth(goal),
+            *(folder.visit(sort) for _, sort in variables),
+            *(folder.visit(prop) for prop in hypotheses),
+            folder.visit(goal),
         ],
         default=0,
     )
-    return sizes, depth
+    return folder.sizes, depth
 
 
 class _WalkLimit(Exception):

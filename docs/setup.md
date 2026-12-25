@@ -112,9 +112,36 @@ Environment variables recognized by the built-in oracles:
 
 ## Read a claim file
 
-A file can use `from __future__ import annotations` for symbolic sizes, or
-declare its sizes with `Dim` / `dims`, which also satisfies static checkers
-without suppressing `F821`:
+Put `from __future__ import annotations` at the top of every file that defines
+`@claim` or `@condition` statements:
+
+- On Python 3.12 and 3.13, Python otherwise evaluates parameter and return
+  annotations eagerly at `def` time before `@claim` can run, raising `NameError`
+  on symbolic parameter names.
+- On Python 3.14+, PEP 649 defers annotation evaluation into `__annotate__`,
+  which Lanky still checks for stringified annotations so claim files remain
+  portable across Python 3.12–3.14 (raising `ReadTooEarly` with the missing
+  `from __future__ import annotations` line if omitted).
+
+Because symbolic parameters and sizes inside annotations are bound by Lanky at
+collection time rather than as module-level Python names, static checkers such
+as Ruff report `F821` (undefined name). Copy this into your `pyproject.toml` for
+your claim files:
+
+```toml
+[tool.ruff.lint.per-file-ignores]
+# Lanky claims bind symbolic variables inside annotations (e.g. `x: Real -> x**2 >= 0`).
+"claims/**/*.py" = ["F821"]
+
+[tool.pyright]
+# Optional: silence undefined-variable diagnostics in claim files.
+executionEnvironments = [
+  { root = "claims", reportUndefinedVariable = "none" },
+]
+```
+
+Alternatively, you can declare symbolic sizes explicitly with `Dim` / `dims`,
+which satisfies static checkers without suppressing `F821` for size names:
 
 ```python
 from lanky import Fin, Fn, Nat, Real, claim, dims

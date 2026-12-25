@@ -14,6 +14,8 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky.visitor import TermVisitor, children
+
 __all__ = [
     "CONSTANT_KEY",
     "affine_form",
@@ -91,8 +93,6 @@ def subscript_application(family: str, arguments: tuple[Any, ...]) -> Any:
 
 def applications(term: Any) -> list[tuple[str, tuple[Any, ...]]]:
     """Return every family application ``(name, arguments)`` in ``term``, outermost first."""
-    from lanky.terms import Exists, Forall, Sum, init_args
-
     found: list[tuple[str, tuple[Any, ...]]] = []
     stack: list[Any] = [term]
     while stack:
@@ -102,20 +102,17 @@ def applications(term: Any) -> list[tuple[str, tuple[Any, ...]]]:
             found.append(spine)
             stack.extend(reversed(spine[1]))
             continue
-        if isinstance(node, Forall | Exists | Sum):
-            stack.extend(part for part in (node.guard, node.body) if part is not None)
-        elif isinstance(node, tuple):
+        if isinstance(node, tuple):
             stack.extend(reversed(node))
-        elif isinstance(node, prim.ExpressionNode):
-            for child in reversed(init_args(node)):
-                stack.extend(reversed(child) if isinstance(child, tuple) else (child,))
+        else:
+            kids = children(node)
+            if kids:
+                stack.extend(reversed(kids))
     return found
 
 
 def application_nodes(term: Any, families: Mapping[str, Any]) -> list[Any]:
     """Return application nodes in ``term`` whose head is in ``families``, outermost first."""
-    from lanky.terms import Exists, Forall, Sum, init_args
-
     found: list[Any] = []
     stack: list[Any] = [term]
     while stack:
@@ -125,36 +122,42 @@ def application_nodes(term: Any, families: Mapping[str, Any]) -> list[Any]:
             found.append(node)
             stack.extend(spine[1])
             continue
-        if isinstance(node, Forall | Exists | Sum):
-            stack.extend((node.body, node.guard))
-        elif isinstance(node, prim.ExpressionNode):
-            stack.extend(init_args(node))
-        elif isinstance(node, tuple):
+        if isinstance(node, tuple):
             stack.extend(node)
+        else:
+            kids = children(node)
+            if kids:
+                stack.extend(kids)
     return found
+
+
+class _ApplicationTriplesVisitor(TermVisitor[None]):
+    """Collect ``(family, arguments, node)`` triples in pre-order."""
+
+    def __init__(self, out: list[tuple[str, tuple[Any, ...], Any]]) -> None:
+        self.out = out
+
+    def visit(self, node: Any) -> None:
+        spine = application_spine(node)
+        if spine is not None:
+            name, arguments = spine
+            self.out.append((name, arguments, node))
+            for arg in arguments:
+                self.visit(arg)
+            return
+        super().visit(node)
+
+    def _visit_seq(self, node: tuple[Any, ...] | list[Any]) -> None:
+        for item in node:
+            self.visit(item)
+
+    visit_tuple = _visit_seq
+    visit_list = _visit_seq
 
 
 def application_triples(expr: Any, out: list[tuple[str, tuple[Any, ...], Any]]) -> None:
     """Append every ``(family, arguments, node)`` application under ``expr`` to ``out``."""
-    from lanky.terms import Exists, Forall, init_args
-
-    if isinstance(expr, tuple | list):
-        for item in expr:
-            application_triples(item, out)
-        return
-    if isinstance(expr, Forall | Exists):
-        application_triples(expr.body, out)
-        if expr.guard is not None:
-            application_triples(expr.guard, out)
-        return
-    spine = application_spine(expr)
-    if spine is not None:
-        name, arguments = spine
-        out.append((name, arguments, expr))
-        application_triples(arguments, out)
-        return
-    if isinstance(expr, prim.ExpressionNode):
-        application_triples(init_args(expr), out)
+    _ApplicationTriplesVisitor(out).visit(expr)
 
 
 def fresh_name(

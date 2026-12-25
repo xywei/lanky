@@ -342,7 +342,18 @@ class Condition(Assuming):
 
         self.fn = fn
         functools.update_wrapper(self, fn)
-        self._names = tuple(inspect.signature(fn).parameters)
+        try:
+            sig = inspect.signature(fn)
+        except (NameError, TypeError) as exc:
+            from lanky.mistakes import annotation_read_too_early
+            from lanky.terms import ReadTooEarly
+
+            if not isinstance(exc, ReadTooEarly):
+                said = annotation_read_too_early(exc, fn)
+                if said is not None:
+                    raise ReadTooEarly(said) from None
+            raise
+        self._names = tuple(sig.parameters)
         code = fn.__code__
         self.path = code.co_filename
         self.line = code.co_firstlineno
@@ -357,7 +368,7 @@ class Condition(Assuming):
                 f"inside with {outer[-1].condition.__name__}; to name the two together, "
                 f"give {self.__name__} both sets of variables and conditions"
             )
-        for parameter in inspect.signature(fn).parameters.values():
+        for parameter in sig.parameters.values():
             plain = parameter.kind in (
                 inspect.Parameter.POSITIONAL_ONLY,
                 inspect.Parameter.POSITIONAL_OR_KEYWORD,
@@ -371,7 +382,17 @@ class Condition(Assuming):
         from lanky.proofs.trace import written_lines
 
         self.snapshot = capture(fn)
-        annotations = evaluate_annotations(fn)
+        try:
+            annotations = evaluate_annotations(fn)
+        except (NameError, TypeError) as exc:
+            from lanky.mistakes import annotation_read_too_early
+            from lanky.terms import ReadTooEarly
+
+            if not isinstance(exc, ReadTooEarly):
+                said = annotation_read_too_early(exc, fn)
+                if said is not None:
+                    raise ReadTooEarly(said) from None
+            raise
         if "return" in annotations:
             raise TypeError(
                 f"{at}: a condition has no goal, only variables and named conditions; a "

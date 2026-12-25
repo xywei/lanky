@@ -284,23 +284,33 @@ class Claim(Assuming):
         self.bound = tuple(dict.fromkeys((*bound, *parts)))
         rests = [fact for entry in self.under for fact in entry.condition.rests_on]
         self.uses = tuple(dict.fromkeys((*given, *rests)))
-        _refuse_a_bound_parameter(fn, self.under, explicit_under=explicit_under)
-        #: Each hypothesis written as a call of a condition, ``ok: cfl(c, dt, h)``,
-        #: by its name: the text as written, which the statement prints.
-        self.written: dict[str, str] = {}
-        brought = _brought_sorts(fn, self.bound, self.written)
-        #: The variables a condition used as a hypothesis brings, with its sorts.
-        self.brought = tuple(brought)
-        _refuse_a_name_bound_elsewhere(fn, {**bound, **dict(brought)})
-        # taken before the annotations are read, which may run a helper that
-        # changes what it reads
-        self.snapshot = capture(fn, bound=(*self.bound, *(name for name, _ in brought)))
-        self.namespace = self.snapshot.namespace
-        if extra:
-            with assuming_in_force(self.under):
+        try:
+            _refuse_a_bound_parameter(fn, self.under, explicit_under=explicit_under)
+            #: Each hypothesis written as a call of a condition, ``ok: cfl(c, dt, h)``,
+            #: by its name: the text as written, which the statement prints.
+            self.written: dict[str, str] = {}
+            brought = _brought_sorts(fn, self.bound, self.written)
+            #: The variables a condition used as a hypothesis brings, with its sorts.
+            self.brought = tuple(brought)
+            _refuse_a_name_bound_elsewhere(fn, {**bound, **dict(brought)})
+            # taken before the annotations are read, which may run a helper that
+            # changes what it reads
+            self.snapshot = capture(fn, bound=(*self.bound, *(name for name, _ in brought)))
+            self.namespace = self.snapshot.namespace
+            if extra:
+                with assuming_in_force(self.under):
+                    annotations = evaluate_annotations(fn, bound or None)
+            else:
                 annotations = evaluate_annotations(fn, bound or None)
-        else:
-            annotations = evaluate_annotations(fn, bound or None)
+        except (NameError, TypeError) as exc:
+            from lanky.mistakes import annotation_read_too_early
+            from lanky.terms import ReadTooEarly
+
+            if not isinstance(exc, ReadTooEarly):
+                said = annotation_read_too_early(exc, fn)
+                if said is not None:
+                    raise ReadTooEarly(said) from None
+            raise
         self.goal = annotations.pop("return", None)
         if self.goal is None:
             code = fn.__code__

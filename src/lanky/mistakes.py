@@ -13,7 +13,10 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky.visitor import walk_terms
+
 __all__ = [
+    "annotation_read_too_early",
     "functions",
     "no_such_function",
     "not_in_lanky",
@@ -106,11 +109,9 @@ def unknown_names(term: Any) -> str:
 
 def _called(term: Any) -> set[str]:
     """The names a statement applies, as ``atan(x)`` applies ``atan``."""
-    from lanky._hyp_suggest import _walk_nodes
-
     return {
         node.function.name
-        for node in _walk_nodes(term)
+        for node in walk_terms(term)
         if isinstance(node, prim.Call) and isinstance(node.function, prim.Variable)
     }
 
@@ -127,8 +128,6 @@ def read_too_early(fn: Any, raw: Mapping[str, Any]) -> str | None:
     With ``x = 3`` above it, ``def wrong(x: Real) -> x == 3`` says ``3 == 3`` to Python. A
     variable that was symbolic then, as ``n = Dim("n")``, is read as it is meant.
     """
-    from lanky._hyp_suggest import _walk_nodes
-
     code = getattr(fn, "__code__", None)
     if code is None:
         return None
@@ -141,7 +140,7 @@ def read_too_early(fn: Any, raw: Mapping[str, Any]) -> str | None:
             continue
         kept = {
             getattr(part, "name", None)
-            for part in _walk_nodes(value)
+            for part in walk_terms(value)
             if isinstance(part, prim.Variable)
         }
         for read in _reads(annotation) & set(_parameters(node)):
@@ -161,6 +160,30 @@ def _too_early(path: str, line: int) -> str:
         f"{os.path.basename(path)}:{line}: Python read this def before Lanky could. "
         f"Put this line at the top of the file: {FUTURE}"
     )
+
+
+def annotation_read_too_early(exc: BaseException, fn: Any = None) -> str | None:
+    """Return a missing ``from __future__ import annotations`` hint when ``exc`` came from one.
+
+    Catches both eager annotation failures (Python 3.12/3.13) and deferred PEP 649
+    ``__annotate__`` failures (Python 3.14+) raised while inspecting or evaluating
+    ``fn``'s signature, including interactive or ``exec`` definitions without a file
+    on disk.
+    """
+    if not isinstance(exc, NameError | TypeError):
+        return None
+    said = _stopped_in_a_signature(exc)
+    if said is not None:
+        return said
+    if fn is None or not isinstance(exc, NameError) or not exc.name:
+        return None
+    code = getattr(fn, "__code__", None)
+    if code is None:
+        return None
+    nparams = code.co_argcount + code.co_kwonlyargcount
+    if exc.name in code.co_varnames[:nparams]:
+        return _too_early(code.co_filename, code.co_firstlineno)
+    return None
 
 
 def _stopped_in_a_signature(exc: BaseException) -> str | None:

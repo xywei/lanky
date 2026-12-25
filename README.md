@@ -71,7 +71,18 @@ The parameters are the variables and the assumptions. The return annotation is
 what you claim.
 
 The first line, `from __future__ import annotations`, belongs at the top of every
-file with claims. It leaves the annotations for Lanky to read.
+file with claims. It leaves the annotations for Lanky to read across Python 3.12–3.14
+(including Python 3.14's deferred PEP 649 annotations).
+
+Static linters such as Ruff report `F821` (undefined name) on symbolic variables in
+annotations. Add a per-file ignore in `pyproject.toml` (see
+[Setup](https://github.com/xywei/lanky/blob/main/docs/setup.md#read-a-claim-file)
+for Pyright settings and the `dims(...)` alternative):
+
+```toml
+[tool.ruff.lint.per-file-ignores]
+"claims/**/*.py" = ["F821"]
+```
 
 ## Run it
 
