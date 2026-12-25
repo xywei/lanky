@@ -741,7 +741,14 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Any]]:
     from lanky import __version__
 
     registry.load_entry_points()
-    parser = argparse.ArgumentParser(prog="lanky", description="Python for math you can check.")
+    parser = argparse.ArgumentParser(
+        prog="lanky",
+        description="Python for math you can check.",
+        epilog=(
+            "Tip: put `from __future__ import annotations` at the top of every file "
+            "with @claim/@condition (and ignore ruff F821 on claim files; see docs/setup.md)."
+        ),
+    )
     parser.add_argument("--version", action="version", version=f"lanky {__version__}")
     subparsers = parser.add_subparsers(dest="verb")
     verbs: dict[str, Any] = {}

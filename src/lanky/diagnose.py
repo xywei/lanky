@@ -57,7 +57,6 @@ from lanky.terms import (
     evaluate,
     exact_reading,
     free_names,
-    init_args,
     render,
     structurally_equal,
     truth_value,
@@ -79,6 +78,7 @@ from lanky.testing import (
     walk_shape,
 )
 from lanky.theory import Claim, _as_family
+from lanky.visitor import TermVisitor, children, walk_terms
 
 __all__ = [
     "ArithSafetyReport",
@@ -340,90 +340,78 @@ def _clone_context(context: Mapping[str, Any]) -> dict[str, Any]:
 # {{{ AST constant extraction & scalar equality resolution
 
 
+class _DomainTermVisitor(TermVisitor[None]):
+    """Base visitor traversing expressions, binder domains, prelude types, and sequences."""
+
+    def _visit_binder(self, node: Forall | Exists | Sum) -> None:
+        for _var, dom in node.binders:
+            self.visit(dom)
+        self.generic_visit(node)
+
+    visit_Forall = _visit_binder
+    visit_Exists = _visit_binder
+    visit_Sum = _visit_binder
+
+    def visit_Refined(self, node: Refined) -> None:
+        self.visit(node.base)
+        for prop in node.props:
+            self.visit(prop)
+
+    def visit_FinType(self, node: FinType) -> None:
+        self.visit(node.bound)
+
+    def visit_FnType(self, node: FnType) -> None:
+        self.visit(node.domain)
+        self.visit(node.codomain)
+
+    def _visit_seq(self, node: tuple[Any, ...] | list[Any]) -> None:
+        for item in node:
+            self.visit(item)
+
+    visit_tuple = _visit_seq
+    visit_list = _visit_seq
+
+
+class _ExponentVarsVisitor(_DomainTermVisitor):
+    def __init__(self) -> None:
+        self.found: set[str] = set()
+
+    def visit_Power(self, node: Any) -> None:
+        self.found.update(free_names(node.exponent))
+        self.generic_visit(node)
+
+
+class _IntConstantsVisitor(_DomainTermVisitor):
+    def __init__(self) -> None:
+        self.found: set[int] = set()
+
+    def visit_bool(self, node: bool) -> None:
+        return
+
+    def visit_int(self, node: int) -> None:
+        self.found.add(node)
+
+    def generic_visit(self, node: Any) -> None:
+        if isinstance(node, Integral):
+            self.found.add(int(node))
+            return
+        super().generic_visit(node)
+
+
 def _extract_exponent_vars(exprs: Sequence[Any]) -> set[str]:
     """Collect variable names appearing inside any ``Power`` exponent in ``exprs``."""
-    found: set[str] = set()
-
-    def visit(node: Any) -> None:
-        if node is None or isinstance(node, bool | Integral | float | Fraction | str):
-            return
-        if isinstance(node, prim.Power):
-            found.update(free_names(node.exponent))
-            visit(node.base)
-            visit(node.exponent)
-            return
-        if isinstance(node, Forall | Exists | Sum):
-            for _var, dom in node.binders:
-                visit(dom)
-            if node.guard is not None:
-                visit(node.guard)
-            visit(node.body)
-            return
-        if isinstance(node, Refined):
-            visit(node.base)
-            for prop in node.props:
-                visit(prop)
-            return
-        if isinstance(node, FinType):
-            visit(node.bound)
-            return
-        if isinstance(node, FnType):
-            visit(node.domain)
-            visit(node.codomain)
-            return
-        if isinstance(node, prim.ExpressionNode):
-            for child in init_args(node):
-                visit(child)
-            return
-        if isinstance(node, tuple | list):
-            for item in node:
-                visit(item)
-
+    visitor = _ExponentVarsVisitor()
     for expr in exprs:
-        visit(expr)
-    return found
+        visitor.visit(expr)
+    return visitor.found
 
 
 def _extract_int_constants(exprs: Sequence[Any]) -> list[int]:
     """Collect distinct integer literals mentioned anywhere in ``exprs``."""
-    found: set[int] = set()
-
-    def visit(node: Any) -> None:
-        if isinstance(node, bool):
-            return
-        if isinstance(node, Integral):
-            found.add(int(node))
-            return
-        if isinstance(node, Forall | Exists | Sum):
-            for _var, dom in node.binders:
-                visit(dom)
-            if node.guard is not None:
-                visit(node.guard)
-            visit(node.body)
-            return
-        if isinstance(node, Refined):
-            visit(node.base)
-            for prop in node.props:
-                visit(prop)
-            return
-        if isinstance(node, FinType):
-            visit(node.bound)
-            return
-        if isinstance(node, FnType):
-            visit(node.domain)
-            visit(node.codomain)
-            return
-        if isinstance(node, prim.ExpressionNode):
-            for child in init_args(node):
-                visit(child)
-            return
-        if isinstance(node, tuple | list):
-            for item in node:
-                visit(item)
-
+    visitor = _IntConstantsVisitor()
     for expr in exprs:
-        visit(expr)
-    return sorted(found)
+        visitor.visit(expr)
+    return sorted(visitor.found)
 
 
 def _extract_scalar_equalities(
@@ -1689,42 +1677,62 @@ def _is_nat_sort(sort: Any) -> bool:
     return isinstance(base, Sort) and base.name == "Nat"
 
 
+class _IsNatExprVisitor(TermVisitor[bool]):
+    """Check whether an expression is composed exclusively of non-negative quantities."""
+
+    def __init__(self, env: Mapping[str, Any]) -> None:
+        self.env = env
+
+    def visit(self, node: Any) -> bool:
+        spine = application_spine(node)
+        if spine is not None:
+            fname, args = spine
+            cur = self.env.get(fname)
+            for _ in args:
+                cur = unrefined(cur)
+                if not isinstance(cur, FnType):
+                    return False
+                cur = cur.codomain
+            return cur is not None and _is_nat_sort(cur)
+        return super().visit(node)
+
+    def visit_bool(self, node: bool) -> bool:
+        return False
+
+    def visit_int(self, node: int) -> bool:
+        return node >= 0
+
+    def visit_Var(self, node: Any) -> bool:
+        sort = self.env.get(node.name)
+        return sort is not None and _is_nat_sort(sort)
+
+    def _visit_all_children(self, node: Any) -> bool:
+        return all(self.visit(c) for c in children(node))
+
+    visit_Product = _visit_all_children
+    visit_Power = _visit_all_children
+    visit_FloorDiv = _visit_all_children
+    visit_Remainder = _visit_all_children
+    visit_Extremum = _visit_all_children
+
+    def visit_Add(self, node: prim.Sum) -> bool:
+        pos, neg = _split_sum_terms(node)
+        return all(self.visit(c) for c in pos) and all(self.visit(c) for c in neg)
+
+    def visit_Abs(self, node: Abs) -> bool:
+        return True
+
+    def visit_Sum(self, node: Sum) -> bool:
+        inner_env = {**self.env, **{v.name: d for v, d in node.binders}}
+        return _IsNatExprVisitor(inner_env).visit(node.body)
+
+    def generic_visit(self, node: Any) -> bool:
+        return isinstance(node, Integral) and int(node) >= 0
+
+
 def _is_nat_expr(expr: Any, env: Mapping[str, Any]) -> bool:
     """Whether ``expr`` is composed exclusively of non-negative (``Nat``/``Fin``) quantities."""
-    if isinstance(expr, bool):
-        return False
-    if isinstance(expr, Integral):
-        return int(expr) >= 0
-    if isinstance(expr, prim.Variable):
-        sort = env.get(expr.name)
-        return sort is not None and _is_nat_sort(sort)
-    spine = application_spine(expr)
-    if spine is not None:
-        fname, args = spine
-        cur = env.get(fname)
-        for _ in args:
-            cur = unrefined(cur)
-            if not isinstance(cur, FnType):
-                return False
-            cur = cur.codomain
-        return cur is not None and _is_nat_sort(cur)
-    if isinstance(expr, prim.Product):
-        return all(_is_nat_expr(c, env) for c in expr.children)
-    if isinstance(expr, prim.Power):
-        return _is_nat_expr(expr.base, env) and _is_nat_expr(expr.exponent, env)
-    if isinstance(expr, prim.FloorDiv | prim.Remainder):
-        return _is_nat_expr(expr.numerator, env) and _is_nat_expr(expr.denominator, env)
-    if isinstance(expr, prim.Sum):
-        pos, neg = _split_sum_terms(expr)
-        return all(_is_nat_expr(c, env) for c in pos) and all(_is_nat_expr(c, env) for c in neg)
-    if isinstance(expr, Extremum):
-        return all(_is_nat_expr(c, env) for c in expr.arguments)
-    if isinstance(expr, Abs):
-        return True
-    if isinstance(expr, Sum):
-        inner_env = {**env, **{v.name: d for v, d in expr.binders}}
-        return _is_nat_expr(expr.body, inner_env)
-    return False
+    return _IsNatExprVisitor(env).visit(expr)
 
 
 def _conjoin_terms(props: Sequence[Any]) -> Any:
@@ -1747,34 +1755,15 @@ def _disjuncts(expr: Any) -> list[Any]:
 
 def _contains_divisor(expr: Any, divisor: Any) -> bool:
     """Whether ``expr`` divides/modulos by an expression structurally equal to ``divisor``."""
-    stack = [expr]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, prim.FloorDiv | prim.Remainder | prim.Quotient):
-            if structurally_equal(node.denominator, divisor):
-                return True
-        if isinstance(node, Forall | Exists | Sum):
-            stack.extend(p for p in (node.guard, node.body) if p is not None)
-        elif isinstance(node, prim.ExpressionNode):
-            stack.extend(init_args(node))
-        elif isinstance(node, tuple | list):
-            stack.extend(node)
-    return False
+    return any(
+        isinstance(node, prim.FloorDiv | prim.Remainder | prim.Quotient)
+        and structurally_equal(node.denominator, divisor)
+        for node in walk_terms(expr)
+    )
 
 
 def _contains_node(expr: Any, target: Any) -> bool:
-    stack = [expr]
-    while stack:
-        node = stack.pop()
-        if structurally_equal(node, target):
-            return True
-        if isinstance(node, Forall | Exists | Sum):
-            stack.extend(p for p in (node.guard, node.body) if p is not None)
-        elif isinstance(node, prim.ExpressionNode):
-            stack.extend(init_args(node))
-        elif isinstance(node, tuple | list):
-            stack.extend(node)
-    return False
+    return any(structurally_equal(node, target) for node in walk_terms(expr))
 
 
 def _wrap_obligation_term(
@@ -2048,13 +2037,8 @@ def arith_safety_obligations(claim_fn: Claim) -> list[SafetyObligation]:
                 walk(child, env, active_hyps, scopes, path_guards)
             return
 
-        if isinstance(node, prim.ExpressionNode):
-            for child in init_args(node):
-                if isinstance(child, tuple | list):
-                    for item in child:
-                        walk(item, env, active_hyps, scopes, path_guards)
-                else:
-                    walk(child, env, active_hyps, scopes, path_guards)
+        for child in children(node):
+            walk(child, env, active_hyps, scopes, path_guards)
 
     def walk_type(
         sort: Any,

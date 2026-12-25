@@ -18,6 +18,7 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "check": ("lanky.check", None),
     "check_path": ("lanky.check", "check_path"),
     "diagnose": ("lanky.diagnose", None),
+    "egraph": ("lanky.egraph", None),
     "ArithSafetyReport": ("lanky.diagnose", "ArithSafetyReport"),
     "ClaimDiagnosis": ("lanky.diagnose", "ClaimDiagnosis"),
     "SafetyObligation": ("lanky.diagnose", "SafetyObligation"),
@@ -89,6 +90,8 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "CitedClaim": ("lanky.theory", "CitedClaim"),
     "Claim": ("lanky.theory", "Claim"),
     "claim": ("lanky.theory", "claim"),
+    "traits": ("lanky.traits", None),
+    "visitor": ("lanky.visitor", None),
 }
 
 

@@ -30,11 +30,11 @@ from lanky.terms import (
     Var,
     conjuncts,
     free_variables,
-    init_args,
     lift,
     render,
     structurally_equal,
 )
+from lanky.visitor import TermVisitor, children, walk_terms
 
 __all__ = [
     "Suggestion",
@@ -195,13 +195,9 @@ def _any_sum(side: Any, sorts: dict[str, Any]) -> bool:
 
 def _has_function(term: Any) -> bool:
     """Whether ``term`` applies a function: an elementary one, ``abs`` or a sum."""
-    if isinstance(term, Elementary | Abs | Sum | OpaqueCall):
-        return True
-    if isinstance(term, prim.ExpressionNode):
-        return any(_has_function(arg) for arg in init_args(term))
-    if isinstance(term, tuple):
-        return any(_has_function(item) for item in term)
-    return False
+    return any(
+        isinstance(node, Elementary | Abs | Sum | OpaqueCall) for node in walk_terms(term)
+    )
 
 
 # }}}
@@ -210,41 +206,61 @@ def _has_function(term: Any) -> bool:
 # {{{ the terms of a claim
 
 
+class _SubtermsCollector(TermVisitor[None]):
+    """Collect every numeric sub-term outermost first, paired with its lexical scope."""
+
+    def __init__(self, scope: dict[str, Any], out: list[tuple[Any, dict[str, Any]]]) -> None:
+        self.scope = scope
+        self.out = out
+
+    def _visit_quantifier(self, node: Forall | Exists) -> None:
+        inner = dict(self.scope)
+        for var, domain in node.binders:
+            inner[var.name] = domain
+        sub = _SubtermsCollector(inner, self.out)
+        for part in (*conjuncts(node.guard), node.body):
+            sub.visit(part)
+
+    visit_Forall = _visit_quantifier
+    visit_Exists = _visit_quantifier
+
+    def _visit_prop(self, node: Any) -> None:
+        self.generic_visit(node)
+
+    visit_Comparison = _visit_prop
+    visit_LogicalAnd = _visit_prop
+    visit_LogicalOr = _visit_prop
+    visit_LogicalNot = _visit_prop
+
+    def visit_Var(self, node: Any) -> None:
+        return
+
+    def visit_Sum(self, node: Sum) -> None:
+        self.out.append((node, self.scope))
+        inner = dict(self.scope)
+        for var, domain in node.binders:
+            inner[var.name] = domain
+        _SubtermsCollector(inner, self.out).visit(node.body)
+
+    def _visit_application(self, node: Any) -> None:
+        # the arguments of a family are indices, not the numbers a fact is about
+        self.out.append((node, self.scope))
+
+    visit_Call = _visit_application
+    visit_Subscript = _visit_application
+
+    def generic_visit(self, node: Any) -> None:
+        if not isinstance(node, prim.ExpressionNode):
+            return
+        self.out.append((node, self.scope))
+        super().generic_visit(node)
+
+
 def _subterms(term: Any, scope: dict[str, Any]) -> Iterator[tuple[Any, dict[str, Any]]]:
     """Every term of ``term`` that is a number, outermost first, each with its scope."""
-    if isinstance(term, Forall | Exists):
-        inner = dict(scope)
-        for var, domain in term.binders:
-            inner[var.name] = domain
-        for part in (*conjuncts(term.guard), term.body):
-            yield from _subterms(part, inner)
-        return
-    if isinstance(term, prim.Comparison):
-        yield from _subterms(term.left, scope)
-        yield from _subterms(term.right, scope)
-        return
-    if isinstance(term, prim.LogicalAnd | prim.LogicalOr):
-        for child in term.children:
-            yield from _subterms(child, scope)
-        return
-    if isinstance(term, prim.LogicalNot):
-        yield from _subterms(term.child, scope)
-        return
-    if not isinstance(term, prim.ExpressionNode) or isinstance(term, prim.Variable):
-        return
-    yield term, scope
-    if isinstance(term, Sum):
-        inner = dict(scope)
-        for var, domain in term.binders:
-            inner[var.name] = domain
-        yield from _subterms(term.body, inner)
-        return
-    if isinstance(term, prim.Call | prim.Subscript):
-        # the arguments of a family are indices, not the numbers a fact is about
-        return
-    for arg in init_args(term):
-        for item in arg if isinstance(arg, tuple) else (arg,):
-            yield from _subterms(item, scope)
+    out: list[tuple[Any, dict[str, Any]]] = []
+    _SubtermsCollector(scope, out).visit(term)
+    return iter(out)
 
 
 # }}}
@@ -347,12 +363,11 @@ class _Match:
             return
         if isinstance(pattern, prim.Comparison) and pattern.operator != term.operator:
             return
+        p_kids, t_kids = children(pattern), children(term)
+        if len(p_kids) != len(t_kids):
+            return
         yield from self._all(
-            [
-                (part, other)
-                for part, other in zip(init_args(pattern), init_args(term), strict=True)
-                if not isinstance(part, str)
-            ],
+            list(zip(p_kids, t_kids, strict=True)),
             binding,
             bound,
             scope,
@@ -426,12 +441,14 @@ class _Match:
             if isinstance(term, prim.ExpressionNode) and term.mapper_method == (
                 pattern.mapper_method
             ):
-                yield from self._all(
-                    list(zip(init_args(pattern), init_args(term), strict=True)),
-                    binding,
-                    bound,
-                    scope,
-                )
+                p_kids, t_kids = children(pattern), children(term)
+                if len(p_kids) == len(t_kids):
+                    yield from self._all(
+                        list(zip(p_kids, t_kids, strict=True)),
+                        binding,
+                        bound,
+                        scope,
+                    )
             return
         names = [
             bound.get(argument.name) if isinstance(argument, prim.Variable) else None

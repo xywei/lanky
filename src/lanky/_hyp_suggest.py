@@ -36,10 +36,10 @@ from lanky.terms import (
     Var,
     conjuncts,
     free_variables,
-    init_args,
     render,
     structurally_equal,
 )
+from lanky.visitor import TermVisitor
 
 __all__ = [
     "HypothesisSuggestion",
@@ -629,32 +629,42 @@ class _KnownFacts:
         return self.is_lt(a, b)
 
 
+class _NodeCollector(TermVisitor[None]):
+    """Collect every sub-expression and domain node reachable from an expression."""
+
+    def __init__(self, out: list[Any]) -> None:
+        self.out = out
+
+    def visit(self, node: Any) -> None:
+        self.out.append(node)
+        super().visit(node)
+
+    def _visit_binder(self, node: Forall | Exists | Sum) -> None:
+        self.generic_visit(node)
+        for _v, dom in node.binders:
+            self.visit(dom)
+
+    visit_Forall = _visit_binder
+    visit_Exists = _visit_binder
+    visit_Sum = _visit_binder
+
+    def visit_Refined(self, node: Refined) -> None:
+        self.visit(node.base)
+        for prop in node.props:
+            self.visit(prop)
+
+    def visit_FnType(self, node: FnType) -> None:
+        self.visit(node.domain)
+        self.visit(node.codomain)
+
+    def visit_FinType(self, node: FinType) -> None:
+        self.visit(node.bound)
+
+
 def _walk_nodes(expr: Any) -> list[Any]:
     """Return every sub-expression / domain node reachable from ``expr``."""
     out: list[Any] = []
-    stack = [expr]
-    while stack:
-        node = stack.pop()
-        out.append(node)
-        if isinstance(node, Forall | Exists | Sum):
-            stack.append(node.body)
-            if node.guard is not None:
-                stack.append(node.guard)
-            for _v, dom in node.binders:
-                stack.append(dom)
-        elif isinstance(node, Refined):
-            stack.append(node.base)
-            stack.extend(node.props)
-        elif isinstance(node, FnType):
-            stack.extend((node.domain, node.codomain))
-        elif isinstance(node, FinType):
-            stack.append(node.bound)
-        elif isinstance(node, prim.ExpressionNode):
-            for child in init_args(node):
-                if isinstance(child, tuple):
-                    stack.extend(child)
-                else:
-                    stack.append(child)
+    _NodeCollector(out).visit(expr)
     return out
 
 
