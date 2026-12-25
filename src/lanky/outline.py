@@ -42,9 +42,9 @@ from lanky.terms import (
     Sum,
     Var,
     conjuncts,
-    init_args,
     structurally_equal,
 )
+from lanky.visitor import TermRewriter, walk_terms
 
 __all__ = [
     "FamilyPlan",
@@ -612,37 +612,38 @@ def _from_sympy(sympy: Any, expr: Any) -> Any:
     return _coefficients_first(_tidy(from_sympy(expr.xreplace(marks), variables)))
 
 
-def _coefficients_first(term: Any) -> Any:
+class _CoefficientsFirstRewriter(TermRewriter):
     """Order product factors as numbers, then general factors, then family applications."""
-    if isinstance(term, tuple):
-        out = tuple(_coefficients_first(item) for item in term)
-        return term if all(a is b for a, b in zip(term, out, strict=True)) else out
-    if not isinstance(term, prim.ExpressionNode) or isinstance(term, Forall | Exists | Sum):
-        return term
-    if isinstance(term, Elementary):
-        arg = _coefficients_first(term.argument)
-        return term if arg is term.argument else Elementary(term.function, arg)
-    if isinstance(term, Abs):
-        op = _coefficients_first(term.operand)
-        return term if op is term.operand else Abs(op)
-    args = init_args(term)
-    new_args = tuple(_coefficients_first(argument) for argument in args)
-    rebuilt = (
-        term
-        if all(a is b for a, b in zip(args, new_args, strict=True))
-        else type(term)(*new_args)
-    )
-    if isinstance(rebuilt, prim.Product):
+
+    def visit_Forall(self, node: Forall) -> Forall:
+        return node
+
+    def visit_Exists(self, node: Exists) -> Exists:
+        return node
+
+    def visit_Sum(self, node: Sum) -> Sum:
+        return node
+
+    def visit_Product(self, node: Any) -> Any:
+        rebuilt = self.generic_visit(node)
 
         def rank(child: Any) -> int:
             if isinstance(child, numbers.Number):
                 return 0
             return 2 if _spine(child) is not None else 1
 
-        children = tuple(sorted(rebuilt.children, key=rank))
-        if any(a is not b for a, b in zip(children, rebuilt.children, strict=True)):
-            rebuilt = type(rebuilt)(children)
-    return rebuilt
+        ordered = tuple(sorted(rebuilt.children, key=rank))
+        if any(a is not b for a, b in zip(ordered, rebuilt.children, strict=True)):
+            return type(rebuilt)(ordered)
+        return rebuilt
+
+
+_COEFFICIENTS_FIRST = _CoefficientsFirstRewriter()
+
+
+def _coefficients_first(term: Any) -> Any:
+    """Order product factors as numbers, then general factors, then family applications."""
+    return _COEFFICIENTS_FIRST.visit(term)
 
 
 def _outline(cases: list[tuple[str, list[tuple[str, str]]]]) -> list[str]:
@@ -773,43 +774,39 @@ def _from_affine(form: Mapping[str, int], order: list[str] | None = None) -> Any
     return children[0] if len(children) == 1 else prim.Sum(tuple(children))
 
 
+class _TidyRewriter(TermRewriter):
+    """Normalize integer affine combinations and trivial ``** 1``, ``/ 1``, ``0 / x``."""
+
+    def _visit_affine_or_recurse(self, node: Any) -> Any:
+        form = _affine(node)
+        if form is not None:
+            return _from_affine(form, _first_seen(node))
+        return self.generic_visit(node)
+
+    visit_Add = _visit_affine_or_recurse
+    visit_Product = _visit_affine_or_recurse
+
+    def visit_Power(self, node: Any) -> Any:
+        rebuilt = self.generic_visit(node)
+        if _is_integer(rebuilt.exponent, 1):
+            return rebuilt.base
+        return rebuilt
+
+    def visit_Quotient(self, node: Any) -> Any:
+        rebuilt = self.generic_visit(node)
+        if _is_integer(rebuilt.denominator, 1):
+            return rebuilt.numerator
+        if _is_integer(rebuilt.numerator, 0):
+            return 0
+        return rebuilt
+
+
+_TIDY = _TidyRewriter()
+
+
 def _tidy(expr: Any) -> Any:
     """Normalize integer affine combinations and trivial ``** 1``, ``/ 1``, ``0 / x``."""
-    if isinstance(expr, tuple):
-        out = tuple(_tidy(item) for item in expr)
-        return expr if all(a is b for a, b in zip(expr, out, strict=True)) else out
-    if isinstance(expr, Forall | Exists | Sum):
-        guard = None if expr.guard is None else _tidy(expr.guard)
-        body = _tidy(expr.body)
-        return expr if guard is expr.guard and body is expr.body else type(expr)(
-            expr.binders, body, guard
-        )
-    if not isinstance(expr, prim.ExpressionNode):
-        return expr
-    if isinstance(expr, prim.Sum | prim.Product):
-        form = _affine(expr)
-        if form is not None:
-            return _from_affine(form, _first_seen(expr))
-    if isinstance(expr, Elementary):
-        arg = _tidy(expr.argument)
-        return expr if arg is expr.argument else Elementary(expr.function, arg)
-    if isinstance(expr, Abs):
-        op = _tidy(expr.operand)
-        return expr if op is expr.operand else Abs(op)
-    args = init_args(expr)
-    new_args = tuple(_tidy(argument) for argument in args)
-    rebuilt = (
-        expr
-        if all(a is b for a, b in zip(args, new_args, strict=True))
-        else type(expr)(*new_args)
-    )
-    if isinstance(rebuilt, prim.Power) and _is_integer(rebuilt.exponent, 1):
-        return rebuilt.base
-    if isinstance(rebuilt, prim.Quotient) and _is_integer(rebuilt.denominator, 1):
-        return rebuilt.numerator
-    if isinstance(rebuilt, prim.Quotient) and _is_integer(rebuilt.numerator, 0):
-        return 0
-    return rebuilt
+    return _TIDY.visit(expr)
 
 
 def _is_integer(value: Any, number: int) -> bool:
@@ -820,16 +817,9 @@ def _is_integer(value: Any, number: int) -> bool:
 def _first_seen(expr: Any) -> list[str]:
     """The variables of ``expr`` in the order they first appear."""
     seen: list[str] = []
-    stack = [expr]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, prim.Variable):
-            if node.name not in seen:
-                seen.append(node.name)
-        elif isinstance(node, prim.ExpressionNode):
-            stack.extend(reversed(init_args(node)))
-        elif isinstance(node, tuple):
-            stack.extend(reversed(node))
+    for node in walk_terms(expr):
+        if isinstance(node, prim.Variable) and node.name not in seen:
+            seen.append(node.name)
     return seen
 
 

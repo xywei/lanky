@@ -47,6 +47,7 @@ from lanky.terms import (
     render,
     structurally_equal,
 )
+from lanky.visitor import TermRewriter, TermVisitor, children
 
 __all__ = [
     "FamilyValue",
@@ -324,24 +325,40 @@ def _same_parts(left: Any, right: Any) -> bool:
 # {{{ the rules
 
 
+class _MentionedNamesVisitor(TermVisitor[None]):
+    """Collect every variable name a term mentions, including binder variables and bounds."""
+
+    def __init__(self) -> None:
+        self.found: set[str] = set()
+
+    def visit_Var(self, node: Any) -> None:
+        self.found.add(node.name)
+
+    def _visit_binder(self, node: Forall | Exists | Sum) -> None:
+        for var, domain in node.binders:
+            self.found.add(var.name)
+            bound = getattr(domain, "bound", None)
+            if bound is not None:
+                self.visit(bound)
+        self.generic_visit(node)
+
+    visit_Forall = _visit_binder
+    visit_Exists = _visit_binder
+    visit_Sum = _visit_binder
+
+    def _visit_sequence(self, node: tuple[Any, ...] | list[Any]) -> None:
+        for item in node:
+            self.visit(item)
+
+    visit_tuple = _visit_sequence
+    visit_list = _visit_sequence
+
+
 def _names(expr: Any) -> set[str]:
     """Every variable name a term mentions, bound ones included."""
-    found: set[str] = set()
-    stack = [expr]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, prim.Variable):
-            found.add(node.name)
-        elif isinstance(node, Forall | Exists | Sum):
-            for var, domain in node.binders:
-                found.add(var.name)
-                stack.append(getattr(domain, "bound", None))
-            stack.extend((node.body, node.guard))
-        elif isinstance(node, prim.ExpressionNode):
-            stack.extend(init_args(node))
-        elif isinstance(node, tuple | list):
-            stack.extend(node)
-    return found
+    visitor = _MentionedNamesVisitor()
+    visitor.visit(expr)
+    return visitor.found
 
 
 def _integer_sort(sort: Any) -> bool:
@@ -736,35 +753,42 @@ def instantiate(term: Any, values: Mapping[str, Any]) -> Any:
     return _apply_families(substitute(term, plain) if plain else term, families)
 
 
+class _ApplyFamiliesRewriter(TermRewriter):
+    """Replace applications of families in ``families`` with their applied bodies."""
+
+    def __init__(self, families: Mapping[str, FamilyValue]) -> None:
+        self.families = families
+
+    def visit(self, node: Any) -> Any:
+        spine = _spine(node)
+        if spine is not None and spine[0] in self.families:
+            arguments = tuple(self.visit(argument) for argument in spine[1])
+            return self.families[spine[0]].apply(arguments)
+        return super().visit(node)
+
+    def _visit_binder(self, node: Forall | Exists | Sum) -> Any:
+        inner = dict(self.families)
+        for var, _ in node.binders:
+            inner.pop(var.name, None)
+        if not inner:
+            return node
+        rewriter = self if len(inner) == len(self.families) else _ApplyFamiliesRewriter(inner)
+        guard = None if node.guard is None else rewriter.visit(node.guard)
+        body = rewriter.visit(node.body)
+        if guard is node.guard and body is node.body:
+            return node
+        return type(node)(node.binders, body, guard)
+
+    visit_Forall = _visit_binder
+    visit_Exists = _visit_binder
+    visit_Sum = _visit_binder
+
+
 def _apply_families(term: Any, families: Mapping[str, FamilyValue]) -> Any:
     """Replace applications of families in ``families`` with their applied bodies."""
     if not families:
         return term
-    spine = _spine(term)
-    if spine is not None and spine[0] in families:
-        arguments = tuple(_apply_families(argument, families) for argument in spine[1])
-        return families[spine[0]].apply(arguments)
-    if isinstance(term, Forall | Exists | Sum):
-        inner = {name: value for name, value in families.items()}
-        for var, _ in term.binders:
-            inner.pop(var.name, None)
-        if not inner:
-            return term
-        guard = None if term.guard is None else _apply_families(term.guard, inner)
-        body = _apply_families(term.body, inner)
-        if guard is term.guard and body is term.body:
-            return term
-        return type(term)(term.binders, body, guard)
-    if isinstance(term, prim.ExpressionNode):
-        args = init_args(term)
-        new_args = tuple(_apply_families(argument, families) for argument in args)
-        if all(a is b for a, b in zip(args, new_args, strict=True)):
-            return term
-        return type(term)(*new_args)
-    if isinstance(term, tuple):
-        out = tuple(_apply_families(item, families) for item in term)
-        return term if all(a is b for a, b in zip(term, out, strict=True)) else out
-    return term
+    return _ApplyFamiliesRewriter(families).visit(term)
 
 
 def _subterms(
@@ -774,17 +798,11 @@ def _subterms(
     yield term, local
     if isinstance(term, Forall | Exists | Sum):
         inner = local | {var.name for var, _ in term.binders}
-        for part in (term.body, term.guard):
-            if part is not None:
-                yield from _subterms(part, frozenset(inner))
+        for child in children(term):
+            yield from _subterms(child, inner)
         return
-    if isinstance(term, prim.ExpressionNode):
-        for argument in init_args(term):
-            if isinstance(argument, tuple):
-                for item in argument:
-                    yield from _subterms(item, local)
-            elif isinstance(argument, prim.ExpressionNode):
-                yield from _subterms(argument, local)
+    for child in children(term):
+        yield from _subterms(child, local)
 
 
 def _families(types: Mapping[str, Any]) -> dict[str, Any]:
