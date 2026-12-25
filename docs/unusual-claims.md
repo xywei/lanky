@@ -17,6 +17,9 @@ later in a claim of your own.
   `False`, and the row still reads `refuted`, with the reason (the statement
   is the constant `False`) printed where a counterexample would be. The JSON
   keeps the empty counterexample.
+  Without `--table`, the plain line ends with a repair where Lanky found one
+  and saw it help: `def pred(n: Nat) -> n - 1 >= 0` reads `pred is false: it
+  breaks at n = 0. Add n > 0: then it is true at all 200 points tried here.`
 - Leave off a claim's return annotation. `@claim` raises `TypeError`
   where the function is defined, because a claim needs a goal, and names
   `@condition`, which is what a named set of assumptions with no goal is.
@@ -51,6 +54,10 @@ later in a claim of your own.
   DECLINED typo at typo.py:7: n : Nat |- n + m >= n
     property-test: the statement mentions m, which no parameter or binder of it binds, so no draw gives it a value and the statement cannot be tested; a name misspelt, not imported, or meant as a parameter is the usual cause
   ```
+
+  The plain line is `typo is not settled (typo.py:7): m is not defined. Make it
+  a parameter, or import it.` A function Lanky does not have, such as `atan`,
+  is named with the ones it has.
 
   A misspelt sort, `f: Fn[Fin[n], Flaot]`, is named the same way. Under
   `pytest` such a claim fails, naming the name.

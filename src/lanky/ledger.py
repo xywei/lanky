@@ -471,8 +471,12 @@ class Ledger:
             from lanky.definitions import rounded_pi
 
             instead = rounded_pi(fact.term)
-            broken = f"is false: {_broken(fact)}." if _breaks_at(fact) else "is false."
-            return f"{broken} {instead}" if instead else broken
+            if _breaks_at(fact):
+                broken = f"is false: {_broken(fact)}."
+            else:
+                broken = _refused_because(said)
+            more = instead or said.get("repair")
+            return f"{broken} {more}" if more else broken
         if said.get("unfaithful"):
             reading = self._facts.get(str(said.get("faithful")))
             point = reading.provenance.get("counterexample") if reading is not None else None
@@ -532,9 +536,14 @@ class Ledger:
             if said.get("too_long"):
                 return f"is not settled: too long to expand here, but true at {points} tried here."
             why = f"{said['release_refused']}, but it is " if said.get("release_refused") else ""
-            return f"is not proved: {why}true at {points} tried here."
+            line = f"is not proved: {why}true at {points} tried here."
+            return f"{line} {said['repair']}" if said.get("repair") else line
         if fact.status is Status.TESTED:
             return "is not proved: it was only tried on numbers."
+        unknown = _unknown(fact)
+        if unknown:
+            at = f" ({fact.where})" if fact.where else ""
+            return f"is not settled{at}: {unknown}{'' if unknown.endswith('?') else '.'}"
         if proof.get("closed") is None and proof.get("said"):
             return f"is not proved: {_one_line(proof['said'])}."
         return "is not settled: nothing here could prove it or try it."
@@ -591,6 +600,44 @@ def _broken(fact: Fact) -> str:
     """Where a refuted fact breaks, with the numbers that break it."""
     point = fact.provenance["counterexample"]
     return sides(fact.term, point) or f"it breaks at {_point(point)}"
+
+
+#: How long a reason may be before a line keeps only its first sentence.
+_REASON = 200
+
+
+def _refused_because(said: dict) -> str:
+    """What the line says of a fact a plugin refuted: its reason, and the witness."""
+    lines = [] if "counterexample" in said else str(said.get("reason") or "").splitlines()
+    reason = _one_line(next((line for line in lines if line.strip()), ""))
+    reason = re.sub(r"^\w*(Error|Exception): ", "", reason)
+    if len(reason) > _REASON:
+        reason = re.split(r"(?<=[.;]) ", reason, maxsplit=1)[0]
+        if len(reason) > _REASON:
+            reason = reason[:_REASON].rsplit(" ", 1)[0] + " ..."
+    if not reason.endswith("..."):
+        reason = reason.rstrip(".;")
+    witness = said.get("witness")
+    given = witness is not None and str(witness) not in ("", "()", "[]", "{}")
+    numbers = re.findall(r"-?\d+", str(witness))
+    if given and not (numbers and set(numbers) <= set(re.findall(r"-?\d+", reason))):
+        at = _point(witness) if isinstance(witness, dict) else _one_line(witness)
+        reason = f"{reason}, at {at}" if reason else f"it breaks at {at}"
+    if not reason:
+        return "is false."
+    return f"is false: {reason}" + ("" if reason.endswith("...") else ".")
+
+
+def _unknown(fact: Fact) -> str:
+    """What to do about a name in the claim that nothing defines; empty for none."""
+    from lanky.mistakes import unknown_names
+
+    if fact.status is not Status.ASSUMED or fact.kind != "claim" or fact.term is None:
+        return ""
+    try:
+        return unknown_names(fact.term)
+    except Exception:  # noqa: BLE001 - a line of help is never worth failing a report over
+        return ""
 
 
 def _failed_step(proof: dict) -> str:

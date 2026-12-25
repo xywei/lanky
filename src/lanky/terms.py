@@ -137,8 +137,20 @@ class UndefinedValue(ArithmeticError):
     """Raised when an elementary function is evaluated where Python gives it no value."""
 
 
-class NumbersOnly(TypeError):
-    """A statement applies ``math.sin`` or NumPy's ``sin``, which lanky has under the same name."""
+class PlainMistake(Exception):  # noqa: N818 - the message is the whole answer
+    """A mistake in the file, said in one line: ``lanky check`` prints it with no traceback."""
+
+
+class NumbersOnly(PlainMistake, TypeError):
+    """A statement applies ``math.sin`` or NumPy's ``arctan``, which work on numbers only."""
+
+
+class UnknownName(PlainMistake, AttributeError):
+    """A statement asks lanky for a function it does not have, as ``lanky.tanh``."""
+
+
+class ReadTooEarly(PlainMistake, TypeError):
+    """Python read an annotation before lanky could, and a variable of it was another value."""
 
 
 class UnorderedComplex(TypeError):
@@ -807,7 +819,7 @@ def _refuse_a_number(term: Any, frame: Any, call: str | None = None) -> None:
     instead = {"math.floor": f"{operand} // 1", "math.ceil": f"-(-{operand} // 1)"}
     if call in instead:
         what = "floor" if call == "math.floor" else "ceiling"
-        raise TypeError(
+        raise NumbersOnly(
             f"{call}({shown}) applies Python's {call} to a symbolic value, which "
             f"lanky has no term for: {call} computes on a number, and {shown} is "
             f"no number until it is evaluated. Write {instead[call]}, which is the "
@@ -1905,6 +1917,12 @@ def evaluate_annotations(
     """Evaluate every annotation of ``fn`` as an expression."""
     raw = inspect.get_annotations(fn, eval_str=False)
     namespace = getattr(fn, "__globals__", {})
+    if not all(isinstance(annotation, str) for annotation in raw.values()):
+        from lanky.mistakes import read_too_early
+
+        said = read_too_early(fn, raw)
+        if said is not None:
+            raise ReadTooEarly(said)
     scope = Scope(namespace)
     scope.update({k: v.term for k, v in namespace.items() if isinstance(v, NamedNumber)})
     scope.update(BUILTIN_OVERRIDES)
@@ -1943,11 +1961,17 @@ def evaluate_annotations(
                         raise mixed from None
             except Exception as exc:
                 from lanky.definitions import numbers_only
+                from lanky.mistakes import not_in_lanky
 
-                said = numbers_only(exc, fn, annotation.lstrip(" \t"))
-                if said is None:
-                    raise
-                raise NumbersOnly(said) from None
+                text = annotation.lstrip(" \t")
+                said = numbers_only(exc, fn, text, any_name=True)
+                if said is not None:
+                    raise NumbersOnly(said) from None
+                said = not_in_lanky(exc, f"{os.path.basename(fn.__code__.co_filename)}:"
+                                    f"{fn.__code__.co_firstlineno}")
+                if said is not None:
+                    raise UnknownName(said) from None
+                raise
         _refuse_a_dim_sort_annotation(fn, name, value, namespace)
         out[name] = value
     return out

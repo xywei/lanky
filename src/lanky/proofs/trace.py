@@ -507,6 +507,17 @@ def _code_instructions(code: Any) -> tuple[tuple[Any, ...], dict[int, int]]:
     return listing, {inst.offset: idx for idx, inst in enumerate(listing)}
 
 
+def _loads_assertion_error(inst: Any) -> bool:
+    """Whether ``inst`` starts the failing side of an ``assert``.
+
+    Python 3.14 has no instruction of its own for this. It loads ``AssertionError`` as one of
+    a few common constants.
+    """
+    return inst.opname == "LOAD_ASSERTION_ERROR" or (
+        inst.opname == "LOAD_COMMON_CONSTANT" and inst.argrepr == "AssertionError"
+    )
+
+
 def _lands_on_the_assertion(
     listing: tuple[Any, ...], index_of: dict[int, int], index: int | None
 ) -> bool:
@@ -514,7 +525,7 @@ def _lands_on_the_assertion(
         if index is None or index >= len(listing):
             return False
         inst = listing[index]
-        if inst.opname == "LOAD_ASSERTION_ERROR":
+        if _loads_assertion_error(inst):
             return True
         if inst.opname in ("NOP", "POP_TOP", "NOT_TAKEN", "EXTENDED_ARG", "CACHE"):
             index += 1

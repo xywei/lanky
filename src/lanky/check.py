@@ -832,6 +832,7 @@ def check_path(
     finally:
         _forget_oracle_scripts(refused)
     _suggest_conditions(ledger, claimed)
+    _suggest_repairs(ledger, claimed)
     # last, after every run and draw of the check, so that nothing a proof's
     # body does can change what they read
     from lanky.proofs import check_written_proofs
@@ -903,6 +904,7 @@ def check(
                 record(fact)
 
         _suggest_conditions(ledger, claimed)
+        _suggest_repairs(ledger, claimed)
         from lanky.proofs import check_written_proofs
 
         check_written_proofs(ledger, claimed, verbose=verbose)
@@ -1003,6 +1005,22 @@ def _suggest_conditions(ledger: Ledger, claimed: list[Any]) -> None:
         lines = suggested_conditions(obj, conditions)
         if lines:
             ledger.add(fact.with_status(fact.status, suggestion=lines))
+
+
+def _suggest_repairs(ledger: Ledger, claimed: list[Any]) -> None:
+    """Give each claim that breaks, or has no value somewhere, a repair that was seen to help."""
+    from lanky._hyp_suggest import checked_repair
+    from lanky.conditions import Condition
+    from lanky.theory import Claim
+
+    conditions = [obj for obj in claimed if isinstance(obj, Condition)]
+    for obj in claimed:
+        if not isinstance(obj, Claim) or obj.fact_id not in ledger:
+            continue
+        fact = ledger[obj.fact_id]
+        repair = checked_repair(fact, obj, conditions)
+        if repair:
+            ledger.add(fact.with_status(fact.status, repair=repair))
 
 
 def _with_duplicate(kept: Fact, claim: Fact) -> Fact:
