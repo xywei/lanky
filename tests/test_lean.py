@@ -619,6 +619,17 @@ def test_a_dependent_index_bound_still_refers_to_the_outer_size() -> None:
         print_lean(Forall(binders, Forall(((n, Nat),), entry)))
 
 
+def test_a_plugins_own_kind_of_fin_is_declined() -> None:
+    """It may mean more than ``Fin``, and asking for its type ended in a RecursionError."""
+
+    class Special(FinType):
+        pass
+
+    assert lean_type(FinType(3)) == "Int"
+    with pytest.raises(UnsupportedTerm, match="cannot print the type"):
+        lean_type(Special(3))
+
+
 def test_a_refined_family_domain_is_declined() -> None:
     """The erasure keeps the ``Fin`` bound as a guard and the refinement not at all.
 

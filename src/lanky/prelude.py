@@ -147,6 +147,12 @@ class FinType(LankyType):
             return iter(range(int(self.bound)))
         return _GenericPoint(self)
 
+    def __reversed__(self) -> Any:
+        """Walk the points of a concrete domain from the last to the first."""
+        if not self.is_concrete:
+            raise TypeError(f"{self} has no last point to start from: its bound is symbolic")
+        return reversed(range(self.bound))
+
     def __len__(self) -> int:
         """The number of points, when the bound is concrete."""
         if not self.is_concrete:
