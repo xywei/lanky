@@ -382,7 +382,7 @@ def _run_session(page: Path, name: str, source: str, directory: Path, monkeypatc
 def test_the_readme_example_is_the_one_in_the_repository() -> None:
     """The condition and the claim the README opens with are ``examples/upwind.py``'s."""
     example = (ROOT / "examples" / "upwind.py").read_text(encoding="utf-8")
-    source = _blocks(README, "python")[0]
+    source = _blocks(README, "python")[1]
     parts = source.split("\n\n\n")
     condition = next(part for part in parts if part.startswith("@condition"))
     block, claimed = next(part for part in parts if part.startswith("with ")).split("\n\n", 1)
@@ -390,9 +390,17 @@ def test_the_readme_example_is_the_one_in_the_repository() -> None:
         assert part in example, part
 
 
+def test_the_readme_opens_with_a_claim_that_holds(tmp_path, capsys) -> None:
+    """The first file of the README, on a plain install, gives the one line it shows."""
+    source = _blocks(README, "python")[0]
+    command, *shown = _blocks(README, "console")[0].splitlines()
+    assert command == "$ lanky check angle.py"
+    assert _check(tmp_path / "angle", "angle.py", source, capsys, 0, "--no-lean") == shown
+
+
 def test_the_readme_checks_print_what_it_shows(tmp_path, capsys, monkeypatch) -> None:
     """``upwind.py`` is tested, and refuted with a time step twice as long; its calls answer."""
-    source = _blocks(README, "python")[0]
+    source = _blocks(README, "python")[1]
     held, broken = (
         block.splitlines()[1:]
         for block in _blocks(README, "console")
