@@ -256,9 +256,9 @@ arithmetic keeps to it is for you to say. Underflow, for one, breaks it.
 
 ## Where a series can be cut
 
-`rest_of_a_series` says what the terms left out can add up to. If from the first of them on
-each term is at most `q` times the one before, it is that first term, divided by `1 - q`.
-So one look at the first term left out decides the cut, for any number of terms after it.
+`rest_of_a_series` bounds what the terms left out add up to. If from the first of them on
+each term is at most `q` times the one before, with `q < 1`, the sum is at most the size of
+that first term, divided by `1 - q`. So one look at the first term left out decides the cut, for any number of terms after it.
 
 `examples/spherical_bessel.py` uses it with `q = 1/2`. Up to `x = 1/100`, three terms of
 the scaled series of `i_n` and `j_n` are within `4e-16`, for every order `n` at once.
