@@ -599,8 +599,9 @@ def _lean_type(obj: Any) -> str:
         return f"{domain} → {_value_type(obj.codomain)}"
     if t is Refined:
         return _lean_type(obj.base)
-    if isinstance(obj, Sort | FinType | FnType | Refined):
-        return _lean_type(obj.base) if isinstance(obj, Refined) else _lean_type(obj)
+    if isinstance(obj, Refined):
+        return _lean_type(obj.base)
+    # A plugin's own kind of Sort, Fin or Fn may mean more than its base says.
     raise UnsupportedTerm(f"cannot print the type {obj!r} in Lean")
 
 
