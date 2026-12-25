@@ -58,13 +58,13 @@ proved:
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table src/lanky/known.py
 STATUS  EFFECTIVE  BY      WHERE         OWNER                         STATEMENT
 ------  ---------  ------  ------------  ----------------------------  ------------------------------------------
-proved  tested     lean    known.py:60   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
-tested  tested     python  known.py:60   log_of_a_power                the term computes what the annotations ...
+proved  tested     lean    known.py:63   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
+tested  tested     python  known.py:63   log_of_a_power                the term computes what the annotations ...
 ...
-proved  tested     lean    known.py:100  modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
+proved  tested     lean    known.py:103  modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
 ...
 
-80 facts: 40 proved, 40 tested
+86 facts: 43 proved, 43 tested
 ```
 
 You need neither Lean nor Mathlib to use the library. Lean proved each fact
@@ -240,7 +240,28 @@ for exact numbers:
 
 Each asks for a bound on the function you want above the start. That is how it knows
 which solution you mean: the one that grows with `n` has no such bound, and the loop
-does not find it. What rounding adds is a separate question.
+does not find it.
+
+Two more facts are about the loop itself:
+
+- `downward_recurrence_rounding` bounds what rounding does to `y[0]`: the error made at
+  each step, times a growth factor that you compute upward, added up. It also covers
+  Clenshaw's sum, and a loop that runs upward.
+- `downward_recurrence_divisor` is a lower bound for `y[0]`, the number Miller's method
+  divides by. One run of the loop, with bounds on `a` and `b`, serves a range of points.
+
+The first one is about real numbers with a stated error in each step: at most `eps` times
+the size of the terms added there. That is the whole model of rounding. Whether your
+arithmetic keeps to it is for you to say. Underflow, for one, breaks it.
+
+## Where a series can be cut
+
+`rest_of_a_series` bounds what the terms left out add up to. If from the first of them on
+each term is at most `q` times the one before, with `q < 1`, the sum is at most the size of
+that first term, divided by `1 - q`. So one look at the first term left out decides the cut, for any number of terms after it.
+
+`examples/spherical_bessel.py` uses it with `q = 1/2`. Up to `x = 1/100`, three terms of
+the scaled series of `i_n` and `j_n` are within `4e-16`, for every order `n` at once.
 
 ## Places in a buffer
 

@@ -1,18 +1,22 @@
-"""Where a downward recurrence may start, and scaling by powers of two, on exact numbers.
+"""Where a downward recurrence may start, what rounding adds to it, and scaling by powers of two.
 
 The recurrence is the one of the spherical Bessel functions, scaled so that every function is
 1 at 0: ``f[n - 1] = f[n] - z**2 / ((2 * n + 1) * (2 * n + 3)) * f[n + 1]``. Its other solution
-grows with n. All numbers are fractions, so nothing here is rounded.
+grows with n. All numbers are fractions, so nothing here is rounded, except where a test
+runs a loop in floats and reads each result as the exact number it holds.
 """
 
 from __future__ import annotations
 
+import math
 from fractions import Fraction
 
 import pytest
 
 from lanky import ConditionNotMet, claim
 from lanky.known import (
+    downward_recurrence_divisor,
+    downward_recurrence_rounding,
     downward_recurrence_start,
     downward_recurrence_tail,
     power_of_two_keeps_digits,
@@ -150,6 +154,150 @@ def test_a_recurrence_whose_tail_does_not_shrink_has_no_start() -> None:
         downward_recurrence_start(
             N=N, last=LAST, tol=TOL, a=ones, b=ones, f=f, t=t[::-1], A=ones, B=ones, V=V, T=ones
         )
+
+
+# {{{ rounding
+
+
+def rounded_loop(a: list[float], b: list[float], g: list[float], here: float, above: float):
+    """The arguments of downward_recurrence_rounding for a loop run in floats."""
+    N = len(g)
+    computed = [0.0] * N + [here, above]
+    for n in range(N - 1, -1, -1):
+        computed[n] = g[n] + (a[n + 1] * computed[n + 1] - b[n + 1] * computed[n + 2])
+    A, B, G, c = ([Fraction(value) for value in row] for row in (a, b, g, computed))
+    y = [Fraction(0)] * N + c[N:]
+    for n in range(N - 1, -1, -1):
+        y[n] = G[n] + A[n + 1] * y[n + 1] - B[n + 1] * y[n + 2]
+    size = [abs(G[n]) + abs(A[n + 1] * c[n + 1]) + abs(B[n + 1] * c[n + 2]) for n in range(N)]
+    v = [Fraction(0), Fraction(1)]
+    for n in range(N):
+        v.append(A[n + 1] * v[n + 1] - B[n] * v[n])
+    eps = (1 + Fraction(1, 2**53)) ** 3 - 1
+    return dict(N=N, eps=eps, a=A, b=B, g=G, y=y, c=c, size=size, v=v)
+
+
+def moved(given: dict) -> tuple[Fraction, Fraction]:
+    """How far y[0] moved, and the bound on it."""
+    bound = given["eps"] * sum(
+        abs(given["v"][n + 1]) * given["size"][n] for n in range(given["N"])
+    )
+    return abs(given["c"][0] - given["y"][0]), bound
+
+
+def miller(x: float, N: int) -> dict:
+    """The spherical Bessel recurrence, downward from 1 and 0."""
+    return rounded_loop(
+        [(2 * n + 1) / x for n in range(N + 1)], [1.0] * (N + 1), [0.0] * N, 1.0, 0.0
+    )
+
+
+def clenshaw(x: float, N: int) -> dict:
+    """The sum of T_n(x) / (n + 1) over the Chebyshev polynomials T_n. The last step has x
+    for 2 * x."""
+    return rounded_loop(
+        [0.0, x] + [2 * x] * (N - 1), [1.0] * (N + 1), [1 / (n + 1) for n in range(N)], 0.0, 0.0
+    )
+
+
+def upward(x: float, N: int) -> dict:
+    """The spherical Bessel recurrence, upward to the order N + 1: the same loop, with the
+    index counted from the top. It starts at the floats next to j_1 and j_0."""
+    zeroth = math.sin(x) / x
+    return rounded_loop(
+        [0.0] + [(2 * (N - n) + 1) / x for n in range(N)],
+        [1.0] * (N + 1), [0.0] * N, (zeroth - math.cos(x)) / x, zeroth,
+    )
+
+
+@pytest.mark.parametrize("loop", [miller, clenshaw, upward])
+@pytest.mark.parametrize("x", [0.3, 0.77, 6.1])
+@pytest.mark.parametrize("N", [1, 2, 20])
+def test_rounding_moves_the_result_by_no_more_than_the_sum(loop, x: float, N: int) -> None:
+    if loop is clenshaw:
+        x /= 10
+    given = loop(x, N)
+    assert downward_recurrence_rounding(**given)
+    actual, bound = moved(given)
+    assert actual <= bound
+
+
+def test_the_sum_tells_a_stable_direction_from_an_unstable_one() -> None:
+    """Downward the bound stays near one rounding error of the result. Upward, above the
+    order x, it is larger than the result."""
+    down, up = miller(0.77, 20), upward(0.77, 20)
+    assert moved(down)[1] < Fraction(1, 10**14) * abs(down["y"][0])
+    assert moved(up)[1] > abs(up["y"][0])
+
+
+def test_a_step_that_is_off_by_more_is_refused() -> None:
+    given = miller(0.77, 20)
+    given["c"][7] *= 1 + Fraction(1, 2**40)
+    with pytest.raises(ConditionNotMet, match="eps"):
+        downward_recurrence_rounding(**given)
+
+
+def test_errors_do_not_just_add_up() -> None:
+    """An error made early is multiplied on its way down: here by a, for N = 2."""
+
+    @claim
+    def errors_add(a: Real, first: Real, second: Real) -> (
+        abs(second + a * first) <= abs(second) + abs(first)
+    ):
+        """Wrong on purpose: the growth factor v is left out."""
+
+    assert not errors_add.report(n=60, seed=1).ok
+    # and in the upward loop the errors are far more than their sum
+    up = upward(0.77, 20)
+    assert moved(up)[0] > up["eps"] * sum(up["size"])
+
+
+# }}}
+
+
+# {{{ the divisor
+
+
+def divisor(N: int, z2: Fraction, largest: Fraction) -> dict:
+    """The arguments of downward_recurrence_divisor, for all z**2 up to ``largest``."""
+    ones = [Fraction(1)] * (N + 2)
+    return dict(
+        N=N, a=ones, b=[b(n, z2) for n in range(N + 2)], t=down(N, z2, Fraction(1), Fraction(0)),
+        A=ones, B=[b(n, largest) for n in range(N + 2)],
+        low=down(N, largest, Fraction(1), Fraction(0)),
+    )
+
+
+@pytest.mark.parametrize("z2", [Fraction(0), Fraction(1, 7), Fraction(4), Fraction(-4)])
+@pytest.mark.parametrize("N", [0, 1, 12])
+def test_one_run_bounds_the_divisor_for_a_range_of_points(z2: Fraction, N: int) -> None:
+    given = divisor(N, z2, Fraction(4))
+    assert downward_recurrence_divisor(**given)
+    assert abs(given["t"][0]) >= given["low"][0] > Fraction(2, 5)
+
+
+def test_a_range_with_a_zero_in_it_has_no_bound() -> None:
+    """z = 5 is past the first zero of j_0, at pi, so the divisor vanishes on the way."""
+    with pytest.raises(ConditionNotMet, match="low"):
+        downward_recurrence_divisor(**divisor(12, Fraction(4), Fraction(25)))
+
+
+def test_a_coefficient_outside_its_bound_is_refused() -> None:
+    with pytest.raises(ConditionNotMet, match="B"):
+        downward_recurrence_divisor(**divisor(12, Fraction(5), Fraction(4)))
+
+
+def test_without_dominance_the_divisor_can_be_zero() -> None:
+    @claim
+    def never_zero(a1: Real, a2: Real, b1: Real, large: (abs(a1) >= 1) & (abs(a2) >= 1)) -> (
+        a1 * a2 - b1 != 0
+    ):
+        """Wrong on purpose, for N = 2: the condition says nothing about b."""
+
+    assert not never_zero.report(n=2000, seed=1).ok
+
+
+# }}}
 
 
 def test_a_recurrence_kept_at_powers_of_two() -> None:

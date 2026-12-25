@@ -198,6 +198,31 @@ PROOFS: dict[str, str] = {
         "  simp only [Int.toNat_natCast]\n"
         "  ring"
     ),
+    "rest_of_a_series": """have shrinks :=
+  ‹∀ k : Int, 0 ≤ k → k < terms → k ≥ kept → |term (k + 1)| ≤ q * |term k|›
+have room : 0 < 1 - q := by linarith [‹q < 1›]
+have sizes : ∀ m : ℕ, kept + m ≤ terms →
+    (1 - q) * ∑ k ∈ Finset.Ico kept (kept + m), |term k| + |term (kept + m)| ≤ |term kept| := by
+  intro m
+  induction m with
+  | zero => simp
+  | succ m earlier =>
+    intro within
+    push_cast at within ⊢
+    have last : Finset.Ico kept (kept + (m + 1))
+        = insert (kept + m : ℤ) (Finset.Ico kept (kept + m)) := by
+      ext k
+      simp only [Finset.mem_Ico, Finset.mem_insert]
+      omega
+    rw [last, Finset.sum_insert (by simp), ← add_assoc]
+    linarith [earlier (by omega), shrinks (kept + m) (by omega) (by omega) (by omega)]
+have all_of_them := sizes (terms - kept).toNat (by omega)
+rw [Int.toNat_of_nonneg (by omega), add_sub_cancel] at all_of_them
+rw [← Finset.Ico_union_Ico_eq_Ico ‹0 ≤ kept› ‹kept ≤ terms›,
+  Finset.sum_union (Finset.Ico_disjoint_Ico_consecutive _ _ _), add_sub_cancel_left]
+have split := mul_le_mul_of_nonneg_left
+  (Finset.abs_sum_le_sum_abs term (Finset.Ico kept terms)) room.le
+linarith [abs_nonneg (term terms)]""",
     "sum_of_a_constant": (
         "obtain ⟨n, rfl⟩ := Int.eq_ofNat_of_zero_le ‹0 ≤ n›\nsimp [Finset.sum_const, Int.card_Ico]"
     ),
@@ -468,6 +493,80 @@ rcases eq_or_lt_of_le (show n ≤ N + 1 by omega) with top | below
   exact ‹kept (N + 1) = w (N + 1) * t (N + 1)›
 · have here := (both (N - n).toNat (by omega)).1
   rwa [Int.toNat_of_nonneg (by omega), show N - (N - n) = n by ring] at here""",
+    "downward_recurrence_rounding": """have exact_step := ‹∀ n : Int, 0 ≤ n → n < N →
+  y n = g n + a (n + 1) * y (n + 1) - b (n + 1) * y (n + 2)›
+have rounded := ‹∀ n : Int, 0 ≤ n → n < N →
+  |c n - (g n + a (n + 1) * c (n + 1) - b (n + 1) * c (n + 2))| ≤ eps * size n›
+have up := ‹∀ n : Int, 0 ≤ n → n < N → v (n + 2) = a (n + 1) * v (n + 1) - b n * v n›
+have so_far : ∀ k : ℕ, (k : ℤ) ≤ N →
+    |c 0 - y 0 - (v (k + 1) * (c k - y k) - b k * v k * (c (k + 1) - y (k + 1)))|
+      ≤ eps * ∑ n ∈ Finset.Ico (0 : ℤ) k, |v (n + 1)| * size n := by
+  intro k
+  induction k with
+  | zero =>
+    intro _
+    simp [‹v 0 = 0›, ‹v 1 = 1›]
+  | succ k earlier =>
+    intro within
+    push_cast at within ⊢
+    have last : Finset.Ico (0 : ℤ) (k + 1) = insert (k : ℤ) (Finset.Ico (0 : ℤ) k) := by
+      ext n
+      simp only [Finset.mem_Ico, Finset.mem_insert]
+      omega
+    rw [last, Finset.sum_insert (by simp), show (k : ℤ) + 1 + 1 = k + 2 by ring,
+      up k (by omega) (by omega)]
+    have made : |v (k + 1) * (c k - (g k + a (k + 1) * c (k + 1) - b (k + 1) * c (k + 2)))|
+        ≤ |v (k + 1)| * (eps * size k) := by
+      rw [abs_mul]
+      exact mul_le_mul_of_nonneg_left (rounded k (by omega) (by omega)) (abs_nonneg _)
+    have both := (abs_add_le _ _).trans (add_le_add (earlier (by omega)) made)
+    rw [exact_step k (by omega) (by omega)] at both
+    calc _ = _ := by congr 1; ring
+      _ ≤ _ := both
+      _ = _ := by ring
+have whole := so_far N.toNat (by omega)
+rw [Int.toNat_of_nonneg ‹0 ≤ N›] at whole
+simpa [‹c N = y N›, ‹c (N + 1) = y (N + 1)›] using whole""",
+    "downward_recurrence_divisor": """have computed :=
+  ‹∀ n : Int, 0 ≤ n → n < N → t n = a (n + 1) * t (n + 1) - b (n + 1) * t (n + 2)›
+have steps :=
+  ‹∀ n : Int, 0 ≤ n → n < N → |a (n + 1)| ≥ A (n + 1) ∧ |b (n + 1)| ≤ B (n + 1)›
+have lowest :=
+  ‹∀ n : Int, 0 ≤ n → n < N → low n ≤ A (n + 1) * low (n + 1) - B (n + 1) * low (n + 2)›
+have positive := ‹∀ n : Int, 0 ≤ n → n < N → low n > 0›
+have both : ∀ j : ℕ, (j : ℤ) ≤ N → 0 < low (N - j) ∧ low (N - j) ≤ |t (N - j)| ∧
+    |t (N - j + 1)| * low (N - j) ≤ |t (N - j)| * low (N - j + 1) := by
+  intro j
+  induction j with
+  | zero =>
+    intro _
+    simp [‹t N = 1›, ‹t (N + 1) = 0›, ‹low N = 1›, ‹low (N + 1) = 0›]
+  | succ j earlier =>
+    intro within
+    push_cast at within ⊢
+    obtain ⟨some, here, ratio⟩ := earlier (by omega)
+    have t_step := computed (N - (j + 1)) (by omega) (by omega)
+    obtain ⟨a_large, b_small⟩ := steps (N - (j + 1)) (by omega) (by omega)
+    have low_step := lowest (N - (j + 1)) (by omega) (by omega)
+    have next := positive (N - (j + 1)) (by omega) (by omega)
+    rw [show N - ((j : ℤ) + 1) + 1 = N - j by ring] at t_step a_large b_small low_step ⊢
+    rw [show N - ((j : ℤ) + 1) + 2 = N - j + 1 by ring] at t_step low_step
+    have size : A (N - j) * |t (N - j)| - B (N - j) * |t (N - j + 1)| ≤ |t (N - (j + 1))| := by
+      rw [t_step]
+      refine le_trans ?_ (abs_sub_abs_le_abs_sub _ _)
+      rw [abs_mul, abs_mul]
+      exact sub_le_sub (mul_le_mul_of_nonneg_right a_large (abs_nonneg _))
+        (mul_le_mul_of_nonneg_right b_small (abs_nonneg _))
+    have grows : |t (N - j)| * low (N - (j + 1)) ≤ |t (N - (j + 1))| * low (N - j) := by
+      have first := mul_le_mul_of_nonneg_right size some.le
+      have second := mul_le_mul_of_nonneg_left ratio ((abs_nonneg _).trans b_small)
+      have third := mul_le_mul_of_nonneg_left low_step (abs_nonneg (t (N - j)))
+      linarith
+    refine ⟨next, le_of_mul_le_mul_right ?_ some, grows⟩
+    linarith [mul_le_mul_of_nonneg_right here next.le]
+intro n first held
+have here := (both (N - n).toNat (by omega)).2.1
+rwa [Int.toNat_of_nonneg (by omega), show N - (N - n) = n by ring] at here""",
     # }}}
     # {{{ scaling by powers of two
     "power_of_two_keeps_digits": """rw [Int.toNat_add ‹0 ≤ e› ‹0 ≤ k›]

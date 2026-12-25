@@ -19,6 +19,8 @@ __all__ = [
     "collect",
     "complex_triangle_inequality",
     "distribute",
+    "downward_recurrence_divisor",
+    "downward_recurrence_rounding",
     "downward_recurrence_start",
     "downward_recurrence_tail",
     "exp_of_a_sum",
@@ -37,6 +39,7 @@ __all__ = [
     "rescaled_recurrence",
     "rescaled_running_sum",
     "rescaled_running_sum_between",
+    "rest_of_a_series",
     "rows_covered_once",
     "rows_in_bounds",
     "running_sum",
@@ -202,6 +205,28 @@ def geometric_sum(r: Real, n: Nat) -> (r - 1) * sum(r**k for k in Fin[n]) == r**
 
 
 @claim
+def rest_of_a_series(
+    kept: Nat,
+    terms: Nat,
+    q: Real,
+    term: Fn[Nat, Real],
+    order: kept <= terms,
+    below_one: q < 1,
+    shrinks: all(abs(term[k + 1]) <= q * abs(term[k]) for k in Fin[terms] if k >= kept),
+) -> (
+    (1 - q) * abs(sum(term[k] for k in Fin[terms]) - sum(term[k] for k in Fin[kept]))
+    <= abs(term[kept])
+):
+    """A sum cut after the first kept terms is off by at most the first term left out,
+    divided by 1 - q, if from there on each term is at most q times the one before
+    (Mathlib: Finset.abs_sum_le_sum_abs, by induction on terms).
+
+    The bound does not depend on how many terms there are, so it also holds for the value
+    of an infinite series whose terms go on like this. Exact numbers, no rounding.
+    """
+
+
+@claim
 def sum_of_a_constant(c: Real, n: Nat) -> sum(c for k in Fin[n]) == n * c:
     """n terms that are all c add up to n times c (Mathlib: Finset.sum_const)."""
 
@@ -363,7 +388,7 @@ def fiber_exchange(n: Nat, m: Nat, c: Fn[Fin[n], Fin[m]], y: Fn[Fin[n], Real]) -
 
 # {{{ recurrences that run downward
 
-# All three are about y[n - 1] = a[n] * y[n] - b[n] * y[n + 1], for n from N down to 1.
+# All are about y[n - 1] = a[n] * y[n] - b[n] * y[n + 1], for n from N down to 1.
 
 
 @claim
@@ -456,6 +481,75 @@ def rescaled_recurrence(
     (Mathlib: linear_combination, by induction on n).
 
     The scale may move at every step, for example to keep the numbers of a loop in range.
+    """
+
+
+@claim
+def downward_recurrence_rounding(
+    N: Nat,
+    eps: Real,
+    a: Fn[Nat, Real],
+    b: Fn[Nat, Real],
+    g: Fn[Nat, Real],
+    y: Fn[Nat, Real],
+    c: Fn[Nat, Real],
+    size: Fn[Nat, Real],
+    v: Fn[Nat, Real],
+    exact: all(y[n] == g[n] + a[n + 1] * y[n + 1] - b[n + 1] * y[n + 2] for n in Fin[N]),
+    starts: (c[N] == y[N]) & (c[N + 1] == y[N + 1]),
+    rounded: all(
+        abs(c[n] - (g[n] + a[n + 1] * c[n + 1] - b[n + 1] * c[n + 2])) <= eps * size[n]
+        for n in Fin[N]
+    ),
+    sizes: all(
+        size[n] == abs(g[n]) + abs(a[n + 1] * c[n + 1]) + abs(b[n + 1] * c[n + 2])
+        for n in Fin[N]
+    ),
+    rises: (v[0] == 0)
+    & (v[1] == 1)
+    & all(v[n + 2] == a[n + 1] * v[n + 1] - b[n] * v[n] for n in Fin[N]),
+) -> abs(c[0] - y[0]) <= eps * sum(abs(v[n + 1]) * size[n] for n in Fin[N]):
+    """How far rounding moves y[0], when every step of a downward recurrence is off by at
+    most eps times the size of its terms (Mathlib: abs_add_le, by induction on n).
+
+    y is exact and c is what the loop computes. The error made at step n reaches y[0]
+    times v[n + 1], which you compute upward, as in downward_recurrence_tail. With g == 0
+    this is Miller's loop, and with the coefficients of a sum in g it is Clenshaw's. An
+    upward loop is the same loop with the index counted from the top.
+
+    The model of rounding is the condition rounded, and nothing else: real numbers c with
+    that error in each step. It allows for cancellation, because size adds the terms
+    without their signs. If each product, sum and difference is off by at most u times its
+    exact value, eps == (1 + u)**3 - 1 will do. Underflow is not in the model. See Elliott
+    (1968, J. Austral. Math. Soc. 8, 213) for Clenshaw's sum.
+    """
+
+
+@claim
+def downward_recurrence_divisor(
+    N: Nat,
+    a: Fn[Nat, Real],
+    b: Fn[Nat, Real],
+    t: Fn[Nat, Real],
+    A: Fn[Nat, Real],
+    B: Fn[Nat, Real],
+    low: Fn[Nat, Real],
+    computed: all(t[n] == a[n + 1] * t[n + 1] - b[n + 1] * t[n + 2] for n in Fin[N]),
+    starts: (t[N] == 1) & (t[N + 1] == 0),
+    steps: all(
+        (abs(a[n + 1]) >= A[n + 1]) & (abs(b[n + 1]) <= B[n + 1]) for n in Fin[N]
+    ),
+    lowest: (low[N] == 1)
+    & (low[N + 1] == 0)
+    & all(low[n] <= A[n + 1] * low[n + 1] - B[n + 1] * low[n + 2] for n in Fin[N]),
+    positive: all(low[n] > 0 for n in Fin[N]),
+) -> all(abs(t[n]) >= low[n] for n in Fin[N + 1]):
+    """A lower bound for the divisor t[0] of Miller's method: run the loop once with a
+    bound below the size of a and one above the size of b. It holds if that stays positive
+    (Mathlib: abs_sub_abs_le_abs_sub, le_of_mul_le_mul_right, by induction on n).
+
+    One run of low serves every a and b within the bounds A and B. If A >= 1 + B at every
+    step, low == 1 meets the condition at every n up to N. Exact numbers, no rounding.
     """
 
 

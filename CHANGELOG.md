@@ -6,6 +6,15 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Where a series can be cut**: `rest_of_a_series` in `lanky.known` bounds what the terms
+  left out add up to by the first of them (#288). `examples/spherical_bessel.py` uses it:
+  up to `x = 1/100`, three terms of the scaled spherical Bessel functions are within
+  `4e-16`, for every order at once.
+- **What rounding does to a three-term recurrence**: `downward_recurrence_rounding` bounds
+  the error of the last value by a sum you can compute, for Miller's loop and for
+  Clenshaw's sum. It is about real numbers with a stated error in each step.
+  `downward_recurrence_divisor` is a lower bound for the number Miller's method divides by
+  (#289).
 - **`lanky check` names a repair in its plain line**, after it has tried it: `pred is false: it
   breaks at n = 0. Add n > 0: then it is true at all 200 points tried here.` The repair is a
   missing hypothesis or a condition of the file. One that does not help is not named, and nor
