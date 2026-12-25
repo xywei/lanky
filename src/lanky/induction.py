@@ -16,15 +16,13 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky import cas as _cas
 from lanky._term_ops import application_spine as _spine
 from lanky._term_ops import unrefined as _unrefined
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
-    Abs,
     Comparison,
-    Elementary,
     Exists,
-    Extremum,
     Forall,
     Sum,
     Var,
@@ -197,24 +195,20 @@ def substitute_domain(domain: Any, values: Mapping[str, Any]) -> Any:
 # }}}
 
 
-# {{{ the algebra, in sympy
+# {{{ the algebra, via lanky.cas
 
 
 class _Unsupported(Exception):
-    """A term the search cannot read as an expression in sympy."""
+    """A term the search cannot read as an expression in the CAS backend."""
 
 
 def _sympy() -> Any | None:
-    """sympy, or ``None`` where it is not installed."""
-    try:
-        import sympy
-    except ImportError:
-        return None
-    return sympy
+    """Return the optional CAS backend module, or ``None`` when unavailable."""
+    return _cas.optional_sympy()
 
 
 class _Algebra:
-    """Terms of a case as sympy expressions, family applications (and optionally sums) as atoms."""
+    """Terms of a case as CAS expressions, family applications (and optionally sums) as atoms."""
 
     def __init__(self, sympy: Any, case: Case, sums: bool = False) -> None:
         self.sympy = sympy
@@ -230,7 +224,7 @@ class _Algebra:
         for term, atom in self.atoms:
             if same(term, expr):
                 return atom
-        atom = self.sympy.Function(f"_sum{len(self.atoms)}")()
+        atom = _cas.make_function(f"_sum{len(self.atoms)}")()
         self.atoms.append((expr, atom))
         return atom
 
@@ -244,62 +238,45 @@ class _Algebra:
         return self._make(var.name, sort, dummy=True)
 
     def _make(self, name: str, sort: Any, dummy: bool = False) -> Any:
-        make = self.sympy.Dummy if dummy else self.sympy.Symbol
         base = _unrefined(sort)
         if isinstance(base, FinType) or (isinstance(base, Sort) and base.name in ("Nat", "Int")):
-            return make(name, integer=True)
+            return _cas.make_symbol(name, dummy=dummy, integer=True)
         if isinstance(base, Sort) and base.name == "Real":
-            return make(name, real=True)
-        return make(name)
+            return _cas.make_symbol(name, dummy=dummy, real=True)
+        return _cas.make_symbol(name, dummy=dummy)
 
     def convert(self, expr: Any, scope: Mapping[str, Any]) -> Any:
-        from lanky.cas import _ELEMENTARY_NAMES, Untranslatable
-        from lanky.cas import _number as cas_number
+        def _resolve_var(node: prim.Variable) -> Any:
+            if node.name in scope:
+                return scope[node.name]
+            if node.name in self.case.families:
+                raise _cas.Untranslatable(f"the family {node.name} is used without being applied")
+            return self.symbol(node.name)
 
-        sympy = self.sympy
-        if isinstance(expr, bool):
-            raise _Unsupported(f"{expr} is a truth value")
-        if isinstance(expr, prim.Variable):
-            if expr.name in scope:
-                return scope[expr.name]
-            if expr.name in self.case.families:
-                raise _Unsupported(f"the family {expr.name} is used without being applied")
-            return self.symbol(expr.name)
-        if isinstance(expr, numbers.Number):
-            try:
-                return cas_number(expr, sympy)
-            except Untranslatable as exc:
-                raise _Unsupported(str(exc)) from exc
-        if isinstance(expr, prim.Call | prim.Subscript):
-            spine = _spine(expr)
+        def _resolve_app(node: prim.Call | prim.Subscript) -> Any:
+            spine = _spine(node)
             if spine is None or spine[0] not in self.case.families:
-                raise _Unsupported("an application of something that is not a family")
+                raise _cas.Untranslatable("an application of something that is not a family")
             name, arguments = spine
             function = self.functions.get(name)
             if function is None:
-                function = self.functions[name] = sympy.Function(name)
+                function = self.functions[name] = _cas.make_function(name)
             return function(*(self.convert(argument, scope) for argument in arguments))
-        if isinstance(expr, prim.Sum):
-            return sympy.Add(*(self.convert(child, scope) for child in expr.children))
-        if isinstance(expr, prim.Product):
-            return sympy.Mul(*(self.convert(child, scope) for child in expr.children))
-        if isinstance(expr, prim.Quotient):
-            return self.convert(expr.numerator, scope) / self.convert(expr.denominator, scope)
-        if isinstance(expr, prim.Power):
-            return sympy.Pow(self.convert(expr.base, scope), self.convert(expr.exponent, scope))
-        if isinstance(expr, Elementary):
-            attr = _ELEMENTARY_NAMES.get(expr.function)
-            if attr is None:
-                raise _Unsupported(f"the function {expr.function}")
-            return getattr(sympy, attr)(self.convert(expr.argument, scope))
-        if isinstance(expr, Abs):
-            return sympy.Abs(self.convert(expr.operand, scope))
-        if isinstance(expr, Extremum):
-            arguments = [self.convert(argument, scope) for argument in expr.arguments]
-            return (sympy.Max if expr.function == "max" else sympy.Min)(*arguments)
-        if self.sums and isinstance(expr, Sum):
-            return self._sum_atom(expr)
-        raise _Unsupported(f"a {type(expr).__name__}")
+
+        def _resolve_other(node: Any) -> Any:
+            if self.sums and isinstance(node, Sum):
+                return self._sum_atom(node)
+            raise _cas.Untranslatable(f"a {type(node).__name__}")
+
+        try:
+            return _cas.lower_expr(
+                expr,
+                resolve_var=_resolve_var,
+                resolve_app=_resolve_app,
+                resolve_other=_resolve_other,
+            )
+        except _cas.Untranslatable as exc:
+            raise _Unsupported(str(exc)) from exc
 
     def side(self, equation: Any, scope: Mapping[str, Any]) -> Any:
         """Equation as ``left - right`` with sum-exponent powers split."""
@@ -307,12 +284,10 @@ class _Algebra:
         return _split_powers(self.sympy, difference)
 
     def applications(self, expr: Any) -> set[Any]:
-        return {atom for atom in expr.atoms(self.sympy.core.function.AppliedUndef)}
+        return _cas.applied_undef_atoms(expr)
 
     def back(self, expr: Any) -> Any:
-        """Convert a sympy expression over the case's names back to a lanky term."""
-        from lanky.cas import from_sympy
-
+        """Convert a CAS expression over the case's names back to a lanky term."""
         variables: dict[str, Any] = {name: Var(name) for name in self.case.variables}
         if self.atoms:
             taken = set(variables) | {str(symbol) for symbol in expr.free_symbols}
@@ -323,10 +298,10 @@ class _Algebra:
                     index += 1
                 name = f"_sum{index}"
                 taken.add(name)
-                marks[atom] = self.sympy.Symbol(name)
+                marks[atom] = _cas.make_symbol(name)
                 variables[name] = term
             expr = expr.xreplace(marks)
-        return _numbers_last(from_sympy(expr, variables))
+        return _numbers_last(_cas.from_sympy(expr, variables))
 
 
 def _numbers_last(term: Any) -> Any:
@@ -353,7 +328,8 @@ def _numbers_last(term: Any) -> Any:
 
 
 def _split_powers(sympy: Any, expr: Any) -> Any:
-    return sympy.expand(
+    del sympy
+    return _cas.expand_expr(
         expr,
         power_exp=True,
         force=True,
@@ -374,16 +350,14 @@ def _split_powers(sympy: Any, expr: Any) -> Any:
 
 def _extreme(sympy: Any, expr: Any, bounds: Mapping[Any, tuple[Any, Any]], largest: bool) -> Any:
     """Largest (or smallest) value of an affine expression within ``bounds``, or ``None``."""
-    expr = sympy.expand(expr)
+    del sympy
+    expr = _cas.expand_expr(expr)
     for _ in range(16):
         free = sorted(expr.free_symbols, key=str)
         if not free:
             return expr
-        try:
-            polynomial = sympy.Poly(expr, *free)
-        except sympy.PolynomialError:
-            return None
-        if polynomial.total_degree() > 1:
+        polynomial = _cas.affine_poly(expr, free)
+        if polynomial is None:
             return None
         symbol = free[0]
         coefficient = polynomial.coeff_monomial(symbol)
@@ -396,13 +370,12 @@ def _extreme(sympy: Any, expr: Any, bounds: Mapping[Any, tuple[Any, Any]], large
         bound = upper if (coefficient > 0) == largest else lower
         if bound is None:
             return None
-        expr = sympy.expand(expr.subs(symbol, bound))
+        expr = _cas.expand_expr(expr.subs(symbol, bound))
     return None
 
 
 def _known(algebra: _Algebra, facts: Any) -> list[Any]:
     """Integer affine inequalities ``e <= 0`` extracted from ``facts``."""
-    sympy = algebra.sympy
     out: list[Any] = []
     for fact in facts:
         if not isinstance(fact, prim.Comparison):
@@ -411,7 +384,7 @@ def _known(algebra: _Algebra, facts: Any) -> list[Any]:
             difference = algebra.convert(fact.left, {}) - algebra.convert(fact.right, {})
         except _Unsupported:
             continue
-        if difference.atoms(sympy.core.function.AppliedUndef) or not difference.is_integer:
+        if _cas.applied_undef_atoms(difference) or not difference.is_integer:
             continue
         if fact.operator == "<=":
             out.append(difference)
@@ -430,9 +403,10 @@ def _at_most(sympy: Any, expr: Any, limit: int, bounds: Any, known: list[Any]) -
     """Whether ``expr <= limit`` follows from ``bounds`` and at most two ``known`` facts."""
     from itertools import combinations
 
+    zero = _cas.make_integer(0)
     for count in range(min(2, len(known)) + 1):
         for chosen in combinations(known, count):
-            rest = expr - sum(chosen, sympy.Integer(0))
+            rest = expr - sum(chosen, zero)
             highest = _extreme(sympy, rest, bounds, largest=True)
             if highest is not None and highest.is_number and highest <= limit:
                 return True
@@ -461,10 +435,10 @@ def _implied(
         difference = algebra.convert(guard.left, scope) - algebra.convert(guard.right, scope)
     except _Unsupported:
         return False
-    if difference.atoms(sympy.core.function.AppliedUndef):
+    if _cas.applied_undef_atoms(difference):
         return False
     if guard.operator == "==":
-        return sympy.expand(difference) == 0
+        return bool(_cas.expand_expr(difference) == 0)
     # between integers a strict inequality is one by at least 1
     gap = 1 if difference.is_integer else 0
     # the facts are about integers, and help with an integer guard alone
@@ -566,25 +540,23 @@ def positive_guard_splits(case: Case, indices: set[str]) -> Iterator[tuple[Any, 
 
 def _unify(sympy: Any, pattern: Any, atom: Any, unknowns: list[Any]) -> dict[Any, Any] | None:
     """Integer values of ``unknowns`` unifying family application ``pattern`` with ``atom``."""
+    del sympy
     if pattern.func != atom.func or len(pattern.args) != len(atom.args):
         return None
     equations = [
-        sympy.expand(left - right) for left, right in zip(pattern.args, atom.args, strict=True)
+        _cas.expand_expr(left - right) for left, right in zip(pattern.args, atom.args, strict=True)
     ]
     equations = [equation for equation in equations if equation != 0]
     present = [unknown for unknown in unknowns if any(e.has(unknown) for e in equations)]
     if not present:
         return {} if not equations else None
-    try:
-        solutions = sympy.linsolve(equations, present)
-    except (ValueError, TypeError, NotImplementedError, sympy.PolynomialError):
-        return None
-    if not isinstance(solutions, sympy.FiniteSet) or len(solutions) != 1:
+    solutions = _cas.solve_linear(equations, present)
+    if solutions is None or len(solutions) != 1:
         return None
     (solution,) = solutions
     values = dict(zip(present, solution, strict=True))
     for value in values.values():
-        # sympy reads an integer combination of integer symbols as an integer
+        # CAS reads an integer combination of integer symbols as an integer
         if value.free_symbols & set(present) or value.is_integer is not True:
             return None
     return values
@@ -592,23 +564,25 @@ def _unify(sympy: Any, pattern: Any, atom: Any, unknowns: list[Any]) -> dict[Any
 
 def _linear(sympy: Any, side: Any, atoms: list[Any]) -> tuple[list[Any], Any] | None:
     """``side`` as its coefficient on each atom and its constant term, or ``None`` if not linear."""
-    marks = [sympy.Dummy(f"atom{index}") for index in range(len(atoms))]
+    marks = [_cas.make_symbol(f"atom{index}", dummy=True) for index in range(len(atoms))]
     replaced = side.xreplace(dict(zip(atoms, marks, strict=True)))
-    if replaced.atoms(sympy.core.function.AppliedUndef):
+    if _cas.applied_undef_atoms(replaced):
         return None
     coefficients = []
     for mark in marks:
-        coefficient = sympy.diff(replaced, mark)
-        if any(sympy.simplify(sympy.diff(coefficient, other)) != 0 for other in marks):
+        coefficient = _cas.diff_expr(replaced, mark)
+        if any(_cas.simplify_expr(_cas.diff_expr(coefficient, other)) != 0 for other in marks):
             return None
-        coefficients.append(_split_powers(sympy, sympy.simplify(coefficient)))
-    constant = _split_powers(sympy, sympy.simplify(replaced.subs({mark: 0 for mark in marks})))
+        coefficients.append(_split_powers(sympy, _cas.simplify_expr(coefficient)))
+    constant = _split_powers(
+        sympy, _cas.simplify_expr(replaced.subs({mark: 0 for mark in marks}))
+    )
     return coefficients, constant
 
 
 def _solve(sympy: Any, goal: Any, instances: list[_Instance]) -> list[Any] | None:
     """Multipliers whose linear combination of ``instances`` equals ``goal``, or ``None``."""
-    found = set(goal.atoms(sympy.core.function.AppliedUndef))
+    found = _cas.applied_undef_atoms(goal)
     for instance in instances:
         found |= instance.atoms
     atoms = sorted(found, key=str)
@@ -621,26 +595,23 @@ def _solve(sympy: Any, goal: Any, instances: list[_Instance]) -> list[Any] | Non
         if form is None:
             return None
         forms.append(form)
-    unknowns = [sympy.Dummy(f"mu{index}") for index in range(len(instances))]
+    unknowns = [_cas.make_symbol(f"mu{index}", dummy=True) for index in range(len(instances))]
     pairs = list(zip(unknowns, forms, strict=True))
-    zero = sympy.Integer(0)
+    zero = _cas.make_integer(0)
     equations = [
         target[0][position] - sum((mu * form[0][position] for mu, form in pairs), zero)
         for position in range(len(atoms))
     ]
     equations.append(target[1] - sum((mu * form[1] for mu, form in pairs), zero))
-    equations = [equation for equation in equations if sympy.simplify(equation) != 0]
+    equations = [equation for equation in equations if _cas.simplify_expr(equation) != 0]
     if not equations:
-        return [sympy.Integer(0)] * len(instances)
-    try:
-        solutions = sympy.linsolve(equations, unknowns)
-    except (ValueError, TypeError, NotImplementedError):
+        return [zero] * len(instances)
+    solutions = _cas.solve_linear(equations, unknowns)
+    if not solutions:
         return None
-    if not isinstance(solutions, sympy.FiniteSet) or len(solutions) == 0:
-        return None
-    solution = next(iter(solutions))
+    solution = solutions[0]
     free = {unknown: 0 for unknown in unknowns}
-    multipliers = [sympy.factor(sympy.simplify(value.subs(free))) for value in solution]
+    multipliers = [_cas.factor_expr(_cas.simplify_expr(value.subs(free))) for value in solution]
     combined = zip(multipliers, instances, strict=True)
     residual = goal - sum((multiplier * instance.side for multiplier, instance in combined), zero)
     if not _vanishes(sympy, residual):
@@ -648,18 +619,19 @@ def _solve(sympy: Any, goal: Any, instances: list[_Instance]) -> list[Any] | Non
     return multipliers
 
 
-#: How many points :func:`_vanishes` evaluates a residual at, where sympy's
+#: How many points :func:`_vanishes` evaluates a residual at, where CAS
 #: ``simplify`` does not take it to zero.
 _POINTS = 4
 
 
 def _vanishes(sympy: Any, residual: Any) -> bool:
     """Check whether ``residual`` simplifies to zero or vanishes at ``_POINTS`` exact points."""
-    if sympy.simplify(_split_powers(sympy, residual)) == 0:
+    if _cas.simplify_expr(_split_powers(sympy, residual)) == 0:
         return True
-    applications = sorted(residual.atoms(sympy.core.function.AppliedUndef), key=str)
+    applications = sorted(_cas.applied_undef_atoms(residual), key=str)
     marks = {
-        application: sympy.Dummy(f"atom{index}") for index, application in enumerate(applications)
+        application: _cas.make_symbol(f"atom{index}", dummy=True)
+        for index, application in enumerate(applications)
     }
     flat = residual.xreplace(marks)
     symbols = sorted(flat.free_symbols, key=str)
@@ -668,13 +640,13 @@ def _vanishes(sympy: Any, residual: Any) -> bool:
         values = {}
         for place, symbol in enumerate(symbols):
             if symbol.is_integer:
-                values[symbol] = sympy.Integer(2 + (3 * attempt + place) % 7)
+                values[symbol] = _cas.make_integer(2 + (3 * attempt + place) % 7)
             else:
-                values[symbol] = sympy.Rational(
+                values[symbol] = _cas.make_rational(
                     3 + (5 * attempt + 2 * place) % 11, 2 + (attempt + place) % 5
                 )
-        value = sympy.simplify(flat.xreplace(values))
-        if value.has(sympy.zoo, sympy.nan, sympy.oo):
+        value = _cas.simplify_expr(flat.xreplace(values))
+        if not _cas.is_finite_expr(value):
             continue
         if value != 0:
             return False
@@ -701,7 +673,7 @@ def find_certificate(case: Case) -> tuple[Use, ...] | None:
         found = _patterns(algebra, lemma)
         if found is not None:
             patterns.append((lemma, *found))
-    # sorted wherever sympy hands back a set, so that a search is the same every time
+    # sorted wherever CAS hands back a set, so that a search is the same every time
     frontier = sorted(algebra.applications(goal), key=str)
     known = set(frontier)
     instances: list[_Instance] = []
@@ -715,7 +687,7 @@ def find_certificate(case: Case) -> tuple[Use, ...] | None:
                     values = _unify(sympy, pattern, atom, unknowns)
                     if values is None or len(values) != len(unknowns):
                         continue
-                    ordered = tuple(sympy.expand(values[unknown]) for unknown in unknowns)
+                    ordered = tuple(_cas.expand_expr(values[unknown]) for unknown in unknowns)
                     key = (lemma.name, ordered)
                     if key in seen:
                         continue

@@ -16,15 +16,13 @@ from typing import Any
 
 import pymbolic.primitives as prim
 
+from lanky import cas as _cas
 from lanky._term_ops import application_spine_or_empty as _application
 from lanky._term_ops import fresh_name
 from lanky.induction import substitute, substitute_domain
 from lanky.prelude import FinType
 from lanky.terms import (
-    Abs,
-    Elementary,
     Exists,
-    Extremum,
     Forall,
     Product,
     Quotient,
@@ -172,22 +170,20 @@ def _same(left: Any, right: Any) -> bool | None:
     """Whether two summands are equal up to ``ring``; ``None`` where that cannot be told."""
     if sorted(_factors(left)) == sorted(_factors(right)):
         return True
-    try:
-        import sympy
-    except ImportError:
+    if not _cas.is_available():
         return None
     functions: dict[str, Any] = {}
     try:
-        difference = _to_sympy(sympy, left, functions) - _to_sympy(sympy, right, functions)
+        difference = _to_cas(left, functions) - _to_cas(right, functions)
     except _Unreadable:
         return None
-    if sympy.expand(difference) == 0:
+    if _cas.expand_expr(difference) == 0:
         return True
     # a normal form for rational functions, and cheap: simplify, tried for
     # each of up to MAX_SUMS! orders of a claim that is false, was not
     try:
-        return bool(sympy.cancel(difference) == 0)
-    except (TypeError, ValueError, NotImplementedError):  # pragma: no cover - sympy's own limits
+        return bool(_cas.cancel_expr(difference) == 0)
+    except (TypeError, ValueError, NotImplementedError):  # pragma: no cover - CAS limits
         return None
 
 
@@ -210,52 +206,23 @@ def _factors(expr: Any) -> list[str]:
 
 
 class _Unreadable(Exception):
-    """A summand :func:`_to_sympy` cannot read."""
+    """A summand :func:`_to_cas` cannot read."""
 
 
-def _to_sympy(sympy: Any, expr: Any, functions: dict[str, Any]) -> Any:
-    """A summand as a sympy expression: a family's application is an undefined function's."""
-    from lanky.cas import _ELEMENTARY_NAMES, Untranslatable
-    from lanky.cas import _number as cas_number
+def _to_cas(expr: Any, functions: dict[str, Any]) -> Any:
+    """A summand as a CAS expression: a family's application is an undefined function's."""
 
-    if isinstance(expr, bool):
-        raise _Unreadable("a truth value")
-    if isinstance(expr, prim.Variable):
-        return sympy.Symbol(expr.name)
-    if isinstance(expr, numbers.Number):
-        try:
-            return cas_number(expr, sympy)
-        except Untranslatable as exc:
-            raise _Unreadable(str(exc)) from exc
-    if isinstance(expr, prim.Call | prim.Subscript):
-        head, arguments = _application(expr)
+    def _resolve_app(node: prim.Call | prim.Subscript) -> Any:
+        head, arguments = _application(node)
         if head is None:
-            raise _Unreadable("an application of something that is not a family")
-        function = functions.setdefault(head, sympy.Function(head))
-        return function(*(_to_sympy(sympy, argument, functions) for argument in arguments))
-    if isinstance(expr, prim.Sum):
-        return sympy.Add(*(_to_sympy(sympy, child, functions) for child in expr.children))
-    if isinstance(expr, prim.Product):
-        return sympy.Mul(*(_to_sympy(sympy, child, functions) for child in expr.children))
-    if isinstance(expr, prim.Quotient):
-        return _to_sympy(sympy, expr.numerator, functions) / _to_sympy(
-            sympy, expr.denominator, functions
-        )
-    if isinstance(expr, prim.Power):
-        return sympy.Pow(
-            _to_sympy(sympy, expr.base, functions), _to_sympy(sympy, expr.exponent, functions)
-        )
-    if isinstance(expr, Elementary):
-        attr = _ELEMENTARY_NAMES.get(expr.function)
-        if attr is None:
-            raise _Unreadable(f"the function {expr.function}")
-        return getattr(sympy, attr)(_to_sympy(sympy, expr.argument, functions))
-    if isinstance(expr, Abs):
-        return sympy.Abs(_to_sympy(sympy, expr.operand, functions))
-    if isinstance(expr, Extremum):
-        arguments = [_to_sympy(sympy, argument, functions) for argument in expr.arguments]
-        return (sympy.Max if expr.function == "max" else sympy.Min)(*arguments)
-    raise _Unreadable(type(expr).__name__)
+            raise _cas.Untranslatable("an application of something that is not a family")
+        function = functions.setdefault(head, _cas.make_function(head))
+        return function(*(_to_cas(argument, functions) for argument in arguments))
+
+    try:
+        return _cas.lower_expr(expr, resolve_app=_resolve_app)
+    except _cas.Untranslatable as exc:
+        raise _Unreadable(str(exc)) from exc
 
 
 def mentioned(expr: Any, found: set[str] | None = None) -> set[str]:

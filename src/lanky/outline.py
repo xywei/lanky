@@ -551,11 +551,12 @@ def _sympy_chain(
     plan: FamilyPlan, case: Any, cited: list[tuple[str, Any]], lemmas: Mapping[str, Any]
 ) -> list[tuple[str, str]] | None:
     """The links of a case's chain, each term in the claim's names, with its reason."""
-    from lanky.cas import sympy_module
+    from lanky import cas as _cas
     from lanky.induction import _Algebra
 
-    sympy = sympy_module()
-    algebra = _Algebra(sympy, case)
+    if not _cas.is_available():
+        return None
+    algebra = _Algebra(None, case)
     goal = case.goal
     current = algebra.convert(goal.left, {})
     right = algebra.convert(goal.right, {})
@@ -564,14 +565,14 @@ def _sympy_chain(
         lemma = lemmas[use.lemma]
         side = algebra.side(_instance(lemma, use.arguments), {})
         multiplier = algebra.convert(use.multiplier, {})
-        current = _tidied(sympy, current - multiplier * side)
+        current = _tidied(current - multiplier * side)
         shown = None
         if multiplier not in (1, -1):
             shown = python_source(_coefficients_first(_user(plan, use.multiplier)))
         links.append((current, _reason(plan, use, text, lemma, shown)))
     if not links:
         return None
-    if sympy.simplify(current - right) != 0:
+    if _cas.simplify_expr(current - right) != 0:
         # the chain stops short of the claim: say what is left
         links.append((right, "by algebra"))
     out = []
@@ -579,37 +580,39 @@ def _sympy_chain(
         if position == len(links) - 1:
             shown_term = _user(plan, goal.right)
         else:
-            shown_term = _user(plan, _from_sympy(sympy, term))
+            shown_term = _user(plan, _from_cas(term))
         out.append((python_source(shown_term), reason))
     return out
 
 
-def _tidied(sympy: Any, expr: Any) -> Any:
+def _tidied(expr: Any) -> Any:
     """``expr`` with the coefficient of each application gathered and factored."""
-    applications = sorted(expr.atoms(sympy.core.function.AppliedUndef), key=str)
-    expanded = sympy.expand(expr)
+    from lanky import cas as _cas
+
+    applications = sorted(_cas.applied_undef_atoms(expr), key=str)
+    expanded = _cas.expand_expr(expr)
     if not applications:
-        return sympy.factor(expanded)
-    return sympy.collect(expanded, applications, func=sympy.factor)
+        return _cas.factor_expr(expanded)
+    return _cas.collect_expr(expanded, applications, func=_cas.factor_expr)
 
 
-def _from_sympy(sympy: Any, expr: Any) -> Any:
-    """A sympy expression as a lanky term, a family's application as one in brackets."""
-    from lanky.cas import from_sympy
+def _from_cas(expr: Any) -> Any:
+    """A CAS expression as a lanky term, a family's application as one in brackets."""
+    from lanky import cas as _cas
 
-    applications = sorted(expr.atoms(sympy.core.function.AppliedUndef), key=str)
+    applications = sorted(_cas.applied_undef_atoms(expr), key=str)
     marks = {
-        application: sympy.Symbol(f"_lanky_application_{index}")
+        application: _cas.make_symbol(f"_lanky_application_{index}")
         for index, application in enumerate(applications)
     }
     variables = {
         mark.name: prim.Subscript(
             Var(application.func.__name__),
-            tuple(_tidy(_from_sympy(sympy, argument)) for argument in application.args),
+            tuple(_tidy(_from_cas(argument)) for argument in application.args),
         )
         for application, mark in marks.items()
     }
-    return _coefficients_first(_tidy(from_sympy(expr.xreplace(marks), variables)))
+    return _coefficients_first(_tidy(_cas.from_sympy(expr.xreplace(marks), variables)))
 
 
 class _CoefficientsFirstRewriter(TermRewriter):

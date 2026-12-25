@@ -1,0 +1,47 @@
+"""Self-contained Lean 4 backend adapter: printer, tactics, session, cache, and oracle.
+
+Submodules are loaded lazily on attribute access so importing
+:mod:`lanky.backends.lean.printer` does not pull in the REPL session or oracle.
+"""
+
+from __future__ import annotations
+
+from importlib import import_module
+from typing import Any
+
+_SUBMODULES: dict[str, str] = {
+    "cache": "lanky.backends.lean.cache",
+    "oracle": "lanky.backends.lean.oracle",
+    "printer": "lanky.backends.lean.printer",
+    "session": "lanky.backends.lean.session",
+    "tactics": "lanky.backends.lean.tactics",
+}
+
+_EXPORTS: dict[str, tuple[str, str]] = {
+    "LeanOracle": ("lanky.backends.lean.oracle", "LeanOracle"),
+    "LeanSession": ("lanky.backends.lean.session", "LeanSession"),
+    "LeanStatement": ("lanky.backends.lean.printer", "LeanStatement"),
+    "ProofCache": ("lanky.backends.lean.cache", "ProofCache"),
+    "UnsupportedTerm": ("lanky.backends.lean.printer", "UnsupportedTerm"),
+    "claim_statement": ("lanky.backends.lean.printer", "claim_statement"),
+    "decline": ("lanky.backends.lean.oracle", "decline"),
+    "dialect": ("lanky.backends.lean.printer", "dialect"),
+    "kill_servers": ("lanky.backends.lean.session", "kill_servers"),
+    "print_lean": ("lanky.backends.lean.printer", "print_lean"),
+    "statement_of": ("lanky.backends.lean.printer", "statement_of"),
+    "tactic_ladder": ("lanky.backends.lean.tactics", "tactic_ladder"),
+    "use_certificate": ("lanky.backends.lean.oracle", "use_certificate"),
+    "use_tactic": ("lanky.backends.lean.oracle", "use_tactic"),
+}
+
+__all__ = [*_SUBMODULES, *_EXPORTS]
+
+
+def __getattr__(name: str) -> Any:
+    if name in _SUBMODULES:
+        return import_module(_SUBMODULES[name])
+    target = _EXPORTS.get(name)
+    if target is not None:
+        module_name, attr = target
+        return getattr(import_module(module_name), attr)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
