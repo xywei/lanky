@@ -25,6 +25,7 @@ A map of the repository for someone about to change it. See
 | the oracles | `src/lanky/oracles/` |
 | `lanky.check`, `check_path`, the CLI, and child-process streaming | `src/lanky/check.py`, `src/lanky/cli.py`, `src/lanky/_subproc.py` |
 | reverse-mapped proof-failure diagnostics, missing-hypothesis suggestions, and `lanky explain` | `src/lanky/diagnostics.py`, `src/lanky/explain.py` |
+| boundary fuzzing, delta counterexample shrinking, and arithmetic-safety obligation synthesis | `src/lanky/diagnose.py` |
 | written proofs: the trace, the native run, the Lean they compile to, and the report at the Python line | `src/lanky/proofs/` |
 | a family over the naturals filled in from its hypotheses, for the native run | `src/lanky/proofs/filled.py` |
 | a written proof, lanky #140's `every_box` | `examples/every_box.py` |
