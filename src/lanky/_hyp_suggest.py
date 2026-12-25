@@ -8,7 +8,8 @@ and real domain guards).
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import itertools
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
@@ -24,7 +25,7 @@ from lanky._term_ops import (
 from lanky._term_ops import (
     unrefined as _unrefined,
 )
-from lanky.ledger import Fact
+from lanky.ledger import Fact, Status
 from lanky.prelude import FinType, FnType, Refined, Sort, SumType
 from lanky.terms import (
     Elementary,
@@ -40,6 +41,7 @@ from lanky.terms import (
 
 __all__ = [
     "HypothesisSuggestion",
+    "checked_repair",
     "suggest_missing_hypotheses",
 ]
 
@@ -266,6 +268,148 @@ def suggest_missing_hypotheses(
     _suggest_domain_guards(term, goal_scope, known_in_goal, add)
 
     return suggestions
+
+
+# {{{ a repair that was seen to help
+
+#: How many missing hypotheses are tried, alone and then two at a time.
+_TRIED = 4
+
+
+def checked_repair(fact: Fact, claim: Any, conditions: Sequence[Any] = ()) -> str:
+    """One sentence with a hypothesis or a condition that mends ``fact``; empty for none.
+
+    Each candidate is tried before it is named. A false claim has to hold at every point drawn
+    with it; an open one has to be decided with it, or to have a value at every point drawn.
+    """
+    refuted = fact.status is Status.REFUTED and fact.decided_by == "property-test"
+    open_ = fact.status is Status.TESTED and fact.provenance.get("undecided")
+    if not (refuted or open_) or not isinstance(fact.term, Forall):
+        return ""
+    try:
+        if refuted:
+            named = _mending_condition(claim, conditions)
+            if named:
+                return named
+        for props in _candidates(fact):
+            said = _mends(fact, props, refuted)
+            if said:
+                return f"Add {' and '.join(map(render, props))}: {said}."
+    except Exception:  # noqa: BLE001 - a repair that cannot be tried is not named
+        return ""
+    return ""
+
+
+def _candidates(fact: Fact) -> Iterator[tuple[Any, ...]]:
+    """The hypotheses worth trying, as terms: each alone, then each two together."""
+    from lanky.terms import BUILTIN_OVERRIDES, Scope, _compiled, structurally_equal
+
+    names = [var.name for var, _ in fact.term.binders]
+    goals = list(conjuncts(fact.term.body))
+    found: list[Any] = []
+    for entry in suggest_missing_hypotheses(fact):
+        if entry.kind in ("written_proof_fix", "condition"):
+            continue
+        texts = [entry.expression]
+        if entry.kind == "nonzero_divisor":
+            texts.append(entry.expression.removesuffix("!= 0") + "> 0")
+        for text in texts:
+            try:
+                scope = Scope({**BUILTIN_OVERRIDES, **{name: Var(name) for name in names}})
+                prop = eval(_compiled(text), scope, None)
+            except Exception:  # noqa: BLE001 - a text for the reader, and no hypothesis
+                continue
+            if (
+                isinstance(prop, prim.ExpressionNode)
+                and free_variables(prop) <= set(names)
+                # the claim itself, as its own hypothesis, mends every claim
+                and not any(structurally_equal(prop, goal) for goal in goals)
+                and render(prop) not in map(render, found)
+            ):
+                found.append(prop)
+    # x > 0 and y > 0 before x*y > 0
+    found.sort(key=lambda prop: sorted(map(names.index, free_variables(prop))))
+    found.sort(key=lambda prop: len(free_variables(prop)))
+    found = found[:_TRIED]
+    for count in (1, 2):
+        yield from itertools.combinations(found, count)
+
+
+def _mends(fact: Fact, props: Sequence[Any], refuted: bool) -> str:
+    """What was seen with ``props`` assumed as well; empty where they do not help."""
+    from dataclasses import replace
+
+    from lanky.oracles.polynomials import PolynomialOracle
+    from lanky.testing import check
+
+    variables = [(var.name, sort) for var, sort in fact.term.binders]
+    hypotheses = [*conjuncts(fact.term.guard), *props]
+    if not refuted:
+        guard = hypotheses[0] if len(hypotheses) == 1 else prim.LogicalAnd(tuple(hypotheses))
+        assumed = replace(fact, term=Forall(fact.term.binders, fact.term.body, guard))
+        oracle = PolynomialOracle()
+        decided = oracle.establish(assumed) if oracle.can_establish(assumed) else None
+        if decided is not None and decided.status is Status.DECIDED:
+            return "then exact algebra decides it"
+    report = check(variables, hypotheses, fact.term.body)
+    if not _solid(report) or (not refuted and report.undecided):
+        return ""
+    if refuted:
+        return f"then it is true at all {report.valid} points tried here"
+    if not _has_no_value_somewhere(fact):
+        return ""
+    them = "it" if len(props) == 1 else "them"
+    return f"without {them}, the claim has no value at some points"
+
+
+def _has_no_value_somewhere(fact: Fact) -> bool:
+    """Whether a point drawn has no value, such as ``1 / 0``: a draw can be open otherwise."""
+    from lanky.terms import UndefinedValue, evaluate, exact_reading
+    from lanky.testing import valid_draws
+
+    variables = [(var.name, sort) for var, sort in fact.term.binders]
+    with exact_reading():
+        for context in valid_draws(variables, conjuncts(fact.term.guard)):
+            try:
+                evaluate(fact.term.body, context)
+            except (ZeroDivisionError, UndefinedValue):
+                return True
+            except Exception:  # noqa: BLE001 - open for another reason
+                continue
+    return False
+
+
+def _solid(report: Any) -> bool:
+    """Whether a run held at enough points that reached the claim to say so."""
+    return bool(report.ok and report.valid and not report.reason and report.goal_reached != 0)
+
+
+def _mending_condition(claim: Any, conditions: Sequence[Any]) -> str:
+    """The first condition of the file under which the false claim held at every point drawn."""
+    from lanky.conditions import suggested_conditions, with_clause
+    from lanky.testing import check
+
+    for found in conditions:
+        if not suggested_conditions(claim, [found]):
+            continue
+        variables, hypotheses, goal = dict(claim.variables), [], claim.goal
+        hypotheses += [prop for _, prop in claim.hypotheses]
+        while isinstance(goal, Forall):
+            variables |= {var.name: domain for var, domain in goal.binders}
+            hypotheses += conjuncts(goal.guard)
+            goal = goal.body
+        variables |= dict(found.variables)
+        hypotheses += [prop for _, prop in found.hypotheses]
+        report = check(list(variables.items()), hypotheses, goal)
+        if _solid(report):
+            return (
+                f"Put it under with {with_clause(found)}: "
+                f"then it is true at all {report.valid} points tried here."
+            )
+    return ""
+
+
+# }}}
 
 
 class _KnownFacts:
