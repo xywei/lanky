@@ -155,6 +155,7 @@ def test_a_divisor_has_to_be_known_not_to_be_zero() -> None:
         (x**2, x != 0, Complex), (2 * x - 2 * y, x != y, Real), (x - y, y > x, Real),
         (x + y, (x > 0) & (y >= 0), Real), (x + 1, None, Nat), (x + 2 * y, x + 2 * y >= 5, Real),
         (x / y, (x != 0) & (y != 0), Real), (1 + 1 / x, (x > 0) & (1 + 1 / x != 0), Real),
+        (x, x == 1, Real),
     ],
 )
 def test_what_shows_a_divisor_is_not_zero(divisor, guard, sort) -> None:
@@ -167,7 +168,7 @@ def test_what_shows_a_divisor_is_not_zero(divisor, guard, sort) -> None:
     ("divisor", "guard", "sort"),
     [
         (x, x >= 0, Real), (x, x > -1, Real), (x, x <= 0, Real), (x, x != 1, Real), (x, None, Nat),
-        (x, x == 1, Real), (x + y, (x != 0) & (y != 0), Real), (x - 1, None, Nat),
+        (x, x == 0, Real), (x + y, (x != 0) & (y != 0), Real), (x - 1, None, Nat),
         (x + y, (x >= 0) & (y >= 0), Real), (x - y, (x > 0) & (y > 0), Real),
         (x, (x != 0) | (y != 0), Real), (x + 1, x != 0, Complex), (x, x + y > 0, Real),
         (x + 1, x < 5, Real), (x, x < 1, Real),
@@ -223,7 +224,11 @@ def test_integer_division_of_fixed_numbers_rounds_down_as_python_does() -> None:
 
 
 def test_an_assumption_the_identity_needs_is_not_used_and_said() -> None:
-    said = ask(x**2 == y**2, x == y, x=Real, y=Real)
+    # An equational hypothesis that implies the identity IS decided (#287)
+    decided = ask(x**2 == y**2, x == y, x=Real, y=Real)
+    assert decided is not None and decided.status is Status.DECIDED
+    # An inequality assumption that the polynomial oracle cannot discharge is still declined
+    said = ask(x**2 == y**2, x <= y, x=Real, y=Real)
     assert said.status is Status.ASSUMED
     assert said.provenance["declined"] == (
         "polynomials: the sides of x**2 == y**2 differ by x**2 - y**2, and only an assumption "

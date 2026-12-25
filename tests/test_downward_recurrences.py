@@ -17,10 +17,16 @@ from lanky import ConditionNotMet, claim
 from lanky.known import (
     downward_recurrence_divisor,
     downward_recurrence_rounding,
+    downward_recurrence_rounding_all,
     downward_recurrence_start,
     downward_recurrence_tail,
+    orthogonal_preserves_condition,
+    orthogonal_preserves_norm,
     power_of_two_keeps_digits,
     power_of_two_moves_range,
+    quotient_perturbation_bound,
+    radix2_diagonal_norm_bound,
+    radix2_similarity_condition_bound,
     rescaled_recurrence,
 )
 from lanky.prelude import Int, Nat, Real
@@ -352,3 +358,146 @@ def test_the_sign_of_the_tail_matters() -> None:
         """Wrong on purpose."""
 
     assert not other_sign.report(n=60, seed=1).ok
+
+
+# {{{ multi-index rounding, final division, orthogonal & radix-2 conditioning (#289)
+
+
+def _green_table(a: list[Fraction], b: list[Fraction], N: int) -> list[list[Fraction]]:
+    """Upward Green's function v[m][n] for all m in 0..N, n in 0..N+1."""
+    table: list[list[Fraction]] = []
+    for m in range(N + 1):
+        row = [Fraction(0)] * (N + 2)
+        row[m] = Fraction(0)
+        row[m + 1] = Fraction(1)
+        for n in range(m, N):
+            row[n + 2] = a[n + 1] * row[n + 1] - b[n] * row[n]
+        table.append(row)
+    return table
+
+
+@pytest.mark.parametrize("loop", [miller, clenshaw, upward])
+@pytest.mark.parametrize("N", [1, 4, 12])
+def test_multi_index_rounding_bounds_every_value_at_once(loop, N: int) -> None:
+    x = 0.077 if loop is clenshaw else 0.77
+    given = loop(x, N)
+    v_all = _green_table(given["a"], given["b"], N)
+    args = {k: val for k, val in given.items() if k != "v"}
+    assert downward_recurrence_rounding_all(**args, v=v_all)
+    # Check every m in 0..N explicitly
+    for m in range(N + 1):
+        bound_m = given["eps"] * sum(
+            abs(v_all[m][n + 1]) * given["size"][n] for n in range(m, N)
+        )
+        assert abs(given["c"][m] - given["y"][m]) <= bound_m
+
+
+def test_quotient_perturbation_bound_pairs_with_miller_normalization() -> None:
+    # End-to-end Miller normalization f_hat[k] = (t_hat[k] * f[0]) / t_hat[0]
+    given = miller(0.77, 12)
+    N = given["N"]
+    v_all = _green_table(given["a"], given["b"], N)
+    f0 = Fraction(math.sin(0.77) / 0.77)
+    b_exact = given["y"][0]
+    b_hat = given["c"][0]
+    db = given["eps"] * sum(abs(v_all[0][n + 1]) * given["size"][n] for n in range(N))
+    b_min = abs(b_exact) / 2
+    assert b_min > db > 0
+
+    for k in range(5):
+        a_exact = given["y"][k] * f0
+        a_hat = given["c"][k] * f0
+        da = abs(f0) * given["eps"] * sum(
+            abs(v_all[k][n + 1]) * given["size"][n] for n in range(k, N)
+        )
+        assert quotient_perturbation_bound(
+            a=a_exact, b=b_exact, a_hat=a_hat, b_hat=b_hat, da=da, db=db, b_min=b_min
+        )
+        actual = abs(a_hat / b_hat - a_exact / b_exact)
+        bound = (da + abs(a_exact / b_exact) * db) / (b_min - db)
+        assert actual <= bound < Fraction(1, 10**13)
+
+    # Violating db < b_min is refused
+    with pytest.raises(ConditionNotMet):
+        quotient_perturbation_bound(
+            a=Fraction(1),
+            b=Fraction(1),
+            a_hat=Fraction(1),
+            b_hat=Fraction(0),
+            da=Fraction(0),
+            db=Fraction(1),
+            b_min=Fraction(1),
+        )
+
+
+def test_orthogonal_preserves_norm_and_condition() -> None:
+    # Exact rational 3x3 orthogonal matrix (Householder reflection across (1, 2, 2))
+    # Q = I - 2 u u^T / ||u||^2, ||u||^2 = 9
+    u = (1, 2, 2)
+    Q = [
+        [Fraction(1 if i == j else 0) - Fraction(2 * u[i] * u[j], 9) for j in range(3)]
+        for i in range(3)
+    ]
+    x = [Fraction(3), Fraction(-4), Fraction(12)]
+    assert orthogonal_preserves_norm(3, Q, x)
+
+    # Also 4x4 normalized Walsh-Hadamard matrix (1/2) * H_2
+    H2 = [
+        [Fraction(1, 2), Fraction(1, 2), Fraction(1, 2), Fraction(1, 2)],
+        [Fraction(1, 2), Fraction(-1, 2), Fraction(1, 2), Fraction(-1, 2)],
+        [Fraction(1, 2), Fraction(1, 2), Fraction(-1, 2), Fraction(-1, 2)],
+        [Fraction(1, 2), Fraction(-1, 2), Fraction(-1, 2), Fraction(1, 2)],
+    ]
+    assert orthogonal_preserves_norm(4, H2, [Fraction(1), Fraction(-2), Fraction(3), Fraction(5)])
+
+    # Condition-number invariance cond(Q A) == cond(A) on diagonal A = diag(2, 5) embedded in 3x2
+    A = [
+        [Fraction(2), Fraction(0)],
+        [Fraction(0), Fraction(5)],
+        [Fraction(0), Fraction(0)],
+    ]
+    assert orthogonal_preserves_condition(
+        m=3,
+        n=2,
+        Q=Q,
+        A=A,
+        x=[Fraction(3), Fraction(-7)],
+        sigma_min=Fraction(2),
+        sigma_max=Fraction(5),
+    )
+
+    # Non-orthogonal matrix is refused
+    Q_bad = [list(row) for row in Q]
+    Q_bad[0][0] += Fraction(1)
+    with pytest.raises(ConditionNotMet):
+        orthogonal_preserves_norm(3, Q_bad, x)
+
+
+def test_radix2_diagonal_norm_and_similarity_condition_bounds() -> None:
+    e = [2, 5, 3]
+    x = [Fraction(3), Fraction(-1, 2), Fraction(7)]
+    assert radix2_diagonal_norm_bound(3, 2, 5, e, x)
+
+    # Out-of-range exponent is refused
+    with pytest.raises(ConditionNotMet):
+        radix2_diagonal_norm_bound(3, 3, 5, e, x)
+
+    # Similarity equilibration D A D^-1 with A = diag(2, 3, 5) -> sigma_min = 2, sigma_max = 5
+    A = [
+        [Fraction(2), Fraction(0), Fraction(0)],
+        [Fraction(0), Fraction(3), Fraction(0)],
+        [Fraction(0), Fraction(0), Fraction(5)],
+    ]
+    assert radix2_similarity_condition_bound(
+        n=3,
+        e_min=2,
+        span=3,
+        e=e,
+        A=A,
+        x=x,
+        sigma_min=Fraction(2),
+        sigma_max=Fraction(5),
+    )
+
+
+# }}}
