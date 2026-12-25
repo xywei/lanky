@@ -6,15 +6,23 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
-- **Where a series can be cut**: `rest_of_a_series` in `lanky.known` bounds what the terms
-  left out add up to by the first of them (#288). `examples/spherical_bessel.py` uses it:
-  up to `x = 1/100`, three terms of the scaled spherical Bessel functions are within
-  `4e-16`, for every order at once.
-- **What rounding does to a three-term recurrence**: `downward_recurrence_rounding` bounds
-  the error of the last value by a sum you can compute, for Miller's loop and for
-  Clenshaw's sum. It is about real numbers with a stated error in each step.
-  `downward_recurrence_divisor` is a lower bound for the number Miller's method divides by
-  (#289).
+## [0.12.0] - 2026-12-24
+
+`lanky check FILE` now answers in plain sentences. A script that read the old table finds it
+under `--table`, and `--json` still writes the whole ledger.
+
+### What `lanky check` prints
+
+- **`lanky check FILE` answers in words**, a line for each claim: `gauss holds: Lean proved
+  it.`, or it is false, with the numbers that break it, or it is not proved, with what is
+  known. It says `holds` only of what was proved or decided for certain; what SymPy
+  simplifies to true is `not proved`. What `check(...)` returns prints the same lines, and
+  `check` also takes a module, as in `check(lanky.known)`.
+- **The table of `lanky check` comes with `--table`**, with the notes that followed it.
+- **The facts of `lanky.known` hold without Lean.** Lean proves each one when lanky is
+  released, and a plain install says so where it said `tested`. With
+  Mathlib, the same check proves it again and says so. A fact whose statement, proof or
+  pinned Mathlib changed since then is not taken as proved, and the answer says why.
 - **`lanky check` names a repair in its plain line**, after it has tried it: `pred is false: it
   breaks at n = 0. Add n > 0: then it is true at all 200 points tried here.` The repair is a
   missing hypothesis or a condition of the file. One that does not help is not named, and nor
@@ -25,67 +33,17 @@ All notable changes to lanky are recorded here. The format follows
 - **A file without `from __future__ import annotations` gets one line that says so.** Before,
   it stopped with a `NameError`, or, with `x = 3` above `def f(x: Real) -> x == 3`, was
   read as `3 == 3` and passed as `tested`.
-- **Python 3.14**: an `assert` of a written proof is a step there too.
 - The plain line of a fact that a plugin refutes gives the reason and the witness.
-- `reversed(Fin[3])` runs over 2, 1, 0.
-- A plugin's own kind of `Fin` has no Lean type, and Lanky says so. It ended in a
-  `RecursionError`.
-- `lanky check` no longer stops with a `KeyError` where a plugin's fact rests on a fact of
-  another file. It names that fact and says that it is not proved here.
-- **A reader's edition of the last step of the 2026 proof of the Riemann hypothesis**,
-  `examples/primes_and_zeros.py`: why a bound on a sum over primes puts the zeros of zeta on
-  a line, with every definition as Python that runs. `examples/primes_and_zeros.lean` ties
-  its statements to the declarations of the proof.
-- **A typed function can be used in a statement even if its body needs numbers.** After
-  `def excess(x: Real, d: Nat) -> Real:`, a claim can say `excess(x, d) <= 1` though
-  `excess` loops over primes. The tester runs the body; to Lean it is any function of that
-  type. A formula opens up in a statement as before. A mistake in the body, such as a
-  misspelt name or a `log` from `math`, is still said.
-- Calling a claim about every real or complex number says in plain words that it cannot be
-  computed.
-- **Lean finds that a sum is no longer than its terms together**,
-  `abs(sum(z[k] for k in Fin[n])) <= sum(abs(z[k]) for k in Fin[n])`, by itself.
-- **How far a polynomial is from `exp`, `cos` or `sin` on an interval is decided without
-  Lean**, from the claim alone: `abs(exp(x) - p(x)) <= 0.0004` for `0 <= x <= 1 / 8` reads
-  `holds: series decided it.` The argument can be a multiple of `x`, the interval can be
-  wide, `-8 <= x <= 0`, and a coefficient can be a float: it is read as the exact number it
-  holds. The decision is arithmetic on whole numbers. It rests on one theorem about the rest
-  of the series, `Complex.exp_bound'` in Mathlib. See `examples/fast_exp.py`. The claim is
-  about real numbers: the rounding of `p` in floating point is not part of it.
-- **With Mathlib, Lean proves the same bounds.** For a long polynomial with float
-  coefficients Lean can run into its limit. The bound is then still decided.
-- **A bound can be written as Python writes it**, `0 <= x <= 1 / 8`. Before, a chained
-  comparison of variables in an annotation was refused.
-- **Fixed: a real number that the conditions keep between two numbers is also drawn from
-  between them.** Before, only fractions with a denominator up to 4 were drawn, so that a
-  claim for `x` from 0 to 1/8 was tested at 0 alone, and a false one could read `tested`.
-  Those draws are still made, all of them; the new ones come after.
-- **`sin`, `cos` and `pi`**: `from lanky import cos, pi, sin`. In a program they are numbers,
-  and in a claim they are exact, so `sin(x + 2 * pi) == sin(x)` is a claim about pi and not
-  about a float near it. `examples/alternating_current.py` shows them.
-- **A library function is one `def`** in `lanky.functions`: its body gives the value, the error
-  bound the tester needs, the function SymPy has and the form a compiler can fall back on. The
-  test suite has Lean prove that each body is the function Mathlib has by that name.
-- **A proof whose last line is the claim is finished**; it needs no `return by()` after it.
 - **A wrong claim about `exp`, `sin` and the like is reported with its two sides**, as in
   `at t = 1, cos(t) is 0.540302 and 1 - t**2 / 2 is 0.5`. Two sides that look the same get
   more digits: `at x = 1, exp(x) is 2.7182818284590452`.
 - **`sin` from `math` or NumPy in a claim is named in one line**, with the import to write
   instead, and so is the rounded `math.pi` in a claim it makes false.
-- **Facts about places in a buffer** in `lanky.known` (#290): rows laid end to end, as in
-  a CSR matrix, and packed lower and upper triangles stay inside their buffer, and use
-  every place exactly once. `blocks_and_a_remainder` says that full blocks and the terms
-  left over take each term once. `docs/known.md` lists them, and shows that a 32-bit
-  address of a full array needs no fact.
-- **The facts of `lanky.known` hold without Lean.** Lean proves each one when lanky is
-  released, and a plain install says so where it said `tested`. With
-  Mathlib, the same check proves it again and says so. A fact whose statement, proof or
-  pinned Mathlib changed since then is not taken as proved, and the answer says why.
-- **`lanky check FILE` answers in words**, a line for each claim: `gauss holds: Lean proved
-  it.`, or it is false, with the numbers that break it, or it is not proved, with what is
-  known. It says `holds` only of what was proved or decided for certain; what SymPy
-  simplifies to true is `not proved`. What `check(...)` returns prints the same lines, and
-  `check` also takes a module, as in `check(lanky.known)`.
+- Calling a claim about every real or complex number says in plain words that it cannot be
+  computed.
+
+### What holds without Lean
+
 - **An equation of polynomials holds on a plain install.** Lanky expands both sides with
   exact numbers: `(a + b) * (a - b) == a**2 - b**2 holds: exact algebra decided it.` It
   said `not proved` without Lean before. Sums over a fixed range, entries of small
@@ -94,29 +52,92 @@ All notable changes to lanky are recorded here. The format follows
   equation comes with numbers that break it, and one too long to expand is `not settled`.
   With Mathlib, Lean still answers first. `examples/octant_transform.py` shows it on the
   sign and turn tricks of fast multipole codes.
+- **How far a polynomial is from `exp`, `cos` or `sin` on an interval is decided without
+  Lean**, from the claim alone: `abs(exp(x) - p(x)) <= 0.0004` for `0 <= x <= 1 / 8` reads
+  `holds: series decided it.` The argument can be a multiple of `x`, the interval can be
+  wide, `-8 <= x <= 0`, and a coefficient can be a float: it is read as the exact number it
+  holds. The decision is arithmetic on whole numbers. It rests on one theorem about the rest
+  of the series, `Complex.exp_bound'` in Mathlib. See `examples/fast_exp.py`. The claim is
+  about real numbers: the rounding of `p` in floating point is not part of it.
+
+### Functions, bounds and proofs
+
+- **`sin`, `cos` and `pi`**: `from lanky import cos, pi, sin`. In a program they are numbers,
+  and in a claim they are exact, so `sin(x + 2 * pi) == sin(x)` is a claim about pi and not
+  about a float near it. `examples/alternating_current.py` shows them.
+- **A bound can be written as Python writes it**, `0 <= x <= 1 / 8`. Before, a chained
+  comparison of variables in an annotation was refused.
+- **A typed function can be used in a statement even if its body needs numbers.** After
+  `def excess(x: Real, d: Nat) -> Real:`, a claim can say `excess(x, d) <= 1` though
+  `excess` loops over primes. The tester runs the body; to Lean it is any function of that
+  type. A formula opens up in a statement as before. A mistake in the body, such as a
+  misspelt name or a `log` from `math`, is still said.
+- **A library function is one `def`** in `lanky.functions`: its body gives the value, the error
+  bound the tester needs, the function SymPy has and the form a compiler can fall back on. The
+  test suite has Lean prove that each body is the function Mathlib has by that name.
+- **A proof whose last line is the claim is finished**; it needs no `return by()` after it.
+- **Lean finds that a sum is no longer than its terms together**,
+  `abs(sum(z[k] for k in Fin[n])) <= sum(abs(z[k]) for k in Fin[n])`, by itself.
+- **With Mathlib, Lean proves the same bounds.** For a long polynomial with float
+  coefficients Lean can run into its limit. The bound is then still decided.
+
+### Facts in `lanky.known`
+
+- **Facts about places in a buffer** in `lanky.known` (#290): rows laid end to end, as in
+  a CSR matrix, and packed lower and upper triangles stay inside their buffer, and use
+  every place exactly once. `blocks_and_a_remainder` says that full blocks and the terms
+  left over take each term once. `docs/known.md` lists them, and shows that a 32-bit
+  address of a full array needs no fact.
+- **Where a series can be cut**: `rest_of_a_series` in `lanky.known` bounds what the terms
+  left out add up to by the first of them (#288). `examples/spherical_bessel.py` uses it:
+  up to `x = 1/100`, three terms of the scaled spherical Bessel functions are within
+  `4e-16`, for every order at once.
+- **What rounding does to a three-term recurrence**: `downward_recurrence_rounding` bounds
+  the error of the last value by a sum you can compute, for Miller's loop and for
+  Clenshaw's sum. It is about real numbers with a stated error in each step.
+  `downward_recurrence_divisor` is a lower bound for the number Miller's method divides by
+  (#289).
 - **Where a downward recurrence may start.** `lanky.known.downward_recurrence_start` says
   when Miller's loop, started from 1 and 0 at index N, gives the values you want within a
   tolerance, for exact numbers. `downward_recurrence_tail` is the exact amount it leaves
   out. `rescaled_recurrence`, `power_of_two_keeps_digits` and `power_of_two_moves_range`
   are about scaling by powers of two. Lean proves all five. Rounding is not part of them.
-- **The table of `lanky check` comes with `--table`**, with the notes that followed it.
+
+### Examples and documentation
+
+- **A reader's edition of the last step of the 2026 proof of the Riemann hypothesis**,
+  `examples/primes_and_zeros.py`: why a bound on a sum over primes puts the zeros of zeta on
+  a line, with every definition as Python that runs. `examples/primes_and_zeros.lean` ties
+  its statements to the declarations of the proof.
 - **The documentation starts with what you write and how you run it.** The README opens
-  with the CFL condition as a claim you can save and check, and says after that who checks
-  it. `docs/quickstart.md` is now one sitting long. The rest of it moved, with its text, to
+  with one claim and its answer, and then a condition with a proof. `docs/quickstart.md` is now one sitting long. The rest of it moved, with its text, to
   pages of their own: `check.md`, `conditions.md`, `proofs.md`, `known.md`, `lean.md`,
   `computer-algebra.md`, `citations.md`, `unusual-claims.md` and `source-map.md`. Old links
   to sections of the quickstart still land. `examples/README.md` lists the examples from the
   easiest on, and `CONTRIBUTING.md` says how to add a fact.
-- **Fixed: output shown in the documentation that had drifted** from the files it was
+- **Output shown in the documentation that had drifted** from the files it was
   copied from: line numbers of `nicomachus.py`, `log_of_the_modulus.py`, `every_box.py` and
   `known.py`, the size of `lanky.known`, and the table of a vacuous claim.
 - **A citation file**, `CITATION.cff`, for citing lanky in a paper.
-- **Fixed: sums and quantifiers read in several threads at once keep their own `for`
+
+### Fixed
+
+- **A real number that the conditions keep between two numbers is also drawn from
+  between them.** Before, only fractions with a denominator up to 4 were drawn, so that a
+  claim for `x` from 0 to 1/8 was tested at 0 alone, and a false one could read `tested`.
+  Those draws are still made, all of them; the new ones come after.
+- **Sums and quantifiers read in several threads at once keep their own `for`
   clauses.** Before, a clause could go to a generator that another thread was reading,
   so that one term lost a variable and the other got one more, without an error.
-- **Fixed: on Python 3.12, `if a and b` can stand on a line of its own.** A sum or a
+- **On Python 3.12, `if a and b` can stand on a line of its own.** A sum or a
   quantifier with several conditions was refused there, with a message about a dropped
   condition, though the same clause on one line was read.
+- `lanky check` no longer stops with a `KeyError` where a plugin's fact rests on a fact of
+  another file. It names that fact and says that it is not proved here.
+- A plugin's own kind of `Fin` has no Lean type, and Lanky says so. It ended in a
+  `RecursionError`.
+- `reversed(Fin[3])` runs over 2, 1, 0.
+- **Python 3.14**: an `assert` of a written proof is a step there too.
 
 ## [0.11.0] - 2026-12-22
 
