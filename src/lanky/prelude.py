@@ -2,24 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, replace
 from numbers import Integral
 from typing import Any
-
-import pymbolic.primitives as prim
-
-from lanky.terms import (
-    Polarity,
-    conjoin,
-    current_trace,
-    evaluate,
-    literal_binders,
-    render,
-    rerunning,
-    sort_points,
-    structurally_equal,
-    truth_value,
-)
 
 __all__ = [
     "Bool",
@@ -69,6 +55,8 @@ class Sort(LankyType):
 
     def __iter__(self) -> Any:
         """Yield the one generic point of the sort, inside binder tracing."""
+        from lanky.terms import sort_points
+
         points = sort_points(self)
         if points is not None:
             return iter(points)
@@ -118,6 +106,10 @@ class FinType(LankyType):
 
     def __str__(self) -> str:
         """Print as ``Fin(n)`` in rendered statements (annotations write ``Fin[n]``)."""
+        if isinstance(self.bound, Integral) and not isinstance(self.bound, bool):
+            return f"Fin({self.bound})"
+        from lanky.terms import render
+
         return f"Fin({render(self.bound)})"
 
     def __repr__(self) -> str:
@@ -126,7 +118,18 @@ class FinType(LankyType):
 
     def __eq__(self, other: Any) -> bool:
         """Compare bounds structurally; ``==`` on a bound would build a term."""
-        return isinstance(other, FinType) and structurally_equal(self.bound, other.bound)
+        if not isinstance(other, FinType):
+            return False
+        if (
+            isinstance(self.bound, Integral)
+            and not isinstance(self.bound, bool)
+            and isinstance(other.bound, Integral)
+            and not isinstance(other.bound, bool)
+        ):
+            return self.bound == other.bound
+        from lanky.terms import structurally_equal
+
+        return structurally_equal(self.bound, other.bound)
 
     def __hash__(self) -> int:
         """Hash the bound."""
@@ -140,9 +143,14 @@ class FinType(LankyType):
     def __iter__(self) -> Any:
         """Walk the points, or yield the one generic point of a symbolic domain."""
         if self.is_concrete:
-            if literal_binders():
+            terms = sys.modules.get("lanky.terms")
+            if terms is not None and terms.literal_binders():
                 return _GenericPoint(self)
             return iter(range(self.bound))
+        import pymbolic.primitives as prim
+
+        from lanky.terms import rerunning
+
         if rerunning() and not isinstance(self.bound, prim.ExpressionNode):
             return iter(range(int(self.bound)))
         return _GenericPoint(self)
@@ -186,6 +194,8 @@ class _GenericPoint:
         if self.done:
             raise StopIteration
         self.done = True
+        from lanky.terms import current_trace
+
         trace = current_trace()
         if trace is None:
             raise TypeError(
@@ -252,7 +262,11 @@ class SumType(LankyType):
 
     def __eq__(self, other: Any) -> bool:
         """Compare the pieces in order, structurally."""
-        return isinstance(other, SumType) and structurally_equal(self.pieces, other.pieces)
+        if not isinstance(other, SumType):
+            return False
+        from lanky.terms import structurally_equal
+
+        return structurally_equal(self.pieces, other.pieces)
 
     def __hash__(self) -> int:
         """Hash the pieces."""
@@ -348,6 +362,8 @@ class Refined(LankyType):
 
     def __str__(self) -> str:
         """Print as ``T & (p) & (q)``."""
+        from lanky.terms import render
+
         return " & ".join([str(self.base), *(f"({render(p)})" for p in self.props)])
 
     def __repr__(self) -> str:
@@ -356,11 +372,11 @@ class Refined(LankyType):
 
     def __eq__(self, other: Any) -> bool:
         """Compare base and propositions structurally."""
-        return (
-            isinstance(other, Refined)
-            and self.base == other.base
-            and structurally_equal(self.props, other.props)
-        )
+        if not (isinstance(other, Refined) and self.base == other.base):
+            return False
+        from lanky.terms import structurally_equal
+
+        return structurally_equal(self.props, other.props)
 
     def __hash__(self) -> int:
         """Hash the base only; the propositions are terms."""
@@ -368,6 +384,8 @@ class Refined(LankyType):
 
     def holds(self, context: dict[str, Any], sampler: Any = None) -> bool:
         """Whether every refining proposition holds at these values."""
+        from lanky.terms import Polarity, conjoin, evaluate, truth_value
+
         return conjoin(
             lambda p=p: truth_value(evaluate(p, context, sampler, Polarity.NEGATIVE), p)
             for p in self.props

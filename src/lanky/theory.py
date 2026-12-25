@@ -10,9 +10,7 @@ import os
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
-
-import pymbolic.primitives as prim
+from typing import TYPE_CHECKING, Any
 
 from lanky.check import module_name
 from lanky.conditions import (
@@ -30,21 +28,9 @@ from lanky.conditions import (
 from lanky.ledger import Fact, Status, fact_id
 from lanky.plugins import registry
 from lanky.prelude import FinType, FnType, Refined, SumType
-from lanky.terms import (
-    BuiltinName,
-    Exists,
-    Forall,
-    LogicalAnd,
-    Sum,
-    Var,
-    conjuncts,
-    evaluate,
-    evaluate_annotations,
-    init_args,
-    render,
-    truth_value,
-)
-from lanky.testing import Table, TestReport, apply_at, check
+
+if TYPE_CHECKING:
+    from lanky.testing import TestReport
 
 __all__ = [
     "CitedClaim",
@@ -193,6 +179,8 @@ def _as_table(value: Any, sort: FnType, shape: _Shape, at: str) -> Any:
             )
         else:
             rows.append(item)
+    from lanky.testing import Table
+
     return Table(rows, name=at)
 
 
@@ -235,10 +223,14 @@ class _Function:
 
     def __call__(self, *indices: Any) -> Any:
         """The value at ``indices``: ``f(i)``, ``f(i, j)``, or a row for fewer."""
+        from lanky.testing import apply_at
+
         return apply_at(self._at, indices, self.name)
 
     def __getitem__(self, index: Any) -> Any:
         """The same as a call: ``f[i, j]`` is ``f(i, j)``."""
+        from lanky.testing import apply_at
+
         return apply_at(self._at, index if isinstance(index, tuple) else (index,), self.name)
 
     def __repr__(self) -> str:
@@ -277,8 +269,11 @@ class Claim(Assuming):
         entries = _entries(uses)
         given = fact_ids(entries)
         self.opaque_premises = cited(entries)
+        import pymbolic.primitives as prim
+
         from lanky.conditions import in_force
         from lanky.faithful import capture
+        from lanky.terms import evaluate_annotations
 
         outer = in_force()
         extra = _under_entries(under)
@@ -344,11 +339,17 @@ class Claim(Assuming):
 
     def _shown(self, name: str, prop: Any) -> str:
         """A hypothesis as the statement prints it: as written for a condition's call."""
-        return self.written.get(name) or render(prop)
+        if name in self.written:
+            return self.written[name]
+        from lanky.terms import render
+
+        return render(prop)
 
     @property
     def statement(self) -> str:
         """The statement as a sequent: variables, hypotheses, then the goal."""
+        from lanky.terms import render
+
         variables = ", ".join(f"{name} : {sort}" for name, sort in self.own_variables)
         hypotheses = ", ".join(self._shown(name, prop) for name, prop in self.own_hypotheses)
         parts = [variables] if variables else []
@@ -362,6 +363,8 @@ class Claim(Assuming):
     @property
     def sequent(self) -> dict[str, Any]:
         """The parts of :attr:`statement`, as text: variables, named hypotheses, goal."""
+        from lanky.terms import render
+
         sequent: dict[str, Any] = {
             "variables": ", ".join(f"{name} : {sort}" for name, sort in self.variables),
             "hypotheses": [[name, self._shown(name, prop)] for name, prop in self.hypotheses],
@@ -480,6 +483,8 @@ class Claim(Assuming):
     @property
     def hypothesis_names(self) -> tuple[str, ...]:
         """A name for each conjunct of the term's guard: the parameter's, as Python has it."""
+        from lanky.terms import conjuncts
+
         taken = {name for name, _ in self.variables} | {name for name, _ in self.hypotheses}
         names: list[str] = []
         for name, prop in self.hypotheses:
@@ -498,6 +503,10 @@ class Claim(Assuming):
     @property
     def term(self) -> Any:
         """The statement as one closed term: the goal under its binders and guard."""
+        import pymbolic.primitives as prim
+
+        from lanky.terms import Forall, LogicalAnd, Var
+
         binders = tuple((Var(name), sort) for name, sort in self.variables)
         guard: Any = None
         props = [prop for _, prop in self.hypotheses]
@@ -622,6 +631,8 @@ class Claim(Assuming):
         block = [name for name, _ in self.variables if name in self.bound]
         own = ", ".join(name for name, _ in self.own_variables) or "none"
         where = ", ".join(entry.condition.__name__ for entry in self.under)
+        from lanky.terms import Var
+
         fills = tuple(frame.f_globals.get(name, Var(name)) for name in block)
         given_block = [name for name in named if name in block]
         repeated = len(values) >= len(fills) > 0 and all(
@@ -637,7 +648,7 @@ class Claim(Assuming):
 
     def _answer_at(self, inputs: Mapping[str, Any]) -> bool:
         """Whether the goal holds at concrete ``inputs``, its conditions holding there."""
-        from lanky.terms import rerunning
+        from lanky.terms import evaluate, rerunning, truth_value
 
         sorts = dict(self.variables)
         context = {
@@ -672,7 +683,10 @@ class Claim(Assuming):
 
     def _statement_at(self, inputs: Mapping[str, Any]) -> Any:
         """The statement at symbolic inputs: its goal, under its conditions where it has any."""
+        import pymbolic.primitives as prim
+
         from lanky.induction import substitute
+        from lanky.terms import Forall, LogicalAnd
 
         def put(prop: Any) -> Any:
             return substitute(prop, inputs) if isinstance(prop, prim.ExpressionNode) else prop
@@ -696,6 +710,8 @@ class Claim(Assuming):
 
     def report(self, n: int = 200, seed: int = 0) -> TestReport:
         """Check the reading, then sample the statement and report what the draws found."""
+        from lanky.testing import TestReport, check
+
         reading = self.faithful_fact()
         sampled = check(self.variables, [p for _, p in self.hypotheses], self.goal, n, seed)
         if reading.status is Status.REFUTED:
@@ -964,6 +980,9 @@ def _refuse_a_builtin_annotation(fn: Any, name: str, annotation: Any) -> None:
     builtin = _builtin_in(annotation)
     if builtin is None:
         return
+    import pymbolic.primitives as prim
+
+    from lanky.terms import BuiltinName, render
     code = fn.__code__
     where = f"{getattr(fn, '__qualname__', fn.__name__)} at {os.path.basename(code.co_filename)}"
     where = f"{where}:{code.co_firstlineno}"
@@ -996,6 +1015,10 @@ def _refuse_a_builtin_annotation(fn: Any, name: str, annotation: Any) -> None:
 
 def _builtin_in(annotation: Any) -> str | None:
     """The name of a builtin of Python's that ``annotation`` names without calling it."""
+    import pymbolic.primitives as prim
+
+    from lanky.terms import BuiltinName, Exists, Forall, Sum, init_args
+
     stack = [annotation]
     while stack:
         node = stack.pop()

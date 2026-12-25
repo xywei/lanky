@@ -28,6 +28,7 @@ from lanky._term_ops import (
 from lanky.ledger import Fact, Status
 from lanky.prelude import FinType, FnType, Refined, Sort, SumType
 from lanky.terms import (
+    Abs,
     Elementary,
     Exists,
     Forall,
@@ -37,6 +38,7 @@ from lanky.terms import (
     free_variables,
     init_args,
     render,
+    structurally_equal,
 )
 
 __all__ = [
@@ -259,7 +261,16 @@ def suggest_missing_hypotheses(
     _suggest_family_access_bounds(goal, goal_scope, known_in_goal, add)
 
     # 4. Goal comparisons (unbounded index checks, positivity, upper bounds, range ordering).
-    _suggest_from_comparisons(inner_goal, goal_scope, known_in_goal, ce, add)
+    # Suppress tautological suggestions that merely echo a goal conjunct as a hypothesis
+    # without offering a genuine type narrowing (e.g. `h_pos: x*x > 0` for `-> x*x > 0`).
+    goal_texts = _goal_comparison_texts(inner_goal)
+
+    def add_from_goal(item: HypothesisSuggestion) -> None:
+        if item.expression in goal_texts and "Narrow " not in item.fix:
+            return
+        add(item)
+
+    _suggest_from_comparisons(inner_goal, goal_scope, known_in_goal, ce, add_from_goal)
 
     # 5. Range ordering from Fin[b - a] domains in term.
     _suggest_fin_difference_ordering(term, goal_scope, known_in_goal, add)
@@ -792,6 +803,10 @@ def _collect_comparison_demands(
             continue
 
         if (op == "<" and _is_zero_lit(left)) or (op == "<=" and _int_literal(left) == 1):
+            if op == "<" and _is_zero_lit(left) and (base := _even_power_base(right)) is not None:
+                if not known.is_nonzero(base):
+                    _emit_nonzero_for_positive_square(base, part, scope, add)
+                continue
             if not known.is_positive(right):
                 _emit_positivity(right, scope, add, context=f"for `{render(part)}`")
             continue
@@ -1080,6 +1095,30 @@ def _emit_upper_bound(
                 )
             )
             return
+    if array_name is None:
+        base_name, offset = _var_plus_const(expr)
+        if base_name is not None and offset > 0 and base_name in scope:
+            vsort = _unrefined(scope[base_name])
+            if isinstance(vsort, FinType) and structurally_equal(vsort.bound, bound):
+                tight_bound = f"{bound_str} - {offset}"
+                add(
+                    HypothesisSuggestion(
+                        kind="upper_bound",
+                        expression=f"{base_name} < {tight_bound}",
+                        message=(
+                            f"Index `{base_name}` (`Fin[{bound_str}]`) can reach "
+                            f"`{bound_str} - 1`, so `{expr_str} < {bound_str}` fails at "
+                            f"`{base_name} = {tight_bound}`"
+                        ),
+                        fix=(
+                            f"Narrow `{base_name}` from `Fin[{bound_str}]` to "
+                            f"`Fin[{tight_bound}]` (with `{bound_str} >= {offset}`), "
+                            f"or check for an off-by-one in `{expr_str} < {bound_str}`"
+                        ),
+                        variables=vars_involved,
+                    )
+                )
+                return
     context = f" for `{array_name}[{expr_str}]`" if array_name else ""
     add(
         HypothesisSuggestion(
@@ -1219,6 +1258,64 @@ def _negated(expr: Any) -> Any | None:
     if isinstance(expr, prim.Product) and len(expr.children) == 2:
         return negated_product(expr, allow_trailing=True)
     return None
+
+
+def _goal_comparison_texts(goal: Any) -> set[str]:
+    """Rendered comparison forms of every conjunct of ``goal`` (including flipped inequalities)."""
+    flip = {"<": ">", ">": "<", "<=": ">=", ">=": "<=", "==": "==", "!=": "!="}
+    texts: set[str] = set()
+    for part in conjuncts(goal):
+        if not isinstance(part, prim.Comparison):
+            continue
+        l_str, r_str = render(part.left), render(part.right)
+        texts.add(f"{l_str} {part.operator} {r_str}")
+        texts.add(f"{r_str} {flip[part.operator]} {l_str}")
+    return texts
+
+
+def _even_power_base(expr: Any) -> Any | None:
+    """Return ``b`` when ``expr`` is ``b * b``, ``b ** (2k)`` (``k >= 1``), or ``abs_(b)``."""
+    if isinstance(expr, Abs):
+        return expr.operand
+    if isinstance(expr, prim.Product) and len(expr.children) == 2:
+        a, b = expr.children
+        if structurally_equal(a, b):
+            return a
+    if isinstance(expr, prim.Power):
+        exp_val = _int_literal(expr.exponent)
+        if exp_val is not None and exp_val >= 2 and exp_val % 2 == 0:
+            return expr.base
+    return None
+
+
+def _emit_nonzero_for_positive_square(
+    base: Any,
+    part: Any,
+    scope: Mapping[str, Any],
+    add: Any,
+) -> None:
+    """For ``b * b > 0`` / ``b**2 > 0`` / ``abs_(b) > 0``, suggest ``b != 0`` (or ``b > 0``)."""
+    if isinstance(base, prim.Variable) and base.name in scope:
+        vsort = _unrefined(scope[base.name])
+        if isinstance(vsort, Sort) and vsort.name == "Nat":
+            _emit_positivity(base, scope, add, context=f"for `{render(part)}`")
+            return
+    b_str = render(base)
+    vars_involved = tuple(sorted(free_variables(base)))
+    refine = ""
+    if isinstance(base, prim.Variable) and base.name in scope:
+        sort_str = _format_sort(scope[base.name])
+        refine = f" / refine `{base.name}: {sort_str} & ({b_str} != 0)`"
+    h_name = f"h_{base.name}_nonzero" if isinstance(base, prim.Variable) else "h_nonzero"
+    add(
+        HypothesisSuggestion(
+            kind="nonzero_divisor",
+            expression=f"{b_str} != 0",
+            message=f"`{b_str}` may be zero in `{render(part)}`",
+            fix=f"Add hypothesis `{h_name}: {b_str} != 0` to `@claim`{refine}",
+            variables=vars_involved,
+        )
+    )
 
 
 def _mentions_minus_one(expr: Any, var_name: str) -> bool:
