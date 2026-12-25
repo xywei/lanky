@@ -8,8 +8,8 @@ All notable changes to lanky are recorded here. The format follows
 
 - **Where a series can be cut**: `rest_of_a_series` in `lanky.known` bounds what the terms
   left out add up to by the first of them (#288). `examples/spherical_bessel.py` uses it:
-  near 0, three terms of the scaled spherical Bessel functions are enough, for every order
-  at once.
+  up to `x = 1/100`, three terms of the scaled spherical Bessel functions are within
+  `4e-16`, for every order at once.
 - **What rounding does to a three-term recurrence**: `downward_recurrence_rounding` bounds
   the error of the last value by a sum you can compute, for Miller's loop and for
   Clenshaw's sum. It is about real numbers with a stated error in each step.
