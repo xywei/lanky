@@ -18,6 +18,9 @@ All notable changes to lanky are recorded here. The format follows
   read as `3 == 3` and passed as `tested`.
 - **Python 3.14**: an `assert` of a written proof is a step there too.
 - The plain line of a fact that a plugin refutes gives the reason and the witness.
+- `reversed(Fin[3])` runs over 2, 1, 0.
+- A plugin's own kind of `Fin` has no Lean type, and Lanky says so. It ended in a
+  `RecursionError`.
 - `lanky check` no longer stops with a `KeyError` where a plugin's fact rests on a fact of
   another file. It names that fact and says that it is not proved here.
 - **A reader's edition of the last step of the 2026 proof of the Riemann hypothesis**,

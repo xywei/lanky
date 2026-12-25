@@ -39,6 +39,13 @@ def test_fin_iterates_concretely() -> None:
     assert Fin[4].is_concrete
 
 
+def test_fin_runs_backwards_when_its_bound_is_a_number() -> None:
+    assert list(reversed(Fin[3])) == [2, 1, 0]
+    assert list(reversed(Fin[0])) == []
+    with pytest.raises(TypeError, match="no last point"):
+        reversed(Fin[Var("n")])
+
+
 def test_numpy_integer_bounds_enumerate_native_finite_domains() -> None:
     import numpy as np
 
