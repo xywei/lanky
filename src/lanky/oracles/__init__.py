@@ -17,6 +17,7 @@ Neither Lean's driver nor sympy is imported with it.
 
 from __future__ import annotations
 
+from lanky.algebra import AlgebraOracle
 from lanky.oracles import hpc as _hpc  # noqa: F401 - registers the lanky.hpc lemma library
 from lanky.oracles.cas import CasOracle
 from lanky.oracles.lean import LeanOracle
@@ -27,6 +28,7 @@ from lanky.oracles.test import TestOracle
 from lanky.plugins import Registry, registry
 
 __all__ = [
+    "AlgebraOracle",
     "CasOracle",
     "LeanOracle",
     "PolynomialOracle",
@@ -43,6 +45,7 @@ def register_builtins(target: Registry | None = None) -> None:
     reg.register_oracle(LeanOracle())
     reg.register_oracle(ReleaseOracle())
     reg.register_oracle(PolynomialOracle())
+    reg.register_oracle(AlgebraOracle())
     reg.register_oracle(SeriesOracle())
     reg.register_oracle(CasOracle())
     reg.register_oracle(TestOracle())

@@ -83,6 +83,15 @@
     "propext"
    ]
   },
+  "downward_recurrence_rounding_all": {
+   "statement": "eee2f999877353b859d720a4ac6ee87d1983d397179ecdc6b2f96ebff19d6d4b",
+   "proof": "2c4c47eee39077fa03c8f93a4bd012bb839b05fae93d8c63b821b91b9e3cfedd",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
   "downward_recurrence_start": {
    "statement": "2c4044c37771eb34dca11ac894f07e62c7a06a3aded0f3eec5b688cb36646d57",
    "proof": "02416c91e4e65285ddddcd5f9c6283979ad99f168d120a3c9db55bf67b826885",
@@ -95,6 +104,15 @@
   "downward_recurrence_tail": {
    "statement": "32655d24cca911ec9d13003bbef25db8d4061b33c21001a39da22668c23f1649",
    "proof": "596e9edaebe6940c855ec7b2719902cb0759a23a3d817cba40b1f7f888b0404e",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "estrin_rounding_bound": {
+   "statement": "484e02fd5893f3777892465afd102c2cb869542d65dd74a4979578d24a89a882",
+   "proof": "17477a6354b28e14ee54c4d8270b97ad03d354b592e1287373d22736a44b19de",
    "axioms": [
     "Classical.choice",
     "Quot.sound",
@@ -122,6 +140,15 @@
   "geometric_sum": {
    "statement": "5ae6496991f6ca9978d93c8ec00e4720424cfdf0b8805c5ae89da75f3b2bc451",
    "proof": "16c00e75c4f0141b0ece9e50fc7308b75ac29e4c0ff2ab76a55bfbcefaac750b",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "horner_rounding_bound": {
+   "statement": "ae500d3fefeb3d16d9d31873d0eaf1a0aec7b3a9efa4ffce9dbda1f1cd481acb",
+   "proof": "78c9a72ed2bcda0157d88d4412445513d4f2d76a2ea2db304991171ba7bb66ab",
    "axioms": [
     "Classical.choice",
     "Quot.sound",
@@ -200,6 +227,24 @@
     "propext"
    ]
   },
+  "orthogonal_preserves_condition": {
+   "statement": "4679341062d6a38bc99d46087550d810bb0dcd87d51a98ffb1b98c449ffe09f3",
+   "proof": "2f63ae30158666b6829ff1cff9134cc13c6904d0dc5bbe218a7b0f3a5241eaec",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "orthogonal_preserves_norm": {
+   "statement": "9939287f6ff58cf3a6a927545797092a4b1a06e8688da0f2e71f07933dfeeef3",
+   "proof": "0b81bef7f4229eb8d3bd67b95527060bbe8526c95646c2206c8304b4fd16b68e",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
   "power_of_two_keeps_digits": {
    "statement": "a757f398e90ce63a273a130ba9b530a0756c6bc3318c9661517a87225c21682f",
    "proof": "e734f4b231b7f88209cd7af82582aa1decf724503b06ada19370cf9254525990",
@@ -212,6 +257,33 @@
   "power_of_two_moves_range": {
    "statement": "ce76940d2f5390d80f1167d750b5b43bc1a4b72aeac392d318fde30780259908",
    "proof": "814f6662d5ae5174cfc72e48806e4f08f27ef4e833cb308c41444b81ba83362b",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "quotient_perturbation_bound": {
+   "statement": "3d7875c5681c2849ce8e1ef7efa3cab0e52f823451408dbb181c7fe8015b62bd",
+   "proof": "b7b51489a4d2717e6aa43f18905ae5f05131bb89ba023645bc5fabe3e40ea9f0",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "radix2_diagonal_norm_bound": {
+   "statement": "a5e26e1c1831bd57480daf4d1f65ce2838049e69ce3a96595d2622ed04764564",
+   "proof": "e4a9750270396af6a7c2e22d5368caecd0ad123d3e95ca9a92be534c1aa47e83",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "radix2_similarity_condition_bound": {
+   "statement": "2b115c6ac680ff0ab8215c0def09330643bc739fff6f6e31fc470406979d6003",
+   "proof": "57363d193e3abf33de74b789d7f435fa24bfab8e9bc2a4bbfbc99cbec9bcfda1",
    "axioms": [
     "Classical.choice",
     "Quot.sound",

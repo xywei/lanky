@@ -31,6 +31,8 @@ from lanky.polynomials import (
     Poly,
     TooLong,
     at_most,
+    ideal_basis,
+    reduce_modulo,
     scalar,
     spend,
 )
@@ -85,8 +87,10 @@ class PolynomialOracle:
             try:
                 with at_most(self.steps):
                     count = 0
+                    hyp_count = 0
                     for equation, here in _equations(term, reader):
                         count += 1
+                        hyp_count = max(hyp_count, len(here.equations))
                         difference = here.difference(equation)
                         if not difference:
                             continue
@@ -97,9 +101,10 @@ class PolynomialOracle:
                             f"{_quoted(str(difference))}, and only an assumption could mend that"
                         )
                 if count:
-                    return fact.with_status(
-                        Status.DECIDED, self.name, polynomial_equations=count
-                    )
+                    extra: dict[str, Any] = {"polynomial_equations": count}
+                    if hyp_count:
+                        extra["polynomial_hypotheses"] = hyp_count
+                    return fact.with_status(Status.DECIDED, self.name, **extra)
                 reason = "it claims no equation at any point"
             except _Unsettled as exc:
                 reason = str(exc)
@@ -168,10 +173,16 @@ class _Reader:
     assumes: bool = False
     #: Polynomials that are not zero, and unknowns that are positive, or not negative.
     nonzero: tuple[Poly, ...] = ()
+    #: Polynomials assumed equal to zero (from equational hypotheses).
+    equations: tuple[Poly, ...] = ()
     positive: frozenset[str] = frozenset()
     natural: frozenset[str] = frozenset()
     #: What each unknown ``1/(q)`` is one over; an inner one comes before one built on it.
     inverses: dict[str, Poly] = field(default_factory=dict)
+    #: Cached ``(subs, basis, inconsistent)`` for :attr:`equations`, keyed by count.
+    _ideal_cache: dict[int, tuple[dict[str, Poly], tuple[Poly, ...], bool]] = field(
+        default_factory=dict, repr=False, compare=False, hash=False
+    )
 
     # {{{ variables, and the points of a quantifier or a sum
 
@@ -261,10 +272,14 @@ class _Reader:
         raise OutsideFragment(f"{render(prop)} is no condition on fixed numbers")
 
     def _assuming(self, prop: Any) -> _Reader:
-        """This, with what ``prop`` says of quantities that are not zero."""
+        """This, with what ``prop`` says of equational relations and nonzero quantities."""
         here = replace(self, assumes=True)
-        if not isinstance(prop, prim.Comparison) or prop.operator == "==":
+        if isinstance(prop, Forall) and _claims_equations(prop):
+            return here._assuming_equations(prop)
+        if not isinstance(prop, prim.Comparison):
             return here
+        if prop.operator == "==":
+            return here._add_equation(prop)
         try:
             gap = self.read(prop.left) - self.read(prop.right)
         except OutsideFragment:
@@ -291,12 +306,56 @@ class _Reader:
                 here = replace(here, positive=here.positive | {name})
         return here
 
+    def _assuming_equations(self, prop: Forall) -> _Reader:
+        """Collect equational hypotheses from a bounded universal ``all(... for i in Fin[k])``."""
+        collected: list[Poly] = []
+        try:
+            for inner in self.points(prop.binders, prop.guard, fixed=True):
+                for eq, at in _equations(prop.body, inner):
+                    poly = at._raw_difference(eq)
+                    collected.extend(at._split_equation(poly))
+        except OutsideFragment:
+            return self
+        if not collected:
+            return self
+        return replace(self, equations=(*self.equations, *collected), _ideal_cache={})
+
+    def _add_equation(self, prop: prim.Comparison) -> _Reader:
+        """Record a single polynomial equation ``prop.left == prop.right`` as an assumption."""
+        try:
+            poly = self._raw_difference(prop)
+        except OutsideFragment:
+            return self
+        parts = self._split_equation(poly)
+        if not parts:
+            return self
+        return replace(self, equations=(*self.equations, *parts), _ideal_cache={})
+
+    def _split_equation(self, poly: Poly) -> tuple[Poly, ...]:
+        """Split a polynomial over real unknowns into real/imaginary equations when split."""
+        if not poly:
+            return ()
+        if self.split and any(c.im for _, c in poly.terms):
+            out = tuple(p for p in (poly.real_part(), poly.imag_part()) if p)
+            return out
+        return (poly,)
+
+    def _ideal(self) -> tuple[dict[str, Poly], tuple[Poly, ...], bool]:
+        """Cached linear substitutions and grlex reduction basis for :attr:`equations`."""
+        key = len(self.equations)
+        cached = self._ideal_cache.get(key)
+        if cached is not None:
+            return cached
+        computed = ideal_basis(self.equations)
+        self._ideal_cache[key] = computed
+        return computed
+
     # }}}
 
     # {{{ terms
 
-    def difference(self, equation: Any) -> Poly:
-        """Zero exactly where the two sides of ``equation`` are the same."""
+    def _raw_difference(self, equation: Any) -> Poly:
+        """Expanded ``left - right`` with known nonzero denominators cleared."""
         found = self.read(equation.left) - self.read(equation.right)
         # no divisor is zero, so multiplying by one of them loses nothing
         for name, divisor in reversed(self.inverses.items()):
@@ -308,6 +367,15 @@ class _Reader:
                     * divisor ** (most - power)
                     for (monomial, coefficient), power in zip(found.terms, powers, strict=True)
                 )
+        return found
+
+    def difference(self, equation: Any) -> Poly:
+        """Zero where the two sides of ``equation`` agree under the equational hypotheses."""
+        found = self._raw_difference(equation)
+        if found and self.equations:
+            subs, basis, inconsistent = self._ideal()
+            if not inconsistent:
+                found = reduce_modulo(found, subs, basis)
         return found
 
     def read(self, expr: Any) -> Poly:
@@ -425,6 +493,17 @@ class _Reader:
         if isinstance(expr, prim.Power):
             return self._is_nonzero(expr.base)
         value = self.read(expr)
+        if self._poly_is_nonzero(value):
+            return True
+        if self.equations:
+            subs, basis, inconsistent = self._ideal()
+            if not inconsistent:
+                reduced = reduce_modulo(value, subs, basis)
+                if reduced != value and self._poly_is_nonzero(reduced):
+                    return True
+        return False
+
+    def _poly_is_nonzero(self, value: Poly) -> bool:
         if value.value() is not None:
             return bool(value)
         if len(value.terms) == 1:

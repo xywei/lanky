@@ -58,13 +58,13 @@ proved:
 $ LANKY_LEAN_MATHLIB=~/mathlib uv run lanky check --table src/lanky/known.py
 STATUS  EFFECTIVE  BY      WHERE         OWNER                         STATEMENT
 ------  ---------  ------  ------------  ----------------------------  ------------------------------------------
-proved  tested     lean    known.py:63   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
-tested  tested     python  known.py:63   log_of_a_power                the term computes what the annotations ...
+proved  tested     lean    known.py:71   log_of_a_power                x : Real, n : Nat |- log(x**n) == n*log(x)
+tested  tested     python  known.py:71   log_of_a_power                the term computes what the annotations ...
 ...
-proved  tested     lean    known.py:103  modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
+proved  tested     lean    known.py:111  modulus_squared               z : Complex |- real(z*conj(z)) == abs(z)**2
 ...
 
-86 facts: 43 proved, 43 tested
+102 facts: 51 proved, 51 tested
 ```
 
 You need neither Lean nor Mathlib to use the library. Lean proved each fact
@@ -247,8 +247,24 @@ Two more facts are about the loop itself:
 - `downward_recurrence_rounding` bounds what rounding does to `y[0]`: the error made at
   each step, times a growth factor that you compute upward, added up. It also covers
   Clenshaw's sum, and a loop that runs upward.
+- `downward_recurrence_rounding_all` generalizes that to every index `m` in `0 .. N` at
+  once using the upward Green's function `v[m, n]`.
 - `downward_recurrence_divisor` is a lower bound for `y[0]`, the number Miller's method
   divides by. One run of the loop, with bounds on `a` and `b`, serves a range of points.
+- `quotient_perturbation_bound` bounds the final normalization error `|a_hat / b_hat - a / b|`
+  when `|b| >= b_min > 0` and perturbations `da, db` satisfy `db < b_min`.
+
+## Rounding of Horner and Estrin evaluation, and conditioning
+
+- `horner_rounding_bound` bounds the forward rounding error of degree-`n` Horner evaluation
+  by `eps * sum(|x|**k * size[k])`.
+- `estrin_rounding_bound` bounds the forward rounding error of depth-`L` Estrin tree
+  evaluation, including repeated-squaring power rounding errors `eta[level]`.
+- `orthogonal_preserves_norm` and `orthogonal_preserves_condition` prove `||Q x||_2 == ||x||_2`
+  and `cond_2(Q A) == cond_2(A)` for any orthonormal-column matrix `Q`.
+- `radix2_diagonal_norm_bound` and `radix2_similarity_condition_bound` bound 2-norms and
+  condition numbers under exact power-of-two diagonal scaling `D` and similarity
+  equilibration `D A D^-1`.
 
 The first one is about real numbers with a stated error in each step: at most `eps` times
 the size of the terms added there. That is the whole model of rounding. Whether your

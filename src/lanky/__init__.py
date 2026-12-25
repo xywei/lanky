@@ -14,6 +14,7 @@ import importlib
 __version__ = "0.12.0"
 
 _EXPORTS: dict[str, tuple[str, str | None]] = {
+    "algebra": ("lanky.algebra", None),
     "check": ("lanky.check", None),
     "check_path": ("lanky.check", "check_path"),
     "hpc": ("lanky.hpc", None),

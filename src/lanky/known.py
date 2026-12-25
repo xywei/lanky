@@ -21,11 +21,14 @@ __all__ = [
     "distribute",
     "downward_recurrence_divisor",
     "downward_recurrence_rounding",
+    "downward_recurrence_rounding_all",
     "downward_recurrence_start",
     "downward_recurrence_tail",
+    "estrin_rounding_bound",
     "exp_of_a_sum",
     "fiber_exchange",
     "geometric_sum",
+    "horner_rounding_bound",
     "log_of_a_power",
     "log_of_a_product",
     "lower_triangle_covered_once",
@@ -34,8 +37,13 @@ __all__ = [
     "modulus_squared",
     "one_more_block",
     "one_more_term",
+    "orthogonal_preserves_condition",
+    "orthogonal_preserves_norm",
     "power_of_two_keeps_digits",
     "power_of_two_moves_range",
+    "quotient_perturbation_bound",
+    "radix2_diagonal_norm_bound",
+    "radix2_similarity_condition_bound",
     "rescaled_recurrence",
     "rescaled_running_sum",
     "rescaled_running_sum_between",
@@ -553,10 +561,161 @@ def downward_recurrence_divisor(
     """
 
 
+@claim
+def downward_recurrence_rounding_all(
+    N: Nat,
+    eps: Real,
+    a: Fn[Nat, Real],
+    b: Fn[Nat, Real],
+    g: Fn[Nat, Real],
+    y: Fn[Nat, Real],
+    c: Fn[Nat, Real],
+    size: Fn[Nat, Real],
+    v: Fn[Nat, Nat, Real],
+    exact: all(y[n] == g[n] + a[n + 1] * y[n + 1] - b[n + 1] * y[n + 2] for n in Fin[N]),
+    starts: (c[N] == y[N]) & (c[N + 1] == y[N + 1]),
+    rounded: all(
+        abs(c[n] - (g[n] + a[n + 1] * c[n + 1] - b[n + 1] * c[n + 2])) <= eps * size[n]
+        for n in Fin[N]
+    ),
+    sizes: all(
+        size[n] == abs(g[n]) + abs(a[n + 1] * c[n + 1]) + abs(b[n + 1] * c[n + 2])
+        for n in Fin[N]
+    ),
+    rises: all(
+        (v[m, m] == 0)
+        & (v[m, m + 1] == 1)
+        & all(
+            v[m, n + 2] == a[n + 1] * v[m, n + 1] - b[n] * v[m, n]
+            for n in Fin[N]
+            if n >= m
+        )
+        for m in Fin[N + 1]
+    ),
+) -> all(
+    abs(c[m] - y[m]) <= eps * sum(abs(v[m, n + 1]) * size[n] for n in Fin[N] if n >= m)
+    for m in Fin[N + 1]
+):
+    """How far rounding moves every value y[m] of a downward recurrence at once, using the
+    upward Green's function v[m, n] from each index m (Mathlib: abs_add_le, by induction).
+
+    Generalizes downward_recurrence_rounding from y[0] alone to all m = 0, ..., N in one
+    statement: an error at step n >= m reaches y[m] scaled by v[m, n + 1].
+    """
+
+
+@claim
+def quotient_perturbation_bound(
+    a: Real,
+    b: Real,
+    a_hat: Real,
+    b_hat: Real,
+    da: Real,
+    db: Real,
+    b_min: Real,
+    positive: b_min > 0,
+    away: abs(b) >= b_min,
+    num_err: abs(a_hat - a) <= da,
+    den_err: abs(b_hat - b) <= db,
+    den_safe: db < b_min,
+) -> abs(a_hat / b_hat - a / b) <= (da + abs(a / b) * db) / (b_min - db):
+    """Final normalization division error when numerator and denominator are perturbed and
+    the exact denominator stays at least b_min away from zero
+    (Mathlib: abs_sub_abs_le_abs_sub, div_le_div₀).
+
+    Pairs with downward_recurrence_divisor (for b_min) and downward_recurrence_rounding_all
+    (for da and db) to bound the final normalization f[n] = (t[n] * f[0]) / t[0] of
+    Miller's algorithm.
+    """
+
+
 # }}}
 
 
-# {{{ scaling by powers of two
+# {{{ rounding of Horner and Estrin polynomial evaluation
+
+
+@claim
+def horner_rounding_bound(
+    n: Nat,
+    x: Real,
+    eps: Real,
+    a: Fn[Nat, Real],
+    p: Fn[Nat, Real],
+    h: Fn[Nat, Real],
+    size: Fn[Nat, Real],
+    exact_start: p[n] == a[n],
+    exact_step: all(p[k] == a[k] + x * p[k + 1] for k in Fin[n]),
+    starts: h[n] == a[n],
+    rounded: all(abs(h[k] - (a[k] + x * h[k + 1])) <= eps * size[k] for k in Fin[n]),
+    sizes: all(size[k] == abs(a[k]) + abs(x * h[k + 1]) for k in Fin[n]),
+) -> abs(h[0] - p[0]) <= eps * sum(abs(x) ** k * size[k] for k in Fin[n]):
+    """How far rounding moves Horner's evaluation of a degree-n polynomial, when each step
+    is off by at most eps times the magnitude sum of its terms
+    (Mathlib: abs_add_le, by induction on n).
+
+    p[0] is the exact polynomial sum(a[k] * x**k) and h[0] is what Horner's loop computes.
+    Under IEEE-754 arithmetic with unit roundoff u (no underflow), eps == (1 + u)**2 - 1
+    holds for unfused multiply-add and eps == u holds for FMA.
+    """
+
+
+@claim
+def estrin_rounding_bound(
+    L: Nat,
+    eps: Real,
+    X: Fn[Nat, Real],
+    Xhat: Fn[Nat, Real],
+    eta: Fn[Nat, Real],
+    P: Fn[Nat, Nat, Real],
+    Q: Fn[Nat, Nat, Real],
+    S: Fn[Nat, Nat, Real],
+    E: Fn[Nat, Nat, Real],
+    pow_err: all(abs(Xhat[level] - X[level]) <= eta[level] for level in Fin[L]),
+    leaves: all(abs(Q[0, j] - P[0, j]) <= E[0, j] for j in Fin[2**L]),
+    exact_tree: all(
+        P[level + 1, j] == P[level, 2 * j] + X[level] * P[level, 2 * j + 1]
+        for level in Fin[L]
+        for j in Fin[2**L]
+        if j * 2 ** (level + 1) < 2**L
+    ),
+    rounded_tree: all(
+        abs(Q[level + 1, j] - (Q[level, 2 * j] + Xhat[level] * Q[level, 2 * j + 1]))
+        <= eps * S[level, j]
+        for level in Fin[L]
+        for j in Fin[2**L]
+        if j * 2 ** (level + 1) < 2**L
+    ),
+    sizes: all(
+        S[level, j] == abs(Q[level, 2 * j]) + abs(Xhat[level] * Q[level, 2 * j + 1])
+        for level in Fin[L]
+        for j in Fin[2**L]
+        if j * 2 ** (level + 1) < 2**L
+    ),
+    bounds: all(
+        E[level + 1, j]
+        >= eps * S[level, j]
+        + E[level, 2 * j]
+        + abs(X[level]) * E[level, 2 * j + 1]
+        + eta[level] * abs(Q[level, 2 * j + 1])
+        for level in Fin[L]
+        for j in Fin[2**L]
+        if j * 2 ** (level + 1) < 2**L
+    ),
+) -> abs(Q[L, 0] - P[L, 0]) <= E[L, 0]:
+    """How far rounding moves Estrin's binary-tree evaluation of depth L, accounting for
+    both per-node multiply-add rounding and repeated-squaring error in Xhat[level]
+    (Mathlib: abs_add_le, by induction on L).
+
+    P[level, j] is the exact tree with X[level] = x**(2**level), Q[level, j] is the
+    computed tree with rounded powers Xhat[level], and E[L, 0] bounds |Q[L, 0] - P[L, 0]|.
+    """
+
+
+# }}}
+
+
+# {{{ scaling by powers of two and orthogonal changes of basis
 
 # Numbers are counted in units of the smallest one a format has. A number of the format is
 # then m * 2**e, with a whole number m of limited length, the digits, and e >= 0.
@@ -586,6 +745,131 @@ def power_of_two_moves_range(
     With high == low + 1 for the largest entry of a column, this picks the k that brings
     that entry to a size from 2**low to 2**(low + 1). power_of_two_keeps_digits says
     which of the other entries keep all their digits.
+    """
+
+
+@claim
+def orthogonal_preserves_norm(
+    n: Nat,
+    Q: Fn[Fin[n], Fin[n], Real],
+    x: Fn[Fin[n], Real],
+    unit_columns: all(sum(Q[k, i] * Q[k, i] for k in Fin[n]) == 1 for i in Fin[n]),
+    orthogonal_columns: all(
+        sum(Q[k, i] * Q[k, j] for k in Fin[n]) == 0
+        for i in Fin[n]
+        for j in Fin[n]
+        if i != j
+    ),
+) -> sqrt(sum(sum(Q[k, i] * x[i] for i in Fin[n]) ** 2 for k in Fin[n])) == sqrt(
+    sum(x[i] ** 2 for i in Fin[n])
+):
+    """An orthogonal matrix Q (Q^T Q = I) preserves the Euclidean 2-norm: ||Q x||_2 == ||x||_2
+    (Mathlib: Finset.sum_comm, Finset.sum_eq_single).
+    """
+
+
+@claim
+def orthogonal_preserves_condition(
+    m: Nat,
+    n: Nat,
+    Q: Fn[Fin[m], Fin[m], Real],
+    A: Fn[Fin[m], Fin[n], Real],
+    x: Fn[Fin[n], Real],
+    sigma_min: Real,
+    sigma_max: Real,
+    unit_columns: all(sum(Q[k, i] * Q[k, i] for k in Fin[m]) == 1 for i in Fin[m]),
+    orthogonal_columns: all(
+        sum(Q[k, i] * Q[k, j] for k in Fin[m]) == 0
+        for i in Fin[m]
+        for j in Fin[m]
+        if i != j
+    ),
+    lower: sigma_min * sqrt(sum(x[j] ** 2 for j in Fin[n]))
+    <= sqrt(sum(sum(A[i, j] * x[j] for j in Fin[n]) ** 2 for i in Fin[m])),
+    upper: sqrt(sum(sum(A[i, j] * x[j] for j in Fin[n]) ** 2 for i in Fin[m]))
+    <= sigma_max * sqrt(sum(x[j] ** 2 for j in Fin[n])),
+) -> (
+    sigma_min * sqrt(sum(x[j] ** 2 for j in Fin[n]))
+    <= sqrt(
+        sum(
+            sum(sum(Q[k, i] * A[i, j] for i in Fin[m]) * x[j] for j in Fin[n]) ** 2
+            for k in Fin[m]
+        )
+    )
+) & (
+    sqrt(
+        sum(
+            sum(sum(Q[k, i] * A[i, j] for i in Fin[m]) * x[j] for j in Fin[n]) ** 2
+            for k in Fin[m]
+        )
+    )
+    <= sigma_max * sqrt(sum(x[j] ** 2 for j in Fin[n]))
+):
+    """Left multiplication by an orthogonal matrix Q preserves every 2-norm singular-value
+    bound of A, hence cond_2(Q A) == cond_2(A)
+    (Mathlib: Finset.sum_comm, Finset.sum_eq_single).
+    """
+
+
+@claim
+def radix2_diagonal_norm_bound(
+    n: Nat,
+    e_min: Nat,
+    e_max: Nat,
+    e: Fn[Fin[n], Nat],
+    x: Fn[Fin[n], Real],
+    exponents: all((e_min <= e[i]) & (e[i] <= e_max) for i in Fin[n]),
+) -> (
+    2**e_min * sqrt(sum(x[i] ** 2 for i in Fin[n]))
+    <= sqrt(sum((2 ** e[i] * x[i]) ** 2 for i in Fin[n]))
+) & (
+    sqrt(sum((2 ** e[i] * x[i]) ** 2 for i in Fin[n]))
+    <= 2**e_max * sqrt(sum(x[i] ** 2 for i in Fin[n]))
+):
+    """A radix-2 diagonal scaling D = diag(2**e[i]) with e_min <= e[i] <= e_max scales the
+    2-norm by between 2**e_min and 2**e_max, so cond_2(D) <= 2**(e_max - e_min)
+    (Mathlib: Real.sqrt_le_sqrt, Finset.sum_le_sum).
+    """
+
+
+@claim
+def radix2_similarity_condition_bound(
+    n: Nat,
+    e_min: Nat,
+    span: Nat,
+    e: Fn[Fin[n], Nat],
+    A: Fn[Fin[n], Fin[n], Real],
+    x: Fn[Fin[n], Real],
+    sigma_min: Real,
+    sigma_max: Real,
+    nonneg_min: sigma_min >= 0,
+    nonneg_max: sigma_max >= 0,
+    exponents: all((e_min <= e[i]) & (e[i] <= e_min + span) for i in Fin[n]),
+    lower: sigma_min * sqrt(sum((x[j] / 2 ** e[j]) ** 2 for j in Fin[n]))
+    <= sqrt(sum(sum(A[i, j] * (x[j] / 2 ** e[j]) for j in Fin[n]) ** 2 for i in Fin[n])),
+    upper: sqrt(sum(sum(A[i, j] * (x[j] / 2 ** e[j]) for j in Fin[n]) ** 2 for i in Fin[n]))
+    <= sigma_max * sqrt(sum((x[j] / 2 ** e[j]) ** 2 for j in Fin[n])),
+) -> (
+    (sigma_min / 2**span) * sqrt(sum(x[j] ** 2 for j in Fin[n]))
+    <= sqrt(
+        sum(
+            sum((2 ** e[i] * A[i, j] / 2 ** e[j]) * x[j] for j in Fin[n]) ** 2
+            for i in Fin[n]
+        )
+    )
+) & (
+    sqrt(
+        sum(
+            sum((2 ** e[i] * A[i, j] / 2 ** e[j]) * x[j] for j in Fin[n]) ** 2
+            for i in Fin[n]
+        )
+    )
+    <= (sigma_max * 2**span) * sqrt(sum(x[j] ** 2 for j in Fin[n]))
+):
+    """Radix-2 diagonal similarity equilibration D A D^-1 with exponents in [e_min, e_min + span]
+    bounds the 2-norm amplification between sigma_min / 2**span and sigma_max * 2**span, so
+    cond_2(D A D^-1) <= 2**(2 * span) * cond_2(A)
+    (Mathlib: Real.sqrt_le_sqrt, Finset.sum_le_sum, pow_add).
     """
 
 
