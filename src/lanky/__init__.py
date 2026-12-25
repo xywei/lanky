@@ -17,6 +17,7 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "check": ("lanky.check", None),
     "check_path": ("lanky.check", "check_path"),
     "hpc": ("lanky.hpc", None),
+    "known": ("lanky.known", None),
     "Condition": ("lanky.conditions", "Condition"),
     "ConditionNotMet": ("lanky.conditions", "ConditionNotMet"),
     "Conditions": ("lanky.conditions", "Conditions"),
