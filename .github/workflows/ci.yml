@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.12", "3.13", "3.14"]
     env:
       # No Lean in this job, on purpose: it is what a user without the `lean`
       # extra gets. The dev sync below does not install the extra, and this
