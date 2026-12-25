@@ -17,6 +17,7 @@ Neither Lean's driver nor sympy is imported with it.
 
 from __future__ import annotations
 
+from lanky.oracles import hpc as _hpc  # noqa: F401 - registers the lanky.hpc lemma library
 from lanky.oracles.cas import CasOracle
 from lanky.oracles.lean import LeanOracle
 from lanky.oracles.polynomials import PolynomialOracle
