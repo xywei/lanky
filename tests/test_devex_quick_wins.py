@@ -478,11 +478,11 @@ def test_symbolic_bool_error_uses_claim_terminology() -> None:
 # {{{ 5. README snippet and examples/gauss.py sanity
 
 
-def test_readme_first_snippet_is_copy_paste_runnable() -> None:
-    """The first Python code block in ``README.md`` executes standalone without errors."""
+def test_readme_upwind_snippet_is_copy_paste_runnable() -> None:
+    """The upwind file in ``README.md`` executes standalone without errors."""
     root = Path(__file__).resolve().parent.parent
     text = (root / "README.md").read_text(encoding="utf-8")
-    start = text.index("```python\n") + len("```python\n")
+    start = text.index("```python\n", text.index("`upwind.py`")) + len("```python\n")
     end = text.index("\n```", start)
     snippet = text[start:end]
     ns: dict[str, object] = {}

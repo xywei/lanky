@@ -15,6 +15,18 @@ All notable changes to lanky are recorded here. The format follows
   Clenshaw's sum. It is about real numbers with a stated error in each step.
   `downward_recurrence_divisor` is a lower bound for the number Miller's method divides by
   (#289).
+- **`lanky check` names a repair in its plain line**, after it has tried it: `pred is false: it
+  breaks at n = 0. Add n > 0: then it is true at all 200 points tried here.` The repair is a
+  missing hypothesis or a condition of the file. One that does not help is not named, and nor
+  is the claim itself.
+- **An unknown name is said in one line**, with what there is instead: `Lanky has no atan. It has
+  cos, exp, log, sin, sqrt and tan.` This is so for a missing import, a misspelt variable or type,
+  `math.atan` and NumPy's `arctan`.
+- **A file without `from __future__ import annotations` gets one line that says so.** Before,
+  it stopped with a `NameError`, or, with `x = 3` above `def f(x: Real) -> x == 3`, was
+  read as `3 == 3` and passed as `tested`.
+- **Python 3.14**: an `assert` of a written proof is a step there too.
+- The plain line of a fact that a plugin refutes gives the reason and the witness.
 - `reversed(Fin[3])` runs over 2, 1, 0.
 - A plugin's own kind of `Fin` has no Lean type, and Lanky says so. It ended in a
   `RecursionError`.

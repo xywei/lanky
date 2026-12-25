@@ -551,7 +551,7 @@ def test_math_of_a_variable_names_the_call_and_the_term_to_write() -> None:
     instead, and neither named the call or what to write. Each is refused
     while the annotation is read, naming the call and the term that is the
     floor, and so is ``math.ceil``; the other functions of ``math`` ask for
-    a float, and are refused naming the term and the terms to write.
+    a float, and are refused naming the functions there are.
     """
 
     def floor_below(x: Real) -> math.floor(x) >= x - 1:
@@ -594,7 +594,7 @@ def test_math_of_a_variable_names_the_call_and_the_term_to_write() -> None:
     def close(x: Real) -> math.isclose(x, 1.0) | (x != 1):
         """Inside a generator too, and in any argument."""
 
-    with pytest.raises(TypeError, match=r"^x was made a Python number by the annotation"):
+    with pytest.raises(TypeError, match=r"isclose comes from math here and works on numbers"):
         claim(close)
 
     # the term the message names is the claim, read and tested

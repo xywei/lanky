@@ -1,10 +1,38 @@
 # Lanky
 
-Write mathematics as Python, and run it. A statement is a function. Lanky tells
-you whether it holds, how strong the evidence is, and, when it fails, which
-numbers break it.
+Write mathematics as Python, and run it. For a small angle, sin x is close to x.
+How close? Save this as `angle.py`:
+
+```python
+from __future__ import annotations
+
+from lanky import Real, claim, sin
+
+
+@claim
+def small_angle(x: Real, small: -0.1 <= x <= 0.1) -> abs(sin(x) - x) <= 0.0002:
+    """For a small angle, sin x is close to x."""
+```
+
+```console
+$ lanky check angle.py
+small_angle holds: series decided it.
+```
+
+That is for every real number in the interval, not only for the ones tried.
+
+## Install
+
+You need Python 3.12 or newer.
+
+```sh
+python -m pip install lanky
+```
 
 ## Write a statement
+
+A statement is a function. Lanky tells you whether it holds, how strong the
+evidence is, and, when it fails, which numbers break it.
 
 Moving a wave across a mesh with the upwind scheme is safe only if the time step
 is short enough: the CFL condition. Name the condition, and say what holds
@@ -40,13 +68,10 @@ with cfl as (c, dt, h, forward, positive, stable):
 The parameters are the variables and the assumptions. The return annotation is
 what you claim.
 
+The first line, `from __future__ import annotations`, belongs at the top of every
+file with claims. It leaves the annotations for Lanky to read.
+
 ## Run it
-
-You need Python 3.12 or newer.
-
-```sh
-python -m pip install lanky
-```
 
 Start Python in the same directory, and ask at numbers of your own:
 

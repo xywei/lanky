@@ -41,7 +41,8 @@ annotation `all`, `any`, `sum` and `abs` are lanky's, so an annotation that
 calls one of them in a module that binds the name to a function of its own,
 as `from numpy import abs` does, is refused; call that one by another name,
 `np.abs`. A file like this needs `from __future__ import annotations` so the
-annotations are not evaluated by Python first.
+annotations are not evaluated by Python first. Where the line is missing and it
+matters, `lanky check` says so: `Python read this def before Lanky could.`
 
 The bodies are docstrings, so these claims have no proof written out, and
 lanky's strategies try to prove them. A body can also be the proof, written

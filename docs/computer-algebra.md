@@ -37,7 +37,7 @@ $ lanky check squares.py
 difference_of_squares holds: exact algebra decided it.
 square_of_a_sum is false: it breaks at a = 1 and b = 1.
 cancels holds: exact algebra decided it.
-cancels_everywhere is not proved: true at all 200 points tried here.
+cancels_everywhere is not proved: true at all 200 points tried here. Add x - y != 0: then exact algebra decides it.
 ```
 
 The last claim has no value at `x == y`, so it does not hold there. With Mathlib
