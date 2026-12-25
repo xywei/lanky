@@ -6,6 +6,8 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+- `lanky check` no longer stops with a `KeyError` where a plugin's fact rests on a fact of
+  another file. It names that fact and says that it is not proved here.
 - **A reader's edition of the last step of the 2026 proof of the Riemann hypothesis**,
   `examples/primes_and_zeros.py`: why a bound on a sum over primes puts the zeros of zeta on
   a line, with every definition as Python that runs. `examples/primes_and_zeros.lean` ties

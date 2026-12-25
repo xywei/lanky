@@ -561,7 +561,12 @@ class Ledger:
         if not names:
             return ""
         missing = _missing_claim_labels({name for name in names if name not in self}, set())
-        said = _joined([missing.get(name) or self._name(self._facts[name]) for name in names])
+        said = _joined(
+            [
+                self._name(self._facts[name]) if name in self else missing.get(name, name)
+                for name in names
+            ]
+        )
         return f"{said}, which {'is' if len(names) == 1 else 'are'} not proved here"
 
 
