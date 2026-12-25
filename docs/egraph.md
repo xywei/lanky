@@ -1,0 +1,70 @@
+# Proof-carrying E-graph engine (`lanky.egraph`)
+
+`lanky.egraph` provides a hash-consed flat-arena equality saturation engine
+with pluggable cost-model extraction and automatic proof-certificate
+generation.
+
+Importing `lanky.egraph` pulls in pure Python stdlib only — zero eager
+`numpy`, `pymbolic`, `sympy`, or Lean imports — while offering lazy interop
+with `lanky.terms` and exact polynomial verification through
+`lanky.oracles.polynomials.PolynomialOracle` (see
+[computer-algebra.md](computer-algebra.md)).
+
+## Core design
+
+- **Hash-consed E-graph (`EGraph`, `ENode`, `Expr`)**: Dense integer
+  `EClassId`s backed by a path-compressing union-find, canonical hashcons map
+  `ENode -> EClassId`, and worklist congruence closure (`rebuild()`).
+- **Mandatory lemma provenance (`RewriteRule`)**: Every pattern rewrite rule
+  (`PatVar`, `PatNode`, optional `guard`, optional `bidirectional`) carries a
+  non-empty `lemma_ref` identifying the mathematical identity behind the step.
+- **Proof-producing congruence closure (`explain`)**: Every merge records a
+  rewrite or congruence edge in a separate acyclic proof forest (without path
+  compression). `explain(e1, e2)` walks the unique forest path without mutating
+  the E-graph, expands congruence edges by timestamp order, prunes cyclic
+  detours, and returns a replayable `EquivalenceProof`.
+- **Bounded saturation (`saturate`)**: Enforces both `max_iters` and
+  `max_nodes` budgets so associative/commutative and distributive rule packs
+  always terminate cleanly.
+- **Cost-model extraction (`extract`, `AstSizeCost`, `OpCostModel`)**:
+  Iterative fixed-point extraction selects the minimum-cost acyclic tree and
+  emits its `EquivalenceProof` from the original root expression.
+
+## Built-in verified rule packs
+
+| Pack | Purpose | Example `lemma_ref`s |
+| --- | --- | --- |
+| `RING_RULES` | Commutative ring identities, associativity, commutativity, negation, and distributivity | `ring.add_comm`, `ring.mul_assoc`, `ring.mul_distrib_left`, `ring.sub_self` |
+| `HORNER_RULES` | Polynomial Horner factoring and small-integer power lowering | `poly.horner_step`, `poly.pow_two`, `poly.pow_three` |
+| `FMA_RULES` | Fused multiply-add grouping and expansion (`a * b + c <-> fma(a, b, c)`) | `ring.fma_group`, `ring.fma_group_comm` |
+
+## Example
+
+```python
+from lanky.egraph import (
+    EGraph,
+    FMA_RULES,
+    HORNER_RULES,
+    OpCostModel,
+    replay_proof,
+    var,
+    verify_proof_with_lanky,
+)
+
+a, b, c, x = map(var, "abcx")
+eg = EGraph()
+root = eg.add_expr(a * x * x + b * x + c)
+
+eg.saturate(HORNER_RULES + FMA_RULES, max_iters=8, max_nodes=3000)
+best, cost, proof = eg.extract(root, OpCostModel(mul_cost=4.0, add_cost=1.0, fma_cost=4.0))
+
+assert str(best) == "fma(fma(a, x, b), x, c)"
+assert replay_proof(proof, HORNER_RULES + FMA_RULES)
+assert verify_proof_with_lanky(proof, rules=HORNER_RULES + FMA_RULES)
+```
+
+## Interop with `lanky.terms`
+
+Use `add_term(expr)` and `extract_term(cid)` (or `extract_term_with_proof(cid)`)
+to optimize `lanky.terms` expressions directly and verify the extracted
+`EquivalenceProof` against `PolynomialOracle` via `verify_proof_with_lanky`.
