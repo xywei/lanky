@@ -285,8 +285,13 @@ def named(name: str) -> Definition | None:
 _ELSEWHERE = ("math", "cmath", "numpy")
 
 
-def numbers_only(exc: BaseException, claimed: Any, annotation: str) -> str | None:
-    """What to write instead, where ``exc`` is ``math.sin`` or the like applied in a statement."""
+def numbers_only(
+    exc: BaseException, claimed: Any, annotation: str, *, any_name: bool = False
+) -> str | None:
+    """What to write instead, where ``exc`` is ``math.sin`` or the like applied in a statement.
+
+    ``any_name`` asks also for a function that lanky does not have, as ``math.atan``.
+    """
     found, trace = None, exc.__traceback__
     while trace is not None:
         frame, trace = trace, trace.tb_next
@@ -307,11 +312,15 @@ def numbers_only(exc: BaseException, claimed: Any, annotation: str) -> str | Non
     if called is None:
         return None
     name, home = called
-    if name not in {"exp", "log", "sqrt"} and not isinstance(library().get(name), Definition):
+    from lanky.mistakes import functions, no_such_function
+
+    ours = name in functions()
+    if not ours and (not any_name or name in {"floor", "ceil"}):
         return None
+    instead = f"Write: from lanky import {name}" if ours else no_such_function(name)
     return (
         f"{os.path.basename(path)}:{line}: {name} comes from {home} here and works on numbers "
-        f"only. Write: from lanky import {name}"
+        f"only. {instead}"
     )
 
 
