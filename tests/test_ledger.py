@@ -385,6 +385,16 @@ def test_a_proof_from_an_axiom_is_worth_the_axiom_and_is_under_it() -> None:
     assert ledger.support("jump") == Support(effective=Status.ASSUMED, under=())
 
 
+def test_a_fact_on_facts_of_another_file_is_said_not_settled() -> None:
+    """A plugin chooses its ids, so a fact this ledger lacks may be named by its id alone."""
+    apart = ("claim:other.helper@9", "post:other.kernel:total")
+    ledger = Ledger([make_fact("top", Status.DECIDED, decided_by="isl", rests_on=apart)])
+    assert repr(ledger) == (
+        "top is not settled: it rests on helper and post:other.kernel:total, "
+        "which are not proved here."
+    )
+
+
 def test_the_effective_status_is_the_weakest_over_the_closure() -> None:
     """Established facts below lower the worth without being assumptions."""
     ledger = Ledger(
