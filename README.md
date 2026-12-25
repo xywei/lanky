@@ -1,5 +1,7 @@
 # Lanky
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25635111.svg)](https://doi.org/10.5281/zenodo.25635111)
+
 Write mathematics as Python, and run it. For a small angle, sin x is close to x.
 How close? Save this as `angle.py`:
 
@@ -190,8 +192,21 @@ AI involvement throughout.
 
 ## Citing
 
-To cite lanky, use the data in [CITATION.cff](https://github.com/xywei/lanky/blob/main/CITATION.cff).
-GitHub's "Cite this repository" button gives it as BibTeX or APA.
+If you use lanky in your work, please cite it via its permanent Zenodo concept
+DOI ([`10.5281/zenodo.25635111`](https://doi.org/10.5281/zenodo.25635111), which
+always resolves to the latest release) or the metadata in
+[CITATION.cff](https://github.com/xywei/lanky/blob/main/CITATION.cff) (also
+available from GitHub's "Cite this repository" button):
+
+```bibtex
+@software{wei_lanky,
+  author  = {Wei, Xiaoyu},
+  title   = {lanky},
+  doi     = {10.5281/zenodo.25635111},
+  url     = {https://github.com/xywei/lanky},
+  year    = {2026}
+}
+```
 
 ## License
 
