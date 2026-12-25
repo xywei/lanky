@@ -65,6 +65,24 @@
     "propext"
    ]
   },
+  "downward_recurrence_divisor": {
+   "statement": "1ca2558549fe8d32e466863ed2985e833e022e6120110dac3a9d75f93aae96fb",
+   "proof": "57d7b0f7d34639d3bfb5a22fa3b5b090b69efe77e23e47f79a80b8f966ee5df1",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "downward_recurrence_rounding": {
+   "statement": "2aaddaf8235da314387b892c9469a4d77bd2c7f4be1d93628cccf08e4dab865e",
+   "proof": "a87040745fb1526f65648b1a738b6c155eaba52cf8eee00bb086fbc522c56b15",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
   "downward_recurrence_start": {
    "statement": "2c4044c37771eb34dca11ac894f07e62c7a06a3aded0f3eec5b688cb36646d57",
    "proof": "02416c91e4e65285ddddcd5f9c6283979ad99f168d120a3c9db55bf67b826885",
@@ -221,6 +239,15 @@
   "rescaled_running_sum_between": {
    "statement": "fefc265321abfbeb31a44180fac4484e1c5ae910a09bf09910fa52cdff88ac60",
    "proof": "37f7f40d05c36f5f813b2b672ae5f0a4d77ae58d1a6ba4a8821ec914f7d61ef0",
+   "axioms": [
+    "Classical.choice",
+    "Quot.sound",
+    "propext"
+   ]
+  },
+  "rest_of_a_series": {
+   "statement": "fa3d878b8b85a71858aff6a50dbe45c0427da95d09cbc9b6571beec3c57fbf3b",
+   "proof": "5d1feccaae81dcf3bc13a37a7abf6060d1883f992164323ce819363814954e5d",
    "axioms": [
     "Classical.choice",
     "Quot.sound",
