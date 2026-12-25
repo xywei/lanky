@@ -6,6 +6,19 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-25
+
+### Added
+
+- **Core-Lean-verified HPC proof library (`lanky.hpc`)** (#301): verified indexing,
+  Karras radix-tree bounds, octree traversal invariants, and DFS stack-depth bounds
+  proved in core Lean without requiring Mathlib.
+
+### Documentation
+
+- **Human author metadata in `CITATION.cff`** (#302): populated author names and
+  citation metadata for academic citation.
+
 ## [0.12.0] - 2026-12-24
 
 `lanky check FILE` now answers in plain sentences. A script that read the old table finds it
