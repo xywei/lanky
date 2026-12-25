@@ -9,7 +9,7 @@ from lanky import cli
 
 
 def test_version() -> None:
-    assert lanky.__version__ == "0.12.0"
+    assert lanky.__version__ == "0.12.1"
 
 
 def test_module_has_docstring() -> None:
