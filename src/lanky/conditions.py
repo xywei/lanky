@@ -11,11 +11,6 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
 
-import pymbolic.primitives as prim
-
-from lanky._term_ops import override as _override
-from lanky.terms import LogicalAnd, Var, evaluate, evaluate_annotations, render, truth_value
-
 __all__ = [
     "Assuming",
     "Condition",
@@ -84,6 +79,8 @@ def in_force() -> tuple[Under, ...]:
 
 def assuming_in_force(entries: tuple[Under, ...]) -> Any:
     """Temporarily set ``entries`` as the active :func:`in_force` tuple."""
+    from lanky._term_ops import override as _override
+
     return _override(_IN_FORCE, entries)
 
 
@@ -138,13 +135,16 @@ def signature_text(fn: Any, names: Sequence[str], name: str) -> str:
     except Exception:  # noqa: BLE001 - the names alone, then
         raw = {}
     parts = []
+    prim = sys.modules.get("pymbolic.primitives")
     for parameter in names:
         annotation = raw.get(parameter)
         if annotation is None:
             parts.append(parameter)
         elif isinstance(annotation, str):
             parts.append(f"{parameter}: {' '.join(annotation.split())}")
-        elif isinstance(annotation, prim.ExpressionNode):
+        elif prim is not None and isinstance(annotation, prim.ExpressionNode):
+            from lanky.terms import render
+
             parts.append(f"{parameter}: {render(annotation)}")
         else:
             parts.append(f"{parameter}: {getattr(annotation, '__name__', annotation)}")
@@ -226,7 +226,12 @@ class Assuming:
                     f"{line} binds {name}, which {where} binds already, "
                     f"as {other.signature} names it; give one of the two another name"
                 )
-            value = Var(name) if name in sorts else props[name]
+            if name in sorts:
+                from lanky.terms import Var
+
+                value = Var(name)
+            else:
+                value = props[name]
             values.append((name, value))
         return Under(self, tuple(values))
 
@@ -329,7 +334,10 @@ class Condition(Assuming):
     def __init__(self, fn: Any) -> None:
         import functools
 
+        import pymbolic.primitives as prim
+
         from lanky.faithful import capture
+        from lanky.terms import evaluate_annotations
         from lanky.theory import _module_of, _refuse_a_builtin_annotation
 
         self.fn = fn
@@ -462,7 +470,7 @@ class Condition(Assuming):
     def fact(self) -> Any:
         """The condition's row: whether its conditions can hold at all, never ``proved``."""
         from lanky.ledger import Fact, Status
-        from lanky.terms import Forall
+        from lanky.terms import Forall, LogicalAnd, Var, render
 
         binders = tuple((Var(name), sort) for name, sort in self.variables)
         props = [prop for _, prop in self.hypotheses]
@@ -579,6 +587,7 @@ def _holds_everywhere(
     arguments: Mapping[str, Any],
 ) -> bool:
     """Whether every named condition holds at concrete ``arguments``."""
+    from lanky.terms import evaluate, truth_value
     from lanky.theory import _as_family
 
     sorts = dict(variables)
@@ -745,7 +754,7 @@ def suggested_conditions(
     """The lines that name each condition of the file excluding every draw that refutes
     ``claim``.
     """
-    from lanky.terms import Forall, exact_reading
+    from lanky.terms import Forall, evaluate, exact_reading, truth_value
     from lanky.testing import valid_draws
 
     candidates = [found for found in conditions if isinstance(found, Condition)]
@@ -815,12 +824,15 @@ def _conjunction(props: Sequence[Any]) -> Any:
         return True
     if len(props) == 1:
         return props[0]
+    from lanky.terms import LogicalAnd
+
     return LogicalAnd(tuple(props))
 
 
 def _holds_term(value: Any) -> bool:
     """Whether ``value`` is a term, or a container that holds one."""
-    if isinstance(value, prim.ExpressionNode):
+    prim = sys.modules.get("pymbolic.primitives")
+    if prim is not None and isinstance(value, prim.ExpressionNode):
         return True
     if isinstance(value, tuple | list):
         return any(_holds_term(item) for item in value)
