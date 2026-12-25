@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
@@ -27,22 +26,11 @@ __all__ = [
     "shape_of",
 ]
 
-_SYMPY_MISSING = False
-
-
 def _has_sympy() -> bool:
-    """Whether optional ``sympy`` is importable (cached after a miss)."""
-    global _SYMPY_MISSING
-    if "sympy" in sys.modules:
-        return True
-    if _SYMPY_MISSING:
-        return False
-    try:
-        import sympy  # noqa: F401
-    except ImportError:
-        _SYMPY_MISSING = True
-        return False
-    return True
+    """Whether optional ``sympy`` is importable."""
+    from lanky.cas import is_available
+
+    return is_available()
 
 
 # {{{ affine forms

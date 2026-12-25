@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import math
 import numbers
-from collections.abc import Iterator, Mapping
+import sys
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
+from importlib.util import find_spec
 from numbers import Number
 from typing import Any
 
@@ -43,10 +45,27 @@ from lanky.terms import (
 __all__ = [
     "Equation",
     "Untranslatable",
+    "affine_poly",
+    "applied_undef_atoms",
+    "cancel_expr",
     "check_shape",
+    "collect_expr",
+    "diff_expr",
     "equations",
+    "expand_expr",
+    "factor_expr",
     "from_sympy",
+    "is_available",
+    "is_finite_expr",
+    "lower_expr",
+    "make_function",
+    "make_integer",
+    "make_rational",
+    "make_symbol",
+    "optional_sympy",
     "simplify_difference",
+    "simplify_expr",
+    "solve_linear",
     "symbol_for",
     "sympy_module",
     "to_sympy",
@@ -55,6 +74,17 @@ __all__ = [
 
 class Untranslatable(ValueError):
     """Raised when a lanky term or SymPy expression has no sound counterpart on the other side."""
+
+
+def is_available() -> bool:
+    """Return whether optional ``sympy`` is importable, without eagerly importing it."""
+    if "sympy" in sys.modules:
+        return sys.modules["sympy"] is not None
+    try:
+        spec = find_spec("sympy")
+    except (ImportError, ValueError):  # pragma: no cover
+        return False
+    return spec is not None and spec.origin is not None
 
 
 def sympy_module() -> Any:
@@ -66,6 +96,16 @@ def sympy_module() -> Any:
             'sympy is not installed; the CAS bridge needs it (pip install "lanky[cas]")'
         ) from exc
     return sympy
+
+
+def optional_sympy() -> Any | None:
+    """Return the ``sympy`` module when installed, or ``None`` without raising."""
+    if not is_available():
+        return None
+    try:
+        return sympy_module()
+    except ImportError:
+        return None
 
 
 # {{{ lanky to sympy
@@ -290,6 +330,143 @@ def _comparisons(term: Any, binders: tuple) -> Iterator[tuple[Any, tuple]]:
 
 
 # {{{ sympy to lanky
+
+
+def simplify_expr(expr: Any) -> Any:
+    """Simplify a CAS expression via SymPy."""
+    return sympy_module().simplify(expr)
+
+
+def expand_expr(expr: Any, **kwargs: Any) -> Any:
+    """Expand a CAS expression via SymPy."""
+    return sympy_module().expand(expr, **kwargs)
+
+
+def factor_expr(expr: Any) -> Any:
+    """Factor a CAS expression via SymPy."""
+    return sympy_module().factor(expr)
+
+
+def cancel_expr(expr: Any) -> Any:
+    """Put a rational CAS expression into canonical cancelled form via SymPy."""
+    return sympy_module().cancel(expr)
+
+
+def collect_expr(expr: Any, syms: Any, *, func: Any = None) -> Any:
+    """Collect terms of ``expr`` in ``syms``, optionally transforming coefficients via ``func``."""
+    return sympy_module().collect(expr, syms, func=func)
+
+
+def diff_expr(expr: Any, var: Any) -> Any:
+    """Differentiate ``expr`` with respect to ``var`` via SymPy."""
+    return sympy_module().diff(expr, var)
+
+
+def solve_linear(
+    equations: Sequence[Any], unknowns: Sequence[Any]
+) -> tuple[tuple[Any, ...], ...] | None:
+    """Solve linear ``equations`` for ``unknowns``, returning finite solutions or ``None``."""
+    sympy = sympy_module()
+    try:
+        solutions = sympy.linsolve(list(equations), list(unknowns))
+    except (ValueError, TypeError, NotImplementedError, sympy.PolynomialError):
+        return None
+    if not isinstance(solutions, sympy.FiniteSet):
+        return None
+    return tuple(tuple(solution) for solution in solutions)
+
+
+def make_symbol(name: str, *, dummy: bool = False, **assumptions: Any) -> Any:
+    """Create a SymPy ``Symbol`` (or ``Dummy`` when ``dummy=True``) with ``assumptions``."""
+    sympy = sympy_module()
+    return (sympy.Dummy if dummy else sympy.Symbol)(name, **assumptions)
+
+
+def make_function(name: str) -> Any:
+    """Create an undefined SymPy ``Function`` named ``name``."""
+    return sympy_module().Function(name)
+
+
+def make_integer(value: int) -> Any:
+    """Create an exact SymPy ``Integer``."""
+    return sympy_module().Integer(value)
+
+
+def make_rational(numerator: int, denominator: int = 1) -> Any:
+    """Create an exact SymPy ``Rational``."""
+    return sympy_module().Rational(numerator, denominator)
+
+
+def applied_undef_atoms(expr: Any) -> set[Any]:
+    """Return every applied undefined function atom in ``expr``."""
+    sympy = sympy_module()
+    return set(expr.atoms(sympy.core.function.AppliedUndef))
+
+
+def affine_poly(expr: Any, symbols: Sequence[Any]) -> Any | None:
+    """Return a SymPy ``Poly`` of total degree at most 1 over ``symbols``, or ``None``."""
+    sympy = sympy_module()
+    try:
+        polynomial = sympy.Poly(expr, *symbols)
+    except sympy.PolynomialError:
+        return None
+    if polynomial.total_degree() > 1:
+        return None
+    return polynomial
+
+
+def is_finite_expr(expr: Any) -> bool:
+    """Return whether ``expr`` contains no SymPy ``zoo``, ``nan``, or ``oo``."""
+    sympy = sympy_module()
+    return not expr.has(sympy.zoo, sympy.nan, sympy.oo)
+
+
+def lower_expr(
+    expr: Any,
+    *,
+    resolve_var: Callable[[prim.Variable], Any] | None = None,
+    resolve_app: Callable[[prim.Call | prim.Subscript], Any] | None = None,
+    resolve_other: Callable[[Any], Any] | None = None,
+) -> Any:
+    """Lower a lanky arithmetic term to a CAS expression with pluggable var/app/other hooks."""
+    sympy = sympy_module()
+
+    def _convert(node: Any) -> Any:
+        if isinstance(node, bool):
+            raise Untranslatable(f"{node} is a truth value")
+        if isinstance(node, prim.Variable):
+            if resolve_var is not None:
+                return resolve_var(node)
+            return sympy.Symbol(node.name)
+        if isinstance(node, numbers.Number):
+            return _number(node, sympy)
+        if isinstance(node, prim.Call | prim.Subscript):
+            if resolve_app is not None:
+                return resolve_app(node)
+            raise Untranslatable("an application of something that is not a family")
+        if isinstance(node, prim.Sum):
+            return sympy.Add(*(_convert(child) for child in node.children))
+        if isinstance(node, prim.Product):
+            return sympy.Mul(*(_convert(child) for child in node.children))
+        if isinstance(node, prim.Quotient):
+            return _convert(node.numerator) / _convert(node.denominator)
+        if isinstance(node, prim.Power):
+            return sympy.Pow(_convert(node.base), _convert(node.exponent))
+        if isinstance(node, Elementary):
+            attr = _ELEMENTARY_NAMES.get(node.function)
+            if attr is None:
+                raise Untranslatable(f"the function {node.function}")
+            return getattr(sympy, attr)(_convert(node.argument))
+        if isinstance(node, Abs):
+            return sympy.Abs(_convert(node.operand))
+        if isinstance(node, Extremum):
+            arguments = [_convert(argument) for argument in node.arguments]
+            return (sympy.Max if node.function == "max" else sympy.Min)(*arguments)
+        if resolve_other is not None:
+            return resolve_other(node)
+        raise Untranslatable(f"a {type(node).__name__}")
+
+    return _convert(expr)
 
 
 def simplify_difference(difference: Any, *, expand_func: bool = False) -> Any:

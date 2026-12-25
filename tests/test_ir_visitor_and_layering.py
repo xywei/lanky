@@ -583,18 +583,14 @@ ALLOWED_NON_BACKEND_LEAN_IMPORTERS = frozenset(
 
 #: Legacy non-backend modules allowed to import ``sympy`` until Phase 2 isolates them.
 #: This set is a one-way ratchet: entries may be removed, NEVER added.
-ALLOWED_NON_BACKEND_SYMPY_IMPORTERS = frozenset(
-    {
-        "lanky/induction.py",
-        "lanky/proofs/cases.py",
-        "lanky/sums.py",
-    }
-)
+#: Phase 2A migrated ``induction.py``, ``sums.py``, and ``proofs/cases.py`` behind
+#: ``lanky.cas`` capability helpers, driving the legacy allowlist to zero.
+ALLOWED_NON_BACKEND_SYMPY_IMPORTERS: frozenset[str] = frozenset()
 
 
 def test_traits_and_visitor_have_zero_backend_or_numeric_imports() -> None:
     """``traits.py`` and ``visitor.py`` import no lean, sympy, numpy, or pymbolic."""
-    forbidden = ("lanky.lean", "lanky.oracles", "sympy", "numpy", "pymbolic")
+    forbidden = ("lanky.lean", "lanky.oracles", "lanky.backends", "sympy", "numpy", "pymbolic")
     for filename in ("traits.py", "visitor.py"):
         path = SRC_ROOT / filename
         leaks = _imports_matching(path, forbidden)
@@ -604,7 +600,7 @@ def test_traits_and_visitor_have_zero_backend_or_numeric_imports() -> None:
     code = (
         "import sys, lanky.traits, lanky.visitor\n"
         "for mod in ('sympy', 'numpy', 'pymbolic', 'lanky.lean', 'lanky.oracles', "
-        "'lanky.oracles.lean'):\n"
+        "'lanky.oracles.lean', 'lanky.backends', 'lanky.backends.lean'):\n"
         "    assert mod not in sys.modules, f'unexpectedly imported {mod}'\n"
     )
     proc = subprocess.run(
@@ -617,29 +613,39 @@ def test_traits_and_visitor_have_zero_backend_or_numeric_imports() -> None:
 
 
 def test_no_new_lean_imports_outside_backend_allowlist() -> None:
-    """Ratchet: zero new non-backend modules may import ``lanky.lean`` (see RFC #312)."""
+    """Ratchet: zero new non-backend modules import ``lanky.lean`` or ``lanky.backends.lean``."""
     oracles_dir = SRC_ROOT / "oracles"
+    backends_dir = SRC_ROOT / "backends"
     violations: list[str] = []
     for path in sorted(SRC_ROOT.rglob("*.py")):
-        if oracles_dir in path.parents or path == SRC_ROOT / "lean.py":
+        if (
+            oracles_dir in path.parents
+            or backends_dir in path.parents
+            or path == SRC_ROOT / "lean.py"
+        ):
             continue
         rel = path.relative_to(SRC_ROOT.parent).as_posix()
-        hits = _imports_matching(path, ("lanky.lean",))
+        hits = _imports_matching(path, ("lanky.lean", "lanky.backends.lean"))
         if hits and rel not in ALLOWED_NON_BACKEND_LEAN_IMPORTERS:
             for lineno, detail in hits:
                 violations.append(f"{rel}:{lineno}: {detail}")
     assert not violations, (
-        "New non-backend lanky.lean imports detected (blocked by RFC #312 layering ratchet):\n"
+        "New non-backend Lean imports detected (blocked by RFC #312 layering ratchet):\n"
         + "\n".join(violations)
     )
 
 
 def test_no_new_sympy_imports_outside_backend_allowlist() -> None:
-    """Ratchet: zero new non-backend modules may import ``sympy`` (see RFC #312)."""
+    """Ratchet: zero non-backend modules may import ``sympy`` (see RFC #312)."""
     oracles_dir = SRC_ROOT / "oracles"
+    backends_dir = SRC_ROOT / "backends"
     violations: list[str] = []
     for path in sorted(SRC_ROOT.rglob("*.py")):
-        if oracles_dir in path.parents or path == SRC_ROOT / "cas.py":
+        if (
+            oracles_dir in path.parents
+            or backends_dir in path.parents
+            or path == SRC_ROOT / "cas.py"
+        ):
             continue
         rel = path.relative_to(SRC_ROOT.parent).as_posix()
         hits = _imports_matching(path, ("sympy",))
