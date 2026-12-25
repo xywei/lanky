@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+import sys
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from lanky.ledger import Status
-from lanky.testing import OpenStatement
-from lanky.theory import Claim
+if TYPE_CHECKING:
+    from lanky.theory import Claim
 
 __all__ = ["TheoremItem", "pytest_pycollect_makeitem"]
 
@@ -26,6 +26,9 @@ class TheoremItem(pytest.Item):
 
     def runtest(self) -> None:
         """Sample the statement; fail on a counterexample, skip on a vacuous pass."""
+        from lanky.ledger import Status
+        from lanky.testing import OpenStatement
+
         reading = self.theorem.faithful_fact()
         if reading.status is Status.REFUTED:
             provenance = reading.provenance
@@ -68,6 +71,11 @@ class TheoremItem(pytest.Item):
 
 def pytest_pycollect_makeitem(collector: Any, name: str, obj: object) -> Any:
     """Collect a theorem as a test item, unless its name is private."""
-    if isinstance(obj, Claim) and not name.startswith("_"):
+    if name.startswith("_"):
+        return None
+    theory = sys.modules.get("lanky.theory")
+    if theory is None:
+        return None
+    if isinstance(obj, theory.Claim):
         return TheoremItem.from_parent(collector, name=name, theorem=obj)
     return None

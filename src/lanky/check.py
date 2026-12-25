@@ -1050,5 +1050,8 @@ class _CallableCheckModule(types.ModuleType):
             no_cas=no_cas,
         )
 
+    def __dir__(self) -> list[str]:
+        return sorted(__all__)
+
 
 sys.modules[__name__].__class__ = _CallableCheckModule
