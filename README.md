@@ -2,8 +2,12 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25635111.svg)](https://doi.org/10.5281/zenodo.25635111)
 
-Write mathematics as Python, and run it. For a small angle, sin x is close to x.
-How close? Save this as `angle.py`:
+Write mathematical claims as Python functions, run them on concrete inputs, and
+check them with property testing, exact polynomial/series decision procedures,
+proof-carrying E-graph rewrites, or Lean 4—with every result labeled by the
+exact strength of evidence.
+
+For a small angle, `sin(x)` is close to `x`. How close? Save this as `angle.py`:
 
 ```python
 from __future__ import annotations
@@ -114,7 +118,10 @@ no_new_extremum is false: it breaks at c = 7/2, dt = 1, h = 2, u_left = 1/2 and 
 ```
 
 The command then exits with status 1, so it can guard a build. If you use
-pytest, `python -m pytest upwind.py` runs each claim as a test.
+pytest, `python -m pytest upwind.py` runs each claim as a test. From Python, you
+can also call `lanky.diagnose_claim(claim)` for boundary fuzzing, shrunk
+counterexamples, and arithmetic-safety checks, or `lanky.simplify_with_proof(expr)`
+for algebraic simplification with a replayable rewrite certificate.
 
 The [quickstart](https://github.com/xywei/lanky/blob/main/docs/quickstart.md)
 goes on from here, up to a proof written in Python with `for`, `if` and `assert`.
@@ -128,8 +135,8 @@ prints everything that was checked, with the status in the first column.
 | Status | Checker | Install |
 | --- | --- | --- |
 | `tested` | Property testing: Lanky draws values and evaluates your statement. | included |
-| `decided` | Lanky expands both sides of an equation of polynomials, with exact numbers. | included |
-| `decided (heuristic)` | [SymPy](https://www.sympy.org) simplifies an identity. | `pip install "lanky[cas]"` |
+| `decided` | Exact arithmetic: polynomial expansion and series bounds, with exact numbers. | included |
+| `decided (heuristic)` | Proof-carrying E-graph rewrites (checked by step-by-step replay) or [SymPy](https://www.sympy.org) simplification. | included (`[cas]` for SymPy) |
 | `proved` | [Lean](https://lean-lang.org), a proof checker, accepts a proof for every value. | `pip install "lanky[lean]"`, then [set up Lean](https://github.com/xywei/lanky/blob/main/docs/setup.md#set-up-lean-and-mathlib) |
 
 A plug-in can add its own checker. A label never says more than was checked. If

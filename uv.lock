@@ -230,7 +230,7 @@ wheels = [
 
 [[package]]
 name = "lanky"
-version = "0.12.1"
+version = "0.13.0"
 source = { editable = "." }
 dependencies = [
     { name = "cloudpickle", marker = "sys_platform == 'win32'" },

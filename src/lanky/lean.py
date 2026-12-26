@@ -1,4 +1,8 @@
-"""Backward-compatible shim for :mod:`lanky.backends.lean.printer`."""
+"""Backward-compatible shim for :mod:`lanky.backends.lean.printer`.
+
+Deprecated: import :mod:`lanky.backends.lean.printer` directly. Scheduled for
+removal in v0.15.0.
+"""
 
 from __future__ import annotations
 

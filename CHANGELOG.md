@@ -6,6 +6,85 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-26
+
+### Added
+
+- **Proof-carrying E-graph engine and heuristic equational oracle (`lanky.egraph`, `lanky.oracles.egraph`)** (#313, #319):
+  - Pure-Python hash-consed E-graph (`EGraph`) with union-find, congruence closure,
+    pattern-based `RewriteRule`s carrying mandatory `lemma_ref` provenance, bounded
+    equality saturation (`max_iters`, `max_nodes`, `stop_when`, exact constant folding),
+    and pluggable cost models (`AstSizeCost`, `OpCostModel`) with built-in
+    `RING_RULES`, `HORNER_RULES`, `FMA_RULES`, `DEFAULT_RULES`, and `SEMIRING_RULES`.
+  - Proof-producing congruence closure (`explain`, `extract`) producing step-by-step
+    `EquivalenceProof` certificates checked by independent step-by-step `replay_proof`,
+    plus exact rational polynomial-ring checking via `verify_proof_with_lanky`
+    (`PolynomialOracle`) when algebraic cross-checking is requested.
+  - Ergonomic `simplify_with_proof()` returning a `SimplifyResult` (unpackable as
+    `(simplified_expr, original_cost, new_cost, proof)`) directly on `lanky.terms`
+    and pure `Expr` trees.
+  - `EGraphOracle` (`no_egraph` toggle in `check(...)` / `oracle_env`) with explicit
+    `trust_class="heuristic"` provenance: bounded saturation is incomplete and does
+    not refute false claims, independently replays every extracted proof step before
+    accepting an equality, and guards against non-numeric sorts, partial operators
+    (`log`, `sqrt`, negative exponents), `Fn` domain calls, and `Nat` subtraction.
+- **Counterexample diagnosis, shrinking, and arithmetic-safety synthesis (`lanky.diagnose`)** (#311):
+  - `diagnose_claim`: structured boundary fuzzing (zeros, ones, negatives, empty
+    ranges/tables, AST constant neighbors, `int32` boundaries) plus randomized draws,
+    delta counterexample shrinking (`shrink_counterexample`), and atomic
+    violated-subexpression attribution (`ViolatedSubexpr`, `ClaimDiagnosis`).
+  - `arith_safety_obligations` and `check_arith_safety`: synthesize child obligations
+    for `Nat` subtraction underflow, division/modulo by zero, and `Fin[n]` bounds;
+    obligations are checked by counterexample search by default and can optionally be
+    submitted to Lean (`verify_lean=True`) for formal proof.
+- **Declarative IR traits and canonical visitors (`lanky.traits`, `lanky.visitor`)** (#314, #316):
+  - Added declarative `OpTrait` metadata and canonical `TermVisitor` / `TermRewriter`
+    base classes with broader adoption across internal passes.
+- **Lazy domain-pack library namespace (`lanky.libraries`)** (#317):
+  - Added PEP 562 lazy namespace exposing `known`, `hpc`, `algebra`, and
+    `series_bounds` via `list_libraries()` / `get_library()` without eager heavy imports.
+
+### Changed
+
+- **Fast cold imports and lazy loading** (#307, #308, #316, #319):
+  - Exported `lanky.known` lazily from top-level `lanky`, cleaned `dir(lanky.check)`,
+    deferred `pytest` plugin loading, and deferred heavy imports (`numpy`, `pymbolic`,
+    `sympy`, `lean`, `importlib.metadata`, `inspect`, `traceback`, `fractions`, `decimal`)
+    across core entrypoints (`lanky`, `lanky.theory`, `lanky.prelude`, `lanky.check`,
+    `lanky.ledger`, `lanky.plugins`, `lanky.egraph`, `lanky.visitor`).
+- **Backend isolation and modular architecture** (#314, #317, #318, #320):
+  - Consolidated the Lean backend (printer, tactics, REPL session, proof cache, oracle)
+    under `lanky.backends.lean.*` and centralized optional SymPy CAS capability helpers
+    under `lanky.cas` with architectural layering ratchets.
+  - Decomposed all remaining `>= 1,500` LOC monoliths (`terms.py` -> `lanky.ir.*`,
+    `faithful.py` -> `lanky.faithful.*`, `egraph.py` -> `lanky.egraph.*`,
+    `diagnose.py` -> `lanky.diagnose.*`, `intervals.py` -> `lanky.intervals.*`,
+    `backends/lean/{printer,oracle}.py`, `proofs/{compile,trace}.py`, `testing.py`)
+    behind 100%-compatible facades and enforced a global `< 1,500` LOC ratchet.
+
+### Fixed
+
+- **Clearer diagnostics and onboarding hints** (#308, #316):
+  - Dropped tautological goal suggestions from failure explanations.
+  - Improved runtime guidance for missing `from __future__ import annotations` (including
+    Python 3.14 PEP 649 deferred annotations) and surfaced Ruff `F821` configuration in
+    CLI help and documentation.
+
+### Documentation
+
+- **Zenodo concept DOI** (#315): added permanent concept DOI `10.5281/zenodo.25635111`
+  to `CITATION.cff` and `README.md`.
+- **First-page quickstart polish**: clarified evidence labels across property testing,
+  exact arithmetic decision procedures, heuristic E-graph/CAS checks, and Lean proofs.
+
+### Deprecated
+
+- **Legacy Lean backend module shims (scheduled for removal in `v0.15.0`)**:
+  `lanky.lean`, `lanky.oracles.lean`, `lanky.oracles._lean_session`, and
+  `lanky.oracles._lean_cache` remain 100%-compatible aliases in `v0.13.0` and will be
+  removed in **`v0.15.0`**. Downstream code should migrate to `lanky.backends.lean`
+  (`printer`, `oracle`, `session`, `cache`).
+
 ## [0.12.1] - 2026-12-25
 
 ### Added
