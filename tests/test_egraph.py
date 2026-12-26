@@ -36,7 +36,7 @@ from lanky.egraph import (
     verify_proof_with_lanky,
 )
 
-SRC_EGRAPH = Path(__file__).resolve().parents[1] / "src" / "lanky" / "egraph.py"
+SRC_EGRAPH = Path(__file__).resolve().parents[1] / "src" / "lanky" / "egraph"
 
 
 def _expr_depth(expr: Expr) -> int:
@@ -517,20 +517,21 @@ def test_egraph_module_imports_zero_lean_sympy_numpy() -> None:
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
 
-    # 2. Static AST check across the entire file (no lean, sympy, or numpy imports anywhere)
-    tree = ast.parse(SRC_EGRAPH.read_text(encoding="utf-8"), filename=str(SRC_EGRAPH))
+    # 2. Static AST check across the entire package (no lean, sympy, or numpy imports anywhere)
     banned = ("sympy", "numpy", "lean_interact", "lanky.lean", "lanky.oracles.lean")
     violations: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if any(alias.name == b or alias.name.startswith(f"{b}.") for b in banned):
-                    violations.append(f"line {node.lineno}: import {alias.name}")
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if any(mod == b or mod.startswith(f"{b}.") for b in banned):
-                violations.append(f"line {node.lineno}: from {mod} import ...")
-    assert not violations, f"forbidden imports in egraph.py: {violations}"
+    for path in sorted(SRC_EGRAPH.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if any(alias.name == b or alias.name.startswith(f"{b}.") for b in banned):
+                        violations.append(f"{path.name}:{node.lineno}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if any(mod == b or mod.startswith(f"{b}.") for b in banned):
+                    violations.append(f"{path.name}:{node.lineno}: from {mod} import ...")
+    assert not violations, f"forbidden imports in lanky.egraph: {violations}"
 
 
 # }}}
