@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Callable, Iterable, Iterator
-from importlib.metadata import entry_points
 from typing import Any, Protocol, runtime_checkable
+
+
+def entry_points(*args: Any, **kwargs: Any) -> Any:
+    """Lazily delegate to :func:`importlib.metadata.entry_points`."""
+    from importlib.metadata import entry_points as _entry_points
+
+    return _entry_points(*args, **kwargs)
 
 __all__ = [
     "ENTRY_POINT_GROUPS",

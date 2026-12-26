@@ -15,18 +15,18 @@ proof-producing congruence closure), enabling :meth:`EGraph.explain` and
 from __future__ import annotations
 
 import math
-import numbers
+import sys
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from fractions import Fraction
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, runtime_checkable
 
 __all__ = [
     "AstSizeCost",
     "CostModel",
+    "DEFAULT_RULES",
     "EClassId",
     "EGraph",
     "ENode",
@@ -43,12 +43,16 @@ __all__ = [
     "ProofVerificationResult",
     "RING_RULES",
     "RewriteRule",
+    "SEMIRING_RULES",
     "SaturationStats",
+    "SimplifyResult",
     "const",
+    "expr_cost",
     "fma",
     "from_term",
     "render_expr",
     "replay_proof",
+    "simplify_with_proof",
     "to_term",
     "var",
     "verify_proof_with_lanky",
@@ -78,11 +82,17 @@ class NotEquivalentError(ValueError):
 # {{{ Core pure-Python expression & E-node types
 
 
+def _is_fraction(value: Any) -> bool:
+    """Return whether ``value`` is a :class:`fractions.Fraction` without eager import."""
+    mod = sys.modules.get("fractions")
+    return mod is not None and isinstance(value, mod.Fraction)
+
+
 def _normalize_const(value: Any) -> Any:
     """Normalize exact scalar constants so hash-consing avoids int/Fraction drift."""
     if isinstance(value, bool):
         return value
-    if isinstance(value, Fraction) and value.denominator == 1:
+    if _is_fraction(value) and value.denominator == 1:
         return int(value.numerator)
     return value
 
@@ -92,7 +102,7 @@ def _as_expr(value: Any) -> Expr:
         return value
     if isinstance(value, bool):
         return Expr("bool", (), value)
-    if isinstance(value, (int, float, complex, Fraction)):
+    if isinstance(value, (int, float, complex)) or _is_fraction(value):
         return Expr("const", (), _normalize_const(value))
     raise TypeError(f"cannot lift {value!r} to an egraph Expr")
 
@@ -222,7 +232,7 @@ def render_expr(expr: Expr, _parent_prec: int = 0) -> str:
     if expr.op == "var":
         return str(expr.value)
     if expr.op in ("const", "bool"):
-        if isinstance(expr.value, Fraction) and expr.value.denominator != 1:
+        if _is_fraction(expr.value) and expr.value.denominator != 1:
             text = f"{expr.value.numerator}/{expr.value.denominator}"
             return f"({text})" if _parent_prec > 15 else text
         return repr(expr.value)
@@ -280,7 +290,7 @@ def _as_pattern(value: Any) -> Pattern:
         return value
     if isinstance(value, bool):
         return PatNode("bool", (), value)
-    if isinstance(value, (int, float, complex, Fraction)):
+    if isinstance(value, (int, float, complex)) or _is_fraction(value):
         return PatNode("const", (), _normalize_const(value))
     raise TypeError(f"cannot lift {value!r} to an egraph Pattern")
 
@@ -473,7 +483,7 @@ class SaturationStats:
     num_classes: int
     num_nodes: int
     saturated: bool
-    stop_reason: Literal["saturated", "iter_limit", "node_limit"]
+    stop_reason: Literal["saturated", "iter_limit", "node_limit", "goal_reached"]
     elapsed_ms: float
 
 
@@ -1231,10 +1241,23 @@ class EGraph:
         max_iters: int = 30,
         max_nodes: int = 10_000,
         fold_constants: bool = True,
+        stop_when: Callable[[EGraph], bool] | None = None,
     ) -> SaturationStats:
-        """Run bounded equality saturation until fixpoint or iteration/node budget."""
+        """Run bounded equality saturation until fixpoint, goal predicate, or budget."""
         t0 = time.perf_counter()
         self.rebuild()
+
+        if stop_when is not None and stop_when(self):
+            return SaturationStats(
+                iterations=0,
+                applied_rewrites=0,
+                congruence_merges=0,
+                num_classes=self.num_classes,
+                num_nodes=self.num_nodes,
+                saturated=False,
+                stop_reason="goal_reached",
+                elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            )
 
         # Expand bidirectional rules into directed (lhs, rhs, rule, direction) pairs
         directed: list[tuple[Pattern, Pattern, RewriteRule, Literal["forward", "backward"]]] = []
@@ -1246,7 +1269,9 @@ class EGraph:
         total_applied = 0
         total_cong = 0
         iterations = 0
-        stop_reason: Literal["saturated", "iter_limit", "node_limit"] = "iter_limit"
+        stop_reason: Literal["saturated", "iter_limit", "node_limit", "goal_reached"] = (
+            "iter_limit"
+        )
 
         for _ in range(max_iters):
             iterations += 1
@@ -1330,6 +1355,9 @@ class EGraph:
             cong = self.rebuild()
             total_cong += cong
 
+            if stop_when is not None and stop_when(self):
+                stop_reason = "goal_reached"
+                break
             if hit_node_limit or self.num_nodes >= max_nodes:
                 stop_reason = "node_limit"
                 break
@@ -1678,7 +1706,9 @@ def _prune_proof_steps(source: Expr, raw_steps: list[ProofStep]) -> tuple[ProofS
 
 def _eval_exact_const(op: str, vals: list[Any]) -> Any | None:
     """Evaluate exact ``int``/``Fraction`` arithmetic without floating-point rounding."""
-    if not all(isinstance(v, (int, Fraction)) and not isinstance(v, bool) for v in vals):
+    if not all(
+        (isinstance(v, int) or _is_fraction(v)) and not isinstance(v, bool) for v in vals
+    ):
         return None
     if op == "add" and len(vals) == 2:
         return _normalize_const(vals[0] + vals[1])
@@ -1767,8 +1797,10 @@ def from_term(term: Any) -> Expr:
         return term
     if isinstance(term, bool):
         return Expr("bool", (), term)
-    if isinstance(term, (int, float, complex, Fraction)):
+    if isinstance(term, (int, float, complex)) or _is_fraction(term):
         return Expr("const", (), _normalize_const(term))
+    import numbers
+
     if isinstance(term, numbers.Number):
         return Expr("const", (), term)
 
@@ -1778,7 +1810,7 @@ def from_term(term: Any) -> Expr:
 
     if isinstance(term, NamedNumber):
         term = as_term(term)
-        if isinstance(term, (int, float, complex, Fraction)):
+        if isinstance(term, (int, float, complex)) or _is_fraction(term):
             return Expr("const", (), _normalize_const(term))
 
     if isinstance(term, prim.Variable):
@@ -2072,6 +2104,12 @@ RING_RULES: tuple[RewriteRule, ...] = (
         "neg_one_mul", (-1) * _a, -_a, lemma_ref="ring.neg_one_mul", bidirectional=True
     ),
     RewriteRule(
+        "neg_mul_left", (-_a) * _b, -(_a * _b), lemma_ref="ring.neg_mul", bidirectional=True
+    ),
+    RewriteRule(
+        "neg_mul_right", _a * (-_b), -(_a * _b), lemma_ref="ring.mul_neg", bidirectional=True
+    ),
+    RewriteRule(
         "mul_distrib_left",
         _a * (_b + _c),
         _a * _b + _a * _c,
@@ -2155,5 +2193,184 @@ FMA_RULES: tuple[RewriteRule, ...] = (
         lemma_ref="ring.fma_group_comm",
     ),
 )
+
+
+def _dedup_rules(*packs: Sequence[RewriteRule]) -> tuple[RewriteRule, ...]:
+    seen: set[tuple[Pattern, Pattern, bool]] = set()
+    out: list[RewriteRule] = []
+    for pack in packs:
+        for rule in pack:
+            key = (rule.lhs, rule.rhs, rule.bidirectional)
+            if key not in seen:
+                seen.add(key)
+                out.append(rule)
+    return tuple(out)
+
+
+def _pattern_has_op(pat: Pattern, ops: frozenset[str]) -> bool:
+    if isinstance(pat, PatVar):
+        return False
+    if pat.op in ops:
+        return True
+    return any(_pattern_has_op(c, ops) for c in pat.children)
+
+
+def _pattern_has_negative_const(pat: Pattern) -> bool:
+    if isinstance(pat, PatVar):
+        return False
+    if pat.op == "const" and isinstance(pat.value, (int, float)) and pat.value < 0:
+        return True
+    return any(_pattern_has_negative_const(c) for c in pat.children)
+
+
+#: Combined verified ring + Horner rewrite pack used by :func:`simplify_with_proof` and
+#: :class:`lanky.oracles.egraph.EGraphOracle`.
+DEFAULT_RULES: tuple[RewriteRule, ...] = _dedup_rules(RING_RULES, HORNER_RULES)
+
+#: Commutative-semiring subset of :data:`DEFAULT_RULES` (no subtraction or negation),
+#: sound over natural numbers (``Nat``, ``Fin``) as well as rings.
+SEMIRING_RULES: tuple[RewriteRule, ...] = tuple(
+    rule
+    for rule in DEFAULT_RULES
+    if not _pattern_has_op(rule.lhs, frozenset({"sub", "neg"}))
+    and not _pattern_has_op(rule.rhs, frozenset({"sub", "neg"}))
+    and not _pattern_has_negative_const(rule.lhs)
+    and not _pattern_has_negative_const(rule.rhs)
+)
+
+# }}}
+
+
+# {{{ High-level simplification API
+
+
+def expr_cost(expr: Expr | Any, cost_model: CostModel | None = None) -> float:
+    """Compute bottom-up cost of ``expr`` under ``cost_model`` (default: :class:`OpCostModel`)."""
+    e = expr if isinstance(expr, Expr) else from_term(expr)
+    model: CostModel = OpCostModel() if cost_model is None else cost_model
+
+    def _walk(node: Expr) -> tuple[float, int]:
+        if not node.children:
+            enode = ENode(node.op, (), node.value)
+            return float(model.node_cost(enode, (), ())), 0
+        child_results = [_walk(c) for c in node.children]
+        child_costs = tuple(c for c, _ in child_results)
+        child_depths = tuple(d for _, d in child_results)
+        enode = ENode(node.op, tuple(range(len(node.children))), node.value)
+        return float(model.node_cost(enode, child_costs, child_depths)), 1 + max(child_depths)
+
+    return _walk(e)[0]
+
+
+@dataclass(frozen=True)
+class SimplifyResult:
+    """Outcome of :func:`simplify_with_proof`, supporting 4-tuple unpacking.
+
+    Unpacks as ``(simplified_expr, original_cost, new_cost, proof)``.
+    """
+
+    simplified_expr: Any
+    original_cost: float
+    new_cost: float
+    proof: EquivalenceProof
+    stats: SaturationStats | None = None
+
+    @property
+    def expr(self) -> Any:
+        """Alias for :attr:`simplified_expr`."""
+        return self.simplified_expr
+
+    @property
+    def lemmas_used(self) -> frozenset[str]:
+        """Set of ``lemma_ref`` identifiers cited in :attr:`proof`."""
+        return self.proof.lemmas_used
+
+    @property
+    def improved(self) -> bool:
+        """Whether simplification strictly reduced cost."""
+        return self.new_cost < self.original_cost - 1e-12
+
+    @property
+    def cost_delta(self) -> float:
+        """Cost reduction ``original_cost - new_cost`` (non-negative)."""
+        return self.original_cost - self.new_cost
+
+    def _as_tuple(self) -> tuple[Any, float, float, EquivalenceProof]:
+        return (self.simplified_expr, self.original_cost, self.new_cost, self.proof)
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._as_tuple())
+
+    def __len__(self) -> int:
+        return 4
+
+    def __getitem__(self, index: int | slice) -> Any:
+        return self._as_tuple()[index]
+
+    def verify(
+        self,
+        *,
+        rules: Iterable[RewriteRule] | None = None,
+        sort: Any = None,
+        check_each_step: bool = True,
+    ) -> ProofVerificationResult:
+        """Verify :attr:`proof` via replay and ``PolynomialOracle``."""
+        return verify_proof_with_lanky(
+            self.proof,
+            sort=sort,
+            check_each_step=check_each_step,
+            rules=rules,
+        )
+
+    def __str__(self) -> str:
+        return (
+            f"SimplifyResult({render_expr(self.proof.source)} -> {render_expr(self.proof.target)}, "
+            f"cost {self.original_cost:g} -> {self.new_cost:g}, "
+            f"steps={len(self.proof.steps)})"
+        )
+
+
+def simplify_with_proof(
+    expr: Any,
+    *,
+    rules: Sequence[RewriteRule] | None = None,
+    cost_model: CostModel | None = None,
+    max_iters: int = 10,
+    max_nodes: int = 3_000,
+    fold_constants: bool = True,
+) -> SimplifyResult:
+    """Simplify ``expr`` via bounded E-graph saturation and return a proof certificate.
+
+    Works directly on :mod:`lanky.terms` expressions (returning a :mod:`lanky.terms`
+    node in :attr:`SimplifyResult.simplified_expr`) as well as pure
+    :class:`lanky.egraph.Expr` trees (preserving the input representation).
+
+    Returns a :class:`SimplifyResult` which unpacks cleanly as
+    ``(simplified_expr, original_cost, new_cost, proof)``.
+    """
+    is_egraph_expr = isinstance(expr, Expr)
+    source_expr = expr if is_egraph_expr else from_term(expr)
+    active_rules = DEFAULT_RULES if rules is None else tuple(rules)
+    model: CostModel = OpCostModel() if cost_model is None else cost_model
+
+    original_cost = expr_cost(source_expr, model)
+    eg = EGraph()
+    rid = eg.add_expr(source_expr)
+    stats = eg.saturate(
+        active_rules,
+        max_iters=max_iters,
+        max_nodes=max_nodes,
+        fold_constants=fold_constants,
+    )
+    best_expr, new_cost, proof = eg.extract(rid, model)
+    out_expr: Any = best_expr if is_egraph_expr else to_term(best_expr)
+    return SimplifyResult(
+        simplified_expr=out_expr,
+        original_cost=original_cost,
+        new_cost=new_cost,
+        proof=proof,
+        stats=stats,
+    )
+
 
 # }}}

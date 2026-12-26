@@ -7,7 +7,6 @@ pulling in numeric or solver backends.
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
@@ -248,8 +247,10 @@ def _rebuild_opaque_call(node: Any, new_children: Sequence[Any]) -> Any:
 
 def _children_custom_expr(node: Any) -> tuple[Any, ...]:
     cls = type(node)
-    if dataclasses.is_dataclass(cls):
-        return tuple(getattr(node, field.name) for field in dataclasses.fields(cls))
+    if getattr(cls, "__dataclass_fields__", None) is not None:
+        from dataclasses import fields
+
+        return tuple(getattr(node, field.name) for field in fields(cls))
     getinitargs = getattr(node, "__getinitargs__", None)
     if callable(getinitargs):
         return tuple(getinitargs())

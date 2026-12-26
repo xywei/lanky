@@ -19,6 +19,8 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "check_path": ("lanky.check", "check_path"),
     "diagnose": ("lanky.diagnose", None),
     "egraph": ("lanky.egraph", None),
+    "SimplifyResult": ("lanky.egraph", "SimplifyResult"),
+    "simplify_with_proof": ("lanky.egraph", "simplify_with_proof"),
     "ArithSafetyReport": ("lanky.diagnose", "ArithSafetyReport"),
     "ClaimDiagnosis": ("lanky.diagnose", "ClaimDiagnosis"),
     "SafetyObligation": ("lanky.diagnose", "SafetyObligation"),

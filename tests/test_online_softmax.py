@@ -88,6 +88,7 @@ def test_without_lean_every_claim_is_tested_at_draws_it_satisfies(monkeypatch) -
     states that satisfy them instead of waiting for a random draw to.
     """
     monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
+    monkeypatch.setenv("LANKY_EGRAPH_DISABLE", "1")
     ledger = check_path(EXAMPLE)
     facts = {fact.owner: fact for fact in claims(ledger)}
     assert set(CLAIMS) <= set(facts)

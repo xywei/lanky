@@ -12,7 +12,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from lanky.check import module_name
 from lanky.conditions import (
     Assuming,
     Condition,
@@ -44,7 +43,12 @@ __all__ = [
 def _module_of(fn: Any) -> str:
     """The module a definition's fact id names: the one its file's path gives it."""
     code = getattr(fn, "__code__", None)
-    derived = module_name(code.co_filename) if code is not None else None
+    if code is not None:
+        from lanky.check import module_name
+
+        derived = module_name(code.co_filename)
+    else:
+        derived = None
     return derived or getattr(fn, "__module__", "") or ""
 
 
