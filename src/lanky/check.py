@@ -5,11 +5,9 @@ from __future__ import annotations
 import contextlib
 import importlib.machinery
 import importlib.util
-import inspect
 import keyword
 import os
 import sys
-import traceback
 import types
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
@@ -42,13 +40,17 @@ __all__ = [
 
 
 @contextlib.contextmanager
-def oracle_env(*, no_lean: bool = False, no_cas: bool = False) -> Iterator[None]:
-    """Temporarily disable the Lean and/or CAS oracles via environment variables."""
+def oracle_env(
+    *, no_lean: bool = False, no_cas: bool = False, no_egraph: bool = False
+) -> Iterator[None]:
+    """Temporarily disable the Lean, CAS, and/or E-graph oracles via environment variables."""
     overrides: dict[str, str] = {}
     if no_lean:
         overrides["LANKY_LEAN_DISABLE"] = "1"
     if no_cas:
         overrides["LANKY_CAS_DISABLE"] = "1"
+    if no_egraph:
+        overrides["LANKY_EGRAPH_DISABLE"] = "1"
     if not overrides:
         yield
         return
@@ -317,6 +319,8 @@ def _raise_entry(oracle: Any, exc: BaseException, context: str = "") -> str:
 
 def _print_raise(entry: str, exc: BaseException) -> None:
     """``--verbose``'s account of an oracle that raised: the entry, and where it raised."""
+    import traceback
+
     print(f"  {entry}")
     for line in "".join(traceback.format_exception(exc)).rstrip().splitlines():
         print(f"    {line}")
@@ -769,6 +773,8 @@ def oracle_lines() -> list[str]:
 
 def _owned(obj: Any, path: Path, module: Any) -> bool | None:
     """Whether ``obj`` was defined by this check's import of the file at ``path``."""
+    import inspect
+
     try:
         function = inspect.unwrap(obj)
     except ValueError:  # a cycle of ``__wrapped__``: nothing to read
@@ -848,6 +854,7 @@ def check(
     fact_filter: str | None = None,
     no_lean: bool = False,
     no_cas: bool = False,
+    no_egraph: bool = False,
 ) -> Ledger:
     """Check a claim, several, a module of them or a file; printed, a line for each claim."""
     if isinstance(target, types.ModuleType):
@@ -855,7 +862,7 @@ def check(
 
         named = [value for value in vars(target).values() if isinstance(value, Claim)]
         target = [claim for claim in named if claim.__module__ == target.__name__]
-    with oracle_env(no_lean=no_lean, no_cas=no_cas):
+    with oracle_env(no_lean=no_lean, no_cas=no_cas, no_egraph=no_egraph):
         if isinstance(target, str | os.PathLike):
             return check_path(target, verbose=verbose, fact_filter=fact_filter)
 
@@ -1040,6 +1047,7 @@ class _CallableCheckModule(types.ModuleType):
         fact_filter: str | None = None,
         no_lean: bool = False,
         no_cas: bool = False,
+        no_egraph: bool = False,
     ) -> Ledger:
         """Check a claim, sequence of claims/facts, or file path (see :func:`check`)."""
         return check(
@@ -1048,6 +1056,7 @@ class _CallableCheckModule(types.ModuleType):
             fact_filter=fact_filter,
             no_lean=no_lean,
             no_cas=no_cas,
+            no_egraph=no_egraph,
         )
 
     def __dir__(self) -> list[str]:

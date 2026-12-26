@@ -253,7 +253,7 @@ def test_a_claim_too_long_to_expand_is_not_settled() -> None:
     ):
         pass
 
-    line = repr(lanky.check(long, no_lean=True, no_cas=True))
+    line = repr(lanky.check(long, no_lean=True, no_cas=True, no_egraph=True))
     assert line == "long is not settled: too long to expand here, but true at all 200 points " + (
         "tried here."
     )

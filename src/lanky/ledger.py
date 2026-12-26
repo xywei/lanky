@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import enum
-import json
 import os
-import re
 from collections import Counter
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from decimal import Decimal, localcontext
-from fractions import Fraction
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from fractions import Fraction
 
 __all__ = [
     "FAITHFUL",
@@ -359,6 +358,8 @@ class Ledger:
 
     def to_json(self, indent: int = 2) -> str:
         """The ledger as JSON text: :meth:`to_dicts`, dumped."""
+        import json
+
         return json.dumps(self.to_dicts(), indent=indent, default=str)
 
     def _status_cell(
@@ -583,7 +584,12 @@ class Ledger:
 _SETTLED = (Status.DECIDED, Status.PROVED, Status.CERTIFIED)
 
 #: What a line calls who checked a fact.
-_WHO = {"lean": "Lean", "cas": "SymPy", "polynomials": "exact algebra"}
+_WHO = {
+    "lean": "Lean",
+    "cas": "SymPy",
+    "polynomials": "exact algebra",
+    "egraph": "e-graph",
+}
 
 
 def _short(owner: str) -> str:
@@ -608,6 +614,8 @@ _REASON = 200
 
 def _refused_because(said: dict) -> str:
     """What the line says of a fact a plugin refuted: its reason, and the witness."""
+    import re
+
     lines = [] if "counterexample" in said else str(said.get("reason") or "").splitlines()
     reason = _one_line(next((line for line in lines if line.strip()), ""))
     reason = re.sub(r"^\w*(Error|Exception): ", "", reason)
@@ -705,6 +713,8 @@ def sides(term: Any, point: Any) -> str:
 
 def _middle(value: Any) -> Fraction:
     """A real number, or the middle of the enclosure the tester has of it."""
+    from fractions import Fraction
+
     from lanky.intervals import Interval
 
     return Fraction((value.lo + value.hi) / 2 if isinstance(value, Interval) else value)
@@ -714,6 +724,8 @@ def _decimal(value: Fraction, digits: int) -> str:
     """``value`` to so many digits, also past those a float has."""
     if digits < 16:
         return f"{float(value):.{digits}g}"
+    from decimal import Decimal, localcontext
+
     with localcontext(prec=digits + 5):
         return f"{Decimal(value.numerator) / Decimal(value.denominator):.{digits}g}"
 
@@ -754,6 +766,8 @@ def _locations(facts: list[Fact]) -> list[str]:
 
 def _missing_claim_labels(identifiers: set[str], occupied: set[str]) -> dict[str, str]:
     """Shorten only canonical claim IDs; never guess plugin-specific IDs."""
+    import re
+
     pattern = r"claim:([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)@([1-9][0-9]*)"
     parsed = {
         key: match.groups()
