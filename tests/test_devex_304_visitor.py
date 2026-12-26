@@ -185,7 +185,8 @@ REFACTORED_MODULES = (
     "semantics.py",
     "suggest.py",
     "_hyp_suggest.py",
-    "diagnose.py",
+    "diagnose/core.py",
+    "diagnose/safety.py",
     "mistakes.py",
 )
 
