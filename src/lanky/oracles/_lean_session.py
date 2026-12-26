@@ -1,4 +1,8 @@
-"""Backward-compatible shim for :mod:`lanky.backends.lean.session`."""
+"""Backward-compatible shim for :mod:`lanky.backends.lean.session`.
+
+Deprecated: import :mod:`lanky.backends.lean.session` directly. Scheduled for
+removal in v0.15.0.
+"""
 
 from __future__ import annotations
 
