@@ -5,7 +5,8 @@ Defines immutable, content-addressed, JSON-serializable ADTs for:
 - :class:`Origin`: source location / provenance metadata.
 - :class:`Obligation`: typed mathematical goal with parameters, hypotheses, and tags.
 - :class:`Justification` ADT: :class:`AlgebraicRewrite`, :class:`IntervalCert`,
-  :class:`LemmaRef`, :class:`AlgebraicIdentity`, :class:`ExternalOracle`, :class:`Hole`.
+  :class:`RoundingCert`, :class:`LemmaRef`, :class:`AlgebraicIdentity`,
+  :class:`ExternalOracle`, :class:`Hole`.
 - :class:`ProofNode` ADT: :class:`CaseSplit`, :class:`Induction`, :class:`AssertStep`,
   :class:`ChainLink`, :class:`ChainStep`, :class:`Discharge`.
 - :class:`Certificate`: structured verdict with exact :class:`EvidenceTier`.
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
 __all__ = [
     "CERTIFICATE_STATUSES",
     "EVIDENCE_TIERS",
+    "ROUNDING_SCHEMES",
     "AlgebraicIdentity",
     "AlgebraicRewrite",
     "AssertStep",
@@ -50,6 +52,7 @@ __all__ = [
     "Obligation",
     "Origin",
     "ProofNode",
+    "RoundingCert",
 ]
 
 
@@ -367,6 +370,107 @@ class IntervalCert(Justification):
         object.__setattr__(self, "subdivisions", norm_subs)
         if self.subboxes < 1:
             raise ValueError(f"IntervalCert.subboxes must be >= 1, got {self.subboxes}")
+
+
+#: Canonical set of permitted :attr:`RoundingCert.scheme` values.
+ROUNDING_SCHEMES: frozenset[str] = frozenset(
+    {
+        "gamma_bound",
+        "gamma_monotonicity",
+        "summation",
+        "dot_product",
+        "horner",
+        "fma_step",
+    }
+)
+
+
+@dataclass(frozen=True, eq=False)
+class RoundingCert(Justification):
+    """Higham forward floating-point rounding error certificate.
+
+    Captures exact rational unit roundoff ``u`` (e.g. ``2**-53`` for FP64,
+    ``2**-24`` for FP32), effective operation count ``n`` satisfying
+    ``n * u < 1``, exact Higham constant ``gamma_n = n * u / (1 - n * u)``,
+    and the rounding ``scheme`` (``"dot_product"``, ``"horner"``,
+    ``"summation"``, ``"fma_step"``, ``"gamma_bound"``, or
+    ``"gamma_monotonicity"``).
+    """
+
+    u: Fraction
+    n: int
+    gamma_n: Fraction | None = None
+    scheme: str = "dot_product"
+    upper_bound: Fraction | None = None
+    degree: int | None = None
+    fma: bool = False
+    precision: str = ""
+    detail: str = ""
+
+    def __post_init__(self) -> None:
+        if isinstance(self.u, bool):
+            raise TypeError(f"RoundingCert.u must be a rational number, got {self.u!r}")
+        u_q = self.u if isinstance(self.u, Fraction) else Fraction(self.u)
+        if u_q < 0:
+            raise ValueError(f"RoundingCert.u must be >= 0, got {u_q}")
+        object.__setattr__(self, "u", u_q)
+
+        if isinstance(self.n, bool) or not isinstance(self.n, int) or self.n < 0:
+            raise ValueError(f"RoundingCert.n must be a nonnegative int, got {self.n!r}")
+        nu = Fraction(self.n) * u_q
+        if nu >= 1:
+            raise ValueError(
+                f"RoundingCert requires n * u < 1 (Higham side condition), "
+                f"got n={self.n}, u={u_q}, n*u={nu}"
+            )
+        expected_gamma = nu / (Fraction(1) - nu)
+        if self.gamma_n is None:
+            gamma_q = expected_gamma
+        else:
+            if isinstance(self.gamma_n, bool):
+                raise TypeError(f"RoundingCert.gamma_n must be rational, got {self.gamma_n!r}")
+            gamma_q = (
+                self.gamma_n if isinstance(self.gamma_n, Fraction) else Fraction(self.gamma_n)
+            )
+            if gamma_q != expected_gamma:
+                raise ValueError(
+                    f"RoundingCert.gamma_n={gamma_q} does not match exact "
+                    f"n*u/(1 - n*u)={expected_gamma}"
+                )
+        object.__setattr__(self, "gamma_n", gamma_q)
+
+        if self.scheme not in ROUNDING_SCHEMES:
+            raise ValueError(
+                f"RoundingCert.scheme must be one of {sorted(ROUNDING_SCHEMES)}, "
+                f"got {self.scheme!r}"
+            )
+        if self.upper_bound is not None:
+            if isinstance(self.upper_bound, bool):
+                raise TypeError(
+                    f"RoundingCert.upper_bound must be rational, got {self.upper_bound!r}"
+                )
+            ub_q = (
+                self.upper_bound
+                if isinstance(self.upper_bound, Fraction)
+                else Fraction(self.upper_bound)
+            )
+            if ub_q < gamma_q:
+                raise ValueError(
+                    f"RoundingCert.upper_bound={ub_q} must be >= gamma_n={gamma_q}"
+                )
+            object.__setattr__(self, "upper_bound", ub_q)
+        if self.degree is not None:
+            if isinstance(self.degree, bool) or not isinstance(self.degree, int) or self.degree < 0:
+                raise ValueError(
+                    f"RoundingCert.degree must be a nonnegative int, got {self.degree!r}"
+                )
+        if not isinstance(self.fma, bool):
+            raise TypeError(f"RoundingCert.fma must be bool, got {type(self.fma)}")
+        if not self.precision:
+            if u_q == Fraction(1, 1 << 53):
+                object.__setattr__(self, "precision", "fp64")
+            elif u_q == Fraction(1, 1 << 24):
+                object.__setattr__(self, "precision", "fp32")
 
 
 @dataclass(frozen=True, eq=False)

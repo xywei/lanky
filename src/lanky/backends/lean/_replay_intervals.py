@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Literal
 
+from lanky.backends.lean._replay_transcendentals import emit_transcendental_leaf_bound
 from lanky.backends.lean.printer import UnsupportedTerm, lean_identifier
 from lanky.intervals.core import Interval, _bounds
 from lanky.ir.errors import exact_reading
@@ -15,7 +16,9 @@ from lanky.ir.nodes import (
     Abs,
     Add,
     Comparison,
+    Elementary,
     LogicalAnd,
+    OpaqueCall,
     Power,
     Product,
     Quotient,
@@ -383,6 +386,9 @@ class _IntervalLeafEmitter:
 
         if isinstance(expr, Abs):
             return self._bound_abs(expr)
+
+        if isinstance(expr, (Elementary, OpaqueCall)):
+            return emit_transcendental_leaf_bound(self, expr)
 
         raise UnsupportedTerm(
             f"interval Lean replay does not support {type(expr).__name__} ({render(expr)})"

@@ -27,7 +27,6 @@ from lanky.ir.nodes import (
     LogicalOr,
     MixedPartial,
     OpaqueCall,
-    OpaqueFunction,
     Power,
     Product,
     Quotient,
@@ -57,6 +56,7 @@ from lanky.proof_ir.types import (
     Obligation,
     Origin,
     ProofNode,
+    RoundingCert,
 )
 
 __all__ = [
@@ -367,12 +367,25 @@ def serialize_term(node: Any) -> Any:
             "limit": serialize_term(node.limit),
         }
     if isinstance(node, OpaqueCall):
+        sym = node.symbol
+        sig = getattr(sym, "signature", None)
+        arity = (
+            len(sig.indices)
+            if sig is not None and hasattr(sig, "indices")
+            else len(node.arguments)
+        )
+        is_def = (
+            getattr(sym, "body", None) is not None
+            and getattr(sym, "parameters", None) is not None
+        )
         return {
             "term_op": "OpaqueCall",
             "symbol": {
-                "name": node.symbol.name,
-                "arity": node.symbol.arity,
-                "module": node.symbol.module,
+                "name": sym.name,
+                "arity": arity,
+                "lean_name": getattr(sym, "lean_name", None),
+                "sympy_name": getattr(sym, "sympy_name", None),
+                "is_library_def": is_def,
             },
             "arguments": [serialize_term(a) for a in node.arguments],
         }
@@ -466,12 +479,23 @@ def deserialize_term(data: Any) -> Any:
         return HasSum(deserialize_term(data["series"]), deserialize_term(data["limit"]))
     if op == "OpaqueCall":
         sym_data = data["symbol"]
-        sym = OpaqueFunction(
-            name=str(sym_data["name"]),
-            arity=int(sym_data["arity"]),
-            module=str(sym_data.get("module", "")),
-        )
-        return OpaqueCall(sym, tuple(deserialize_term(a) for a in data["arguments"]))
+        sym_name = str(sym_data["name"])
+        args = tuple(deserialize_term(a) for a in data["arguments"])
+        if sym_data.get("is_library_def"):
+            from lanky.definitions import named
+
+            found = named(sym_name)
+            if found is not None:
+                return OpaqueCall(found, args)
+        import dataclasses
+
+        from lanky.ir.nodes import opaque
+
+        arity = max(1, int(sym_data.get("arity", len(args) or 1)))
+        sym = opaque(sym_name, arity, sympy_name=sym_data.get("sympy_name"))
+        if sym_data.get("lean_name") is not None:
+            sym = dataclasses.replace(sym, lean_name=str(sym_data["lean_name"]))
+        return OpaqueCall(sym, args)
     raise ValueError(f"Unsupported serialized term_op: {op!r}")
 
 
@@ -626,6 +650,21 @@ def justification_to_dict(just: Justification) -> dict[str, Any]:
             ],
             "detail": just.detail,
         }
+    if isinstance(just, RoundingCert):
+        return {
+            "just_kind": "RoundingCert",
+            "u": _encode_value(just.u),
+            "n": just.n,
+            "gamma_n": _encode_value(just.gamma_n),
+            "scheme": just.scheme,
+            "upper_bound": (
+                None if just.upper_bound is None else _encode_value(just.upper_bound)
+            ),
+            "degree": just.degree,
+            "fma": just.fma,
+            "precision": just.precision,
+            "detail": just.detail,
+        }
     if isinstance(just, LemmaRef):
         return {
             "just_kind": "LemmaRef",
@@ -687,6 +726,20 @@ def justification_from_dict(data: Mapping[str, Any]) -> Justification:
             subboxes=int(data.get("subboxes", 1)),
             output_bounds=out_b,
             subdivisions=subs,
+            detail=str(data.get("detail", "")),
+        )
+    if kind == "RoundingCert":
+        raw_ub = data.get("upper_bound")
+        raw_deg = data.get("degree")
+        return RoundingCert(
+            u=_decode_value(data["u"]),
+            n=int(data["n"]),
+            gamma_n=_decode_value(data["gamma_n"]),
+            scheme=str(data.get("scheme", "dot_product")),
+            upper_bound=None if raw_ub is None else _decode_value(raw_ub),
+            degree=None if raw_deg is None else int(raw_deg),
+            fma=bool(data.get("fma", False)),
+            precision=str(data.get("precision", "")),
             detail=str(data.get("detail", "")),
         )
     if kind == "LemmaRef":
