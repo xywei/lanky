@@ -45,6 +45,12 @@ lean = [
 cas = [
     "sympy>=1.12",
 ]
+# Optional bidirectional bridge between lanky's native TermIR and pymbolic
+# expressions (see src/lanky/interop/pymbolic.py). Strictly lazy: imported only
+# when lanky.interop.pymbolic translators are invoked.
+pymbolic = [
+    "pymbolic>=2025.1",
+]
 
 [project.urls]
 Homepage = "https://github.com/xywei/lanky"

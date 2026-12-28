@@ -321,12 +321,34 @@ def test_mock_plugin_nodes_interoperate_with_visitor_rewriter_render_termkey_and
 # {{{ CI zero-pymbolic architecture ratchet
 
 
+#: Only the strictly-lazy optional bridge module may import ``pymbolic`` inside function bodies.
+ALLOWED_PYMBOLIC_IMPORTERS: frozenset[str] = frozenset({"lanky/interop/pymbolic.py"})
+
+
 def test_zero_pymbolic_imports_across_entire_src_package() -> None:
-    """CI ratchet: ZERO ``pymbolic`` imports exist anywhere under ``src/lanky/``."""
+    """CI ratchet: zero ``pymbolic`` imports outside ``src/lanky/interop/pymbolic.py`` (and none at
+    module top level inside it).
+    """
     violations: list[str] = []
     for path in sorted(SRC_ROOT.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         rel = path.relative_to(SRC_ROOT.parent).as_posix()
+        if rel in ALLOWED_PYMBOLIC_IMPORTERS:
+            # Even in the optional bridge, module-level pymbolic imports are forbidden.
+            for stmt in tree.body:
+                if isinstance(stmt, ast.Import):
+                    for alias in stmt.names:
+                        if alias.name == "pymbolic" or alias.name.startswith("pymbolic."):
+                            violations.append(
+                                f"{rel}:{stmt.lineno}: top-level import {alias.name}"
+                            )
+                elif isinstance(stmt, ast.ImportFrom):
+                    mod = stmt.module or ""
+                    if mod == "pymbolic" or mod.startswith("pymbolic."):
+                        violations.append(
+                            f"{rel}:{stmt.lineno}: top-level from {mod} import ..."
+                        )
+            continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -434,6 +456,22 @@ ledger = check_path({str(claim_file)!r})
 claim_entries = [entry for entry in ledger if entry.kind == "claim"]
 assert len(claim_entries) == 2
 assert all(entry.status in (Status.DECIDED, Status.TESTED, Status.PROVED) for entry in ledger)
+
+# 8. lanky.interop stays strictly lazy and never imports pymbolic on import
+import lanky.interop
+assert "lanky.interop.pymbolic" not in sys.modules
+assert lanky.interop.list_bridges() == ("pymbolic",)
+assert sys.modules["pymbolic"] is None
+
+import lanky.interop.pymbolic as pymbolic_bridge
+assert pymbolic_bridge.is_available() is False
+assert pymbolic_bridge.optional_pymbolic() is None
+try:
+    pymbolic_bridge.to_pymbolic(Var("x"))
+except ImportError as exc:
+    assert 'pip install "lanky[pymbolic]"' in str(exc)
+else:
+    raise AssertionError("expected ImportError when pymbolic is absent")
 
 assert sys.modules["pymbolic"] is None
 print("ZERO_PYMBOLIC_E2E_OK")
