@@ -30,6 +30,7 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "diagnose_claim": ("lanky.diagnose", "diagnose_claim"),
     "shrink_counterexample": ("lanky.diagnose", "shrink_counterexample"),
     "hpc": ("lanky.hpc", None),
+    "interop": ("lanky.interop", None),
     "known": ("lanky.known", None),
     "Condition": ("lanky.conditions", "Condition"),
     "ConditionNotMet": ("lanky.conditions", "ConditionNotMet"),
