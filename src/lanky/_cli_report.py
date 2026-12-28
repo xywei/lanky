@@ -13,6 +13,7 @@ from lanky.plugins import DiagnosticOracle, oracle_availability, registry
 
 __all__ = [
     "decline_lines",
+    "export_lean_certificate",
     "refutation_lines",
     "report_citations",
     "report_declines",
@@ -825,3 +826,23 @@ def decline_lines(fact: Fact) -> list[str]:
         return []
     reasons = declined if isinstance(declined, list | tuple) else [declined]
     return [line for reason in reasons for line in str(reason).splitlines() if line.strip()]
+
+
+def export_lean_certificate(
+    certificate: Any,
+    obligation: Any,
+    output_path: Any = None,
+    *,
+    check_in_lean: bool = False,
+    theorem_name: str | None = None,
+) -> str:
+    """Delegate ``lanky export-lean`` to ``lanky.backends.lean.replay.export_lean_certificate``."""
+    from lanky.backends.lean.replay import export_lean_certificate as _export_lean_certificate
+
+    return _export_lean_certificate(
+        certificate,
+        obligation,
+        output_path,
+        check_in_lean=check_in_lean,
+        theorem_name=theorem_name,
+    )

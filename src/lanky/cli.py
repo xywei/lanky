@@ -657,7 +657,7 @@ class ExportLeanVerb:
 
     def run(self, args: argparse.Namespace, /) -> int:
         """Load JSON inputs, render (and optionally kernel-check) standalone Lean 4 source."""
-        from lanky.backends.lean.replay import export_lean_certificate
+        from lanky._cli_report import export_lean_certificate
         from lanky.proof_ir import Certificate, Obligation
 
         cert_path = Path(args.certificate)
