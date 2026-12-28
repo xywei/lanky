@@ -6,6 +6,33 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-28
+
+### Added
+
+- **Optional strictly-lazy Maxima interop bridge & CAS cross-check oracle (`lanky.interop.maxima`)** (#327):
+  - Added bidirectional `to_maxima()` / `from_maxima()` translators between native
+    `lanky.ir` terms and Maxima algebraic syntax (`Untranslatable`, `MaximaParseError`,
+    `MaximaUnavailableError`, `is_available()`, `maxima_version()`), registered lazily
+    under `lanky.interop` with zero new dependencies and no subprocess spawned on import.
+  - Added `maxima_simplify_zero()`, `check_identity_maxima()`, and `MaximaOracle`
+    emitting exact `evidence_tier="cas-checked"` certificates (`trust_class="heuristic"`,
+    never inflating to `lean-proved`).
+- **Higham FP64/FP32 forward rounding certificates (`RoundingCert`, `certify_higham_rounding`)** (#328):
+  - Added `RoundingCert` and `ROUNDING_SCHEMES` to `lanky.proof_ir` with lossless JSON
+    serialization, plus `certify_higham_rounding()` in `lanky.oracles.intervals`
+    supporting `gamma_n`, `fma_step`, `summation`, `dot_product`, and `horner`
+    forward error bounds for IEEE 754 `float64` and `float32` arithmetic.
+  - Replays `RoundingCert` certificates directly into kernel-checked Lean 4
+    `core-rat` (zero Mathlib required) and `mathlib-real` proofs (`evidence_tier="lean-proved"`,
+    zero `sorry`, zero custom `axiom`, `#print axioms` clean) with standalone
+    `lean` / `lake env lean` CLI export.
+- **Elementary transcendental interval enclosures replayed into Lean 4** (#328):
+  - Extended `IntervalOracle` and `lanky.backends.lean.replay` with Taylor/polynomial
+    enclosure certificates for `exp`, `log`, `sqrt`, `sin`, and `cos`, replayed directly
+    into kernel-checked Lean 4 `mathlib-real` **`lean-proved`** proofs (zero `sorry`,
+    zero custom `axiom`, `#print axioms` clean) and standalone `.lean` export.
+
 ## [0.14.0] - 2026-12-27
 
 ### Added
