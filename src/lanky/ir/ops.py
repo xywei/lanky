@@ -1,4 +1,26 @@
-"""Operator-overloading mixins, truth-asking inspection, and annotation refusal guards."""
+"""Operator-overloading mixins, truth-asking inspection, and annotation refusal guards.
+
+Lossless ``TermIR`` construction contract
+-----------------------------------------
+Operators in this module build faithful syntax trees and MUST NOT perform
+meaning-changing algebraic simplification before Lean or an oracle sees the
+goal.
+
+* **Permitted syntactic normalizations (purely structural):**
+  - Associative flattening of nested ``Add``, non-negated ``Product``, and
+    ``BitwiseXor`` nodes.
+  - Unary negation ``-t`` represented as ``Product((-1, t))`` for ``Term``
+    operands (without cancelling double negation ``-(-t)``).
+  - Recovering an exact ``Fraction`` in ``__rpow__`` *only* when CPython's own
+    ``Fraction.__pow__`` coerced ``self`` to ``float`` before delegating.
+
+* **Forbidden silent simplifications (never performed here):**
+  - Zero annihilation (``0 * x`` must NOT fold to ``0``; ``x`` may be ``1 / 0``).
+  - Self-cancellation (``x - x`` must NOT fold to ``0``; ``x / x`` and
+    ``(x / y) * y`` must NOT cancel).
+  - Identity folding (``x + 0``, ``1 * x``, ``x ** 1``, ``x ** 0``, ``abs(x) ** 2``).
+  - Silent ``float``-to-``Fraction`` coercion or integer-division truncation.
+"""
 
 from __future__ import annotations
 

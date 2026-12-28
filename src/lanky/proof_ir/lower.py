@@ -2,12 +2,28 @@
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Sequence
+from fractions import Fraction
+from numbers import Integral
 from typing import Any
 
-from lanky.ir.nodes import Forall, LogicalAnd, Var
-from lanky.ir.pretty import conjuncts
+from lanky.ir.nodes import (
+    Comparison,
+    Elementary,
+    Exists,
+    FloorDiv,
+    Forall,
+    LogicalAnd,
+    Quotient,
+    Remainder,
+    Sum,
+    Term,
+    TermKey,
+    Var,
+)
+from lanky.ir.pretty import conjuncts, render
 from lanky.proof_ir.types import (
     AlgebraicIdentity,
     AssertStep,
@@ -25,6 +41,7 @@ from lanky.proof_ir.types import (
 )
 
 __all__ = [
+    "domain_guard_obligations",
     "lower_proof_to_ir",
     "obligation_from_claim",
     "obligation_from_fact",
@@ -105,7 +122,7 @@ def obligation_from_claim(claim: Any, *, tags: Sequence[str] = ()) -> Obligation
     params = list(getattr(claim, "variables", ()))
     hyps = [part for _name, prop in getattr(claim, "hypotheses", ()) for part in conjuncts(prop)]
     goal = getattr(claim, "goal", None)
-    if isinstance(goal, Forall):
+    while isinstance(goal, Forall):
         for var, domain in goal.binders:
             params.append((var.name, domain))
         if goal.guard is not None:
@@ -139,7 +156,7 @@ def obligation_from_proof(proof: Any, *, tags: Sequence[str] = ()) -> Obligation
     params = list(getattr(theorem, "variables", ()))
     hyps = [part for _name, prop in getattr(theorem, "hypotheses", ()) for part in conjuncts(prop)]
     goal = proof.goal
-    if isinstance(goal, Forall):
+    while isinstance(goal, Forall):
         for var, domain in goal.binders:
             params.append((var.name, domain))
         if goal.guard is not None:
@@ -153,6 +170,179 @@ def obligation_from_proof(proof: Any, *, tags: Sequence[str] = ()) -> Obligation
         origin=base.origin,
         tags=base.tags,
     )
+
+
+def _is_nonzero_literal(expr: Any) -> bool:
+    if isinstance(expr, bool):
+        return False
+    if isinstance(expr, Fraction):
+        return expr != 0
+    if isinstance(expr, Integral):
+        return int(expr) != 0
+    if isinstance(expr, float):
+        return expr != 0.0 and not math.isnan(expr)
+    return False
+
+
+def _is_nonneg_literal(expr: Any) -> bool:
+    if isinstance(expr, bool):
+        return False
+    if isinstance(expr, Fraction):
+        return expr >= 0
+    if isinstance(expr, Integral):
+        return int(expr) >= 0
+    if isinstance(expr, float):
+        return not math.isnan(expr) and expr >= 0.0
+    return False
+
+
+def _is_pos_literal(expr: Any) -> bool:
+    if isinstance(expr, bool):
+        return False
+    if isinstance(expr, Fraction):
+        return expr > 0
+    if isinstance(expr, Integral):
+        return int(expr) > 0
+    if isinstance(expr, float):
+        return not math.isnan(expr) and expr > 0.0
+    return False
+
+
+def _expr_is_complex(expr: Any, sorts: dict[str, Any]) -> bool:
+    from lanky.prelude import FnType, Refined, Sort
+
+    if isinstance(expr, complex):
+        return True
+    if isinstance(expr, Var):
+        dom = sorts.get(expr.name)
+        while isinstance(dom, Refined):
+            dom = dom.base
+        return isinstance(dom, Sort) and dom.name == "Complex"
+    if isinstance(expr, Term):
+        if isinstance(expr, Elementary) and expr.function in ("real", "imag"):
+            return False
+        return any(_expr_is_complex(child, sorts) for child in expr.children())
+    if isinstance(expr, FnType):
+        return False
+    return False
+
+
+def domain_guard_obligations(obligation: Obligation) -> tuple[Obligation, ...]:
+    """Extract explicit partial-operation domain-guard obligations from ``obligation``.
+
+    Ensures partial operations cannot silently lose side conditions when lowering
+    into :class:`Obligation`:
+
+    * ``Quotient`` / ``FloorDiv`` / ``Remainder``: ``denominator != 0``
+      (when ``denominator`` is not a nonzero numeric literal).
+    * Real ``sqrt(arg)``: ``arg >= 0`` (when ``arg`` is not a nonnegative literal).
+    * Real ``log(arg)``: ``arg > 0`` (when ``arg`` is not a positive literal).
+
+    All parameter sorts (including ``Nat``, ``Fin[n]``, and ``Refined`` domain
+    predicates) and active hypotheses are preserved on each emitted obligation.
+    """
+    from lanky.prelude import FinType, FnType, Refined
+
+    base_sorts: dict[str, Any] = dict(obligation.params)
+    emitted: list[Obligation] = []
+    seen: set[tuple[str, TermKey]] = set()
+
+    def _record(
+        kind: str,
+        expr_node: Any,
+        cond: Any,
+        extra_params: Sequence[tuple[str, Any]],
+        active_hyps: Sequence[Any],
+    ) -> None:
+        key = (kind, TermKey(cond))
+        if key in seen:
+            return
+        seen.add(key)
+        idx = len(emitted)
+        emitted.append(
+            Obligation(
+                id=f"{obligation.id}:guard:{kind}:{idx}",
+                params=(*obligation.params, *extra_params),
+                hypotheses=tuple(active_hyps),
+                goal=cond,
+                origin=Origin(
+                    kind="domain-guard",
+                    line=obligation.origin.line if obligation.origin else None,
+                    file=obligation.origin.file if obligation.origin else None,
+                    detail={"guard_kind": kind, "expr": render(expr_node)},
+                ),
+                tags=("domain-guard", kind),
+            )
+        )
+
+    def _walk_sort(
+        dom: Any,
+        sorts: dict[str, Any],
+        extra_params: list[tuple[str, Any]],
+        active_hyps: list[Any],
+    ) -> None:
+        if isinstance(dom, Refined):
+            _walk_sort(dom.base, sorts, extra_params, active_hyps)
+            for prop in dom.props:
+                _walk(prop, sorts, extra_params, active_hyps)
+        elif isinstance(dom, FinType):
+            _walk(dom.bound, sorts, extra_params, active_hyps)
+        elif isinstance(dom, FnType):
+            _walk_sort(dom.domain, sorts, extra_params, active_hyps)
+            _walk_sort(dom.codomain, sorts, extra_params, active_hyps)
+
+    def _walk(
+        node: Any,
+        sorts: dict[str, Any],
+        extra_params: list[tuple[str, Any]],
+        active_hyps: list[Any],
+    ) -> None:
+        if not isinstance(node, Term):
+            return
+        if isinstance(node, Forall | Exists | Sum):
+            inner_sorts = dict(sorts)
+            inner_params = list(extra_params)
+            for var, dom in node.binders:
+                _walk_sort(dom, inner_sorts, inner_params, active_hyps)
+                inner_sorts[var.name] = dom
+                inner_params.append((var.name, dom))
+            guard_parts = list(conjuncts(node.guard)) if node.guard is not None else []
+            for idx, part in enumerate(guard_parts):
+                other = [g for k, g in enumerate(guard_parts) if k != idx]
+                _walk(part, inner_sorts, inner_params, [*active_hyps, *other])
+            _walk(node.body, inner_sorts, inner_params, [*active_hyps, *guard_parts])
+            return
+        if isinstance(node, Quotient | FloorDiv | Remainder):
+            den = node.denominator
+            if not _is_nonzero_literal(den):
+                _record("div-by-zero", node, Comparison(den, "!=", 0), extra_params, active_hyps)
+            _walk(node.numerator, sorts, extra_params, active_hyps)
+            _walk(den, sorts, extra_params, active_hyps)
+            return
+        if isinstance(node, Elementary):
+            arg = node.argument
+            if not _expr_is_complex(arg, sorts):
+                if node.function == "sqrt" and not _is_nonneg_literal(arg):
+                    _record(
+                        "sqrt-domain", node, Comparison(arg, ">=", 0), extra_params, active_hyps
+                    )
+                elif node.function == "log" and not _is_pos_literal(arg):
+                    _record(
+                        "log-domain", node, Comparison(arg, ">", 0), extra_params, active_hyps
+                    )
+            _walk(arg, sorts, extra_params, active_hyps)
+            return
+        for child in node.children():
+            _walk(child, sorts, extra_params, active_hyps)
+
+    hyps = list(obligation.hypotheses)
+    for _name, dom in obligation.params:
+        _walk_sort(dom, base_sorts, [], hyps)
+    for idx, hyp in enumerate(hyps):
+        other = [h for k, h in enumerate(hyps) if k != idx]
+        _walk(hyp, base_sorts, [], other)
+    _walk(obligation.goal, base_sorts, [], hyps)
+    return tuple(emitted)
 
 
 # }}}

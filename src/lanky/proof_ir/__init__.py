@@ -9,6 +9,7 @@ JSON-serializable IR with exact evidence-tier labels.
 from __future__ import annotations
 
 from lanky.proof_ir.lower import (
+    domain_guard_obligations,
     lower_proof_to_ir,
     obligation_from_claim,
     obligation_from_fact,
@@ -81,6 +82,7 @@ __all__ = [
     "certificate_to_dict",
     "deserialize_domain",
     "deserialize_term",
+    "domain_guard_obligations",
     "justification_from_dict",
     "justification_to_dict",
     "lower_proof_to_ir",

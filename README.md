@@ -182,6 +182,7 @@ values, and the proof depends on that reading.
 | Learn it in one sitting | [Quickstart](https://github.com/xywei/lanky/blob/main/docs/quickstart.md) |
 | See worked files, from the easiest on | [Examples](https://github.com/xywei/lanky/blob/main/examples/README.md) |
 | Write a proof in Python | [Write a proof](https://github.com/xywei/lanky/blob/main/docs/proofs.md) |
+| Understand the trust boundary & Lean replay | [Trust boundary](https://github.com/xywei/lanky/blob/main/docs/trust-boundary.md) |
 | Use facts that Lanky already knows | [What Lanky knows](https://github.com/xywei/lanky/blob/main/docs/known.md) |
 | Install Lean, SymPy or Mathlib, or look up a flag | [Setup](https://github.com/xywei/lanky/blob/main/docs/setup.md) |
 | Add a checker of your own | [Plugin evidence](https://github.com/xywei/lanky/blob/main/docs/plugin-evidence.md) |

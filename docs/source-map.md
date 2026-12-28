@@ -18,6 +18,9 @@ A map of the repository for someone about to change it. See
 | a claim's reading, checked by running its annotations again at drawn values | `src/lanky/faithful.py` |
 | where the readings still differ: division by zero, `log`, `sqrt` | `src/lanky/semantics.py` |
 | the Lean printer, core Lean's dialect and Mathlib's | `src/lanky/lean.py` |
+| unified backend-agnostic `ProofIR` & `ObligationIR` (`Obligation`, `ProofNode`, `Justification`, `Certificate`, `domain_guard_obligations`) | `src/lanky/proof_ir/` |
+| E-graph & Interval $\to$ Lean 4 kernel-checked proof replay and standalone `.lean` export (`lanky export-lean`) | `src/lanky/backends/lean/replay.py` |
+| de Bruijn / LCF trust boundary specification | `docs/trust-boundary.md` |
 | Mathlib mode: the pinned project and its setup | `src/lanky/mathlib/`, `src/lanky/mathlib-project/` |
 | induction over families: the search for a certificate, and the script Lean checks | `src/lanky/induction.py`, `src/lanky/oracles/lean.py` |
 | exchanging finite sums: the order Python finds, and the script Lean checks | `src/lanky/sums.py`, `src/lanky/oracles/lean.py` |
