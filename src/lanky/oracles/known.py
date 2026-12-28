@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lanky.audit import screen
 from lanky.definitions import named
 from lanky.plugins import registry
 
+if TYPE_CHECKING:
+    from lanky.ledger import Fact
+    from lanky.proof_ir.types import Certificate, Obligation
+
 __all__ = [
     "MODULE",
     "PROOFS",
+    "KnownOracle",
     "TableLemmaLibrary",
     "entry_name",
     "is_library_fact",
@@ -1285,3 +1290,159 @@ def proof_of(fact: Any) -> str | None:
             raise ValueError(f"{lib_name}'s Lean proof of {owner} is refused: {refused}")
         return proof
     return None
+
+
+class KnownOracle:
+    """Peer oracle matching obligations against registered lemma libraries and release receipts."""
+
+    name = "known"
+
+    def trust_class(self) -> str:
+        """Release-receipt-backed library proofs carry kernel evidence."""
+        return "kernel"
+
+    def availability(self) -> tuple[bool, str]:
+        """Always available (uses registered lemma libraries and shipped release receipts)."""
+        return True, "registered lemma libraries"
+
+    def prove_obligation(
+        self,
+        obligation: Obligation,
+        /,
+        *,
+        fact: Fact | None = None,
+        lean_oracle: Any = None,
+    ) -> Certificate:
+        """Resolve ``obligation`` against registered :class:`~lanky.plugins.LemmaLibrary` entries.
+
+        Emits ``evidence_tier="lean-proved"`` only when backed by a matching shipped
+        release receipt or verified by ``lean_oracle``. When a screened tactic exists
+        in a library without a verified receipt or live Lean check, returns
+        ``status="unproved"`` with the :class:`~lanky.proof_ir.LemmaRef` attached.
+        """
+        from lanky.ir.pretty import render
+        from lanky.ledger import Fact as LedgerFact
+        from lanky.ledger import Status
+        from lanky.proof_ir.lower import obligation_to_term
+        from lanky.proof_ir.types import Certificate, Discharge, EvidenceTier, LemmaRef
+
+        candidate = fact
+        if candidate is None:
+            term = obligation_to_term(obligation)
+            owner = ""
+            if obligation.origin is not None:
+                owner = str(
+                    obligation.origin.detail.get("owner")
+                    or obligation.origin.detail.get("name")
+                    or ""
+                )
+            if not owner and obligation.id.startswith("claim:"):
+                head = obligation.id.removeprefix("claim:").split("@", 1)[0]
+                owner = head.rsplit(".", 1)[-1]
+            candidate = LedgerFact(
+                id=obligation.id,
+                kind="claim",
+                statement=render(term),
+                term=term,
+                owner=owner,
+            )
+
+        registry.load_entry_points()
+        matched_lib: Any = None
+        script: str | None = None
+        for library in registry.lemma_libraries:
+            found = library.proof_of(candidate)
+            if found is None:
+                continue
+            refused = screen(found, library=True)
+            if refused is not None:
+                return Certificate(
+                    obligation_id=obligation.id,
+                    status="declined",
+                    evidence_tier=None,
+                    proof=None,
+                    backend=self.name,
+                    metadata={
+                        "obligation_digest": obligation.digest(),
+                        "reason": f"library proof refused by audit screen: {refused}",
+                    },
+                )
+            matched_lib = library
+            script = found
+            break
+
+        if script is None:
+            return Certificate(
+                obligation_id=obligation.id,
+                status="declined",
+                evidence_tier=None,
+                proof=None,
+                backend=self.name,
+                metadata={
+                    "obligation_digest": obligation.digest(),
+                    "reason": "no matching lemma in registered libraries",
+                },
+            )
+
+        lib_name = str(getattr(matched_lib, "name", "known"))
+        module = str(getattr(matched_lib, "module", MODULE))
+        citation = candidate.owner or obligation.id
+        lemma_node = Discharge(
+            justification=LemmaRef(
+                citation=citation,
+                bindings={},
+                module=module,
+                fact_id=candidate.id,
+            ),
+            goal=obligation.goal,
+            origin=obligation.origin,
+        )
+
+        if lean_oracle is not None:
+            proved = lean_oracle.establish(candidate)
+            if proved is not None and proved.status in (Status.PROVED, Status.CERTIFIED):
+                return Certificate(
+                    obligation_id=obligation.id,
+                    status="proved",
+                    evidence_tier=EvidenceTier.LEAN_PROVED,
+                    proof=lemma_node,
+                    backend=self.name,
+                    metadata={
+                        "obligation_digest": obligation.digest(),
+                        "library": lib_name,
+                        "verified_by": getattr(lean_oracle, "name", "lean"),
+                        "tactic": script,
+                    },
+                )
+
+        from lanky.oracles.release import refusal as release_refusal
+
+        why = release_refusal(candidate)
+        if why is None:
+            return Certificate(
+                obligation_id=obligation.id,
+                status="proved",
+                evidence_tier=EvidenceTier.LEAN_PROVED,
+                proof=lemma_node,
+                backend=self.name,
+                metadata={
+                    "obligation_digest": obligation.digest(),
+                    "library": lib_name,
+                    "proved_at_release": True,
+                    "tactic": script,
+                },
+            )
+
+        return Certificate(
+            obligation_id=obligation.id,
+            status="unproved",
+            evidence_tier=None,
+            proof=lemma_node,
+            backend=self.name,
+            metadata={
+                "obligation_digest": obligation.digest(),
+                "library": lib_name,
+                "screened_tactic": script,
+                "reason": why,
+            },
+        )

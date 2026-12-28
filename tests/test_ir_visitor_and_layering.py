@@ -571,16 +571,22 @@ ALLOWED_NON_BACKEND_SYMPY_IMPORTERS: frozenset[str] = frozenset()
 
 
 def test_traits_and_visitor_have_zero_backend_or_numeric_imports() -> None:
-    """``traits.py`` and ``visitor.py`` import no lean, sympy, numpy, or pymbolic."""
+    """``traits``, ``visitor``, and ``proof_ir`` import no lean, sympy, numpy, or pymbolic."""
     forbidden = ("lanky.lean", "lanky.oracles", "lanky.backends", "sympy", "numpy", "pymbolic")
     for filename in ("traits.py", "visitor.py"):
         path = SRC_ROOT / filename
         leaks = _imports_matching(path, forbidden)
         assert not leaks, f"{filename} has forbidden imports: {leaks}"
 
-    # Verify in a clean subprocess that importing both modules loads none of the heavy backends.
+    proof_ir_paths = sorted((SRC_ROOT / "proof_ir").glob("*.py"))
+    assert proof_ir_paths, "src/lanky/proof_ir package must exist"
+    for path in proof_ir_paths:
+        leaks = _imports_matching(path, forbidden)
+        assert not leaks, f"proof_ir/{path.name} has forbidden imports: {leaks}"
+
+    # Verify in a clean subprocess that importing these modules loads none of the heavy backends.
     code = (
-        "import sys, lanky.traits, lanky.visitor\n"
+        "import sys, lanky.traits, lanky.visitor, lanky.proof_ir\n"
         "for mod in ('sympy', 'numpy', 'pymbolic', 'lanky.lean', 'lanky.oracles', "
         "'lanky.oracles.lean', 'lanky.backends', 'lanky.backends.lean'):\n"
         "    assert mod not in sys.modules, f'unexpectedly imported {mod}'\n"

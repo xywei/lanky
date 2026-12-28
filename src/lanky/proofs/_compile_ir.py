@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Any
@@ -12,7 +12,7 @@ from lanky._term_ops import unrefined as _unrefined
 from lanky.citations import Citation
 from lanky.induction import substitute
 from lanky.matching import FamilyValue, _affine, same
-from lanky.prelude import FinType, Sort
+from lanky.prelude import FinType
 from lanky.proofs.cases import integer_sort, offset_of
 from lanky.proofs.trace import (
     Asserted,
@@ -44,9 +44,6 @@ from lanky.terms import (
     render,
 )
 
-STEP_HEARTBEATS = 400000
-_LEAN_RELATION = {"==": "=", "<=": "≤", "<": "<", ">=": "≥", ">": ">", "!=": "≠"}
-_RINGS = {"Int": 1, "_root_.Int": 1, "ℝ": 2, "ℂ": 3}
 
 def _children(node: Any) -> tuple[Any, ...]:
     """Fast child tuple for AST walks without calling ``dataclasses.fields``."""
@@ -474,22 +471,6 @@ class _Context:
             list(self.asserted),
         )
 
-
-
-
-def _ring_of_sort(sort: Any) -> str | None:
-    base = _unrefined(sort)
-    if isinstance(base, FinType):
-        return "Int"
-    if isinstance(base, Sort):
-        return {"Nat": "Int", "Int": "Int", "Real": "ℝ", "Complex": "ℂ"}.get(base.name)
-    return None
-
-
-def _conjunct_pattern(prop: Any, names: Iterator[str], ident: Any = str) -> str:
-    if isinstance(prop, LogicalAnd):
-        return "⟨" + ", ".join(_conjunct_pattern(c, names, ident) for c in prop.children) + "⟩"
-    return ident(next(names))
 
 
 

@@ -12,7 +12,10 @@ import math
 import os
 import shutil
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from lanky.proof_ir.types import Certificate, Obligation
 
 from lanky import cas as _cas
 from lanky import mathlib as mathlib_mode
@@ -787,6 +790,99 @@ class LeanOracle(_LeanObligationMixin):
                 return proved, _side_condition_reason(condition)
             proved.append(closing)
         return proved, None
+
+    def prove_obligation(self, obligation: Obligation, /) -> Certificate:
+        """Prove or refute an :class:`~lanky.proof_ir.Obligation` into a :class:`Certificate`."""
+        from lanky.ir.pretty import render
+        from lanky.proof_ir.lower import obligation_to_term
+        from lanky.proof_ir.types import (
+            Certificate,
+            Discharge,
+            EvidenceTier,
+            ExternalOracle,
+        )
+
+        term = obligation_to_term(obligation)
+        owner = obligation.id
+        if obligation.origin is not None:
+            owner = str(
+                obligation.origin.detail.get("owner")
+                or obligation.origin.detail.get("name")
+                or obligation.id
+            )
+        fact = Fact(
+            id=obligation.id,
+            kind="claim",
+            statement=render(term),
+            term=term,
+            owner=owner,
+        )
+        result = self.establish(fact)
+        if result is None:
+            return Certificate(
+                obligation_id=obligation.id,
+                status="declined",
+                evidence_tier=None,
+                proof=None,
+                backend=self.name,
+                metadata={
+                    "obligation_digest": obligation.digest(),
+                    "reason": "Lean oracle returned no result",
+                },
+            )
+        if result.status in (Status.PROVED, Status.CERTIFIED):
+            tactic = str(result.provenance.get("tactic") or "")
+            source = result.provenance.get("lean_source")
+            just = ExternalOracle(
+                backend=self.name,
+                witness=source,
+                tactic=tactic,
+                detail=str(result.provenance.get("lean_version") or ""),
+            )
+            return Certificate(
+                obligation_id=obligation.id,
+                status="proved",
+                evidence_tier=EvidenceTier.LEAN_PROVED,
+                proof=Discharge(justification=just, goal=obligation.goal, origin=obligation.origin),
+                counterexample=None,
+                backend=self.name,
+                metadata={
+                    "obligation_digest": obligation.digest(),
+                    "tactic": tactic,
+                    "lean_version": result.provenance.get("lean_version"),
+                },
+            )
+        if result.status is Status.REFUTED:
+            cex = result.provenance.get("counterexample")
+            reason = (
+                result.provenance.get("reason")
+                or result.provenance.get("lean_reason")
+            )
+            return Certificate(
+                obligation_id=obligation.id,
+                status="refuted",
+                evidence_tier=EvidenceTier.REFUTED,
+                proof=None,
+                counterexample=cex if isinstance(cex, dict) else None,
+                backend=self.name,
+                metadata={
+                    "obligation_digest": obligation.digest(),
+                    "reason": reason,
+                },
+            )
+        declined = result.provenance.get("lean_declined") or result.provenance.get("declined")
+        reason = declined or result.provenance.get("lean_reason") or "Lean did not prove it"
+        return Certificate(
+            obligation_id=obligation.id,
+            status="declined" if declined else "unproved",
+            evidence_tier=None,
+            proof=None,
+            backend=self.name,
+            metadata={
+                "obligation_digest": obligation.digest(),
+                "reason": str(reason),
+            },
+        )
 
     # {{{ obligations
 

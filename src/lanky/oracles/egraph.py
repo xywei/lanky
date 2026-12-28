@@ -23,6 +23,7 @@ from lanky.ledger import Fact, Status
 
 if TYPE_CHECKING:
     from lanky.egraph import EquivalenceProof, Expr, PatNode, RewriteRule
+    from lanky.proof_ir.types import Certificate, Obligation
 
 __all__ = ["DEFAULT_MAX_ITERS", "DEFAULT_MAX_NODES", "EGraphOracle"]
 
@@ -299,4 +300,159 @@ class EGraphOracle:
             egraph_proof=proofs[0] if len(proofs) == 1 else tuple(proofs),
             egraph_proofs=tuple(proofs),
             egraph_trace=[step.format() for proof in proofs for step in proof.steps],
+        )
+
+    def prove_obligation(self, obligation: Obligation, /) -> Certificate:
+        """Attempt to discharge ``obligation`` via proof-carrying E-graph saturation."""
+        from lanky.egraph import (
+            DEFAULT_RULES,
+            SEMIRING_RULES,
+            EGraph,
+            RewriteRule,
+            replay_proof,
+        )
+        from lanky.ir.nodes import Comparison
+        from lanky.proof_ir.lower import obligation_to_term
+        from lanky.proof_ir.types import (
+            AlgebraicIdentity,
+            AlgebraicRewrite,
+            AssertStep,
+            Certificate,
+            Discharge,
+            EvidenceTier,
+            ProofNode,
+        )
+
+        term = obligation_to_term(obligation)
+        problem = _extract_problem(term)
+        if problem is None:
+            return Certificate(
+                obligation_id=obligation.id,
+                status="declined",
+                evidence_tier=None,
+                proof=None,
+                backend=self.name,
+                metadata={
+                    "obligation_digest": obligation.digest(),
+                    "reason": "obligation outside E-graph equational fragment",
+                },
+            )
+
+        started = time.monotonic()
+        proofs: list[tuple[EquivalenceProof, str]] = []
+        all_lemmas: set[str] = set()
+        total_steps = 0
+
+        for lhs, rhs, hyps, uses_nat in problem:
+            if self.rules is not None:
+                active_rules = self.rules
+                ruleset_name = "custom"
+            else:
+                active_rules = SEMIRING_RULES if uses_nat else DEFAULT_RULES
+                ruleset_name = "semiring" if uses_nat else "default"
+
+            eg = EGraph()
+            lhs_id = eg.add_expr(lhs)
+            rhs_id = eg.add_expr(rhs)
+
+            hyp_rules: list[RewriteRule] = []
+            for idx, (h_lhs, h_rhs) in enumerate(hyps):
+                hl_id = eg.add_expr(h_lhs)
+                hr_id = eg.add_expr(h_rhs)
+                rname = f"hyp_eq_{idx}"
+                lref = f"hypothesis.eq_{idx}"
+                eg.union(hl_id, hr_id, rule_name=rname, lemma_ref=lref)
+                hyp_rules.append(
+                    RewriteRule(
+                        rname,
+                        _expr_to_ground_pattern(h_lhs),
+                        _expr_to_ground_pattern(h_rhs),
+                        lemma_ref=lref,
+                        bidirectional=True,
+                    )
+                )
+
+            eg.rebuild()
+            if not eg.equivalent(lhs_id, rhs_id):
+                eg.saturate(
+                    active_rules,
+                    max_iters=self.max_iters,
+                    max_nodes=self.max_nodes,
+                    fold_constants=self.fold_constants,
+                    stop_when=lambda g, a=lhs_id, b=rhs_id: g.equivalent(a, b),
+                )
+
+            if not eg.equivalent(lhs_id, rhs_id):
+                return Certificate(
+                    obligation_id=obligation.id,
+                    status="unproved",
+                    evidence_tier=None,
+                    proof=None,
+                    backend=self.name,
+                    metadata={
+                        "obligation_digest": obligation.digest(),
+                        "reason": "E-graph saturation did not equate sides within budget",
+                        "egraph_seconds": round(time.monotonic() - started, 4),
+                    },
+                )
+
+            proof = eg.explain(lhs_id, rhs_id)
+            replay_rules = (*active_rules, *hyp_rules) if hyp_rules else active_rules
+            if not replay_proof(proof, replay_rules):
+                return Certificate(
+                    obligation_id=obligation.id,
+                    status="unproved",
+                    evidence_tier=None,
+                    proof=None,
+                    backend=self.name,
+                    metadata={
+                        "obligation_digest": obligation.digest(),
+                        "reason": "E-graph proof failed independent replay verification",
+                    },
+                )
+
+            proofs.append((proof, ruleset_name))
+            all_lemmas.update(proof.lemmas_used)
+            total_steps += len(proof.steps)
+
+        if len(proofs) == 1:
+            eq_proof, ruleset = proofs[0]
+            proof_node: ProofNode = Discharge(
+                justification=AlgebraicRewrite(proof=eq_proof, ruleset=ruleset),
+                goal=obligation.goal,
+                origin=obligation.origin,
+            )
+        else:
+            from lanky.egraph import to_term
+
+            proof_node = Discharge(
+                justification=AlgebraicIdentity(method="conjunction"),
+                goal=obligation.goal,
+                origin=obligation.origin,
+            )
+            for idx in range(len(proofs) - 1, -1, -1):
+                eq_proof, ruleset = proofs[idx]
+                sub_goal = Comparison(to_term(eq_proof.source), "==", to_term(eq_proof.target))
+                proof_node = AssertStep(
+                    prop=sub_goal,
+                    justification=AlgebraicRewrite(proof=eq_proof, ruleset=ruleset),
+                    rest=proof_node,
+                    label=f"eq_{idx}",
+                    origin=obligation.origin,
+                )
+
+        return Certificate(
+            obligation_id=obligation.id,
+            status="proved",
+            evidence_tier=EvidenceTier.EGRAPH_PROVED,
+            proof=proof_node,
+            counterexample=None,
+            backend=self.name,
+            metadata={
+                "obligation_digest": obligation.digest(),
+                "egraph_equations": len(proofs),
+                "egraph_steps": total_steps,
+                "egraph_seconds": round(time.monotonic() - started, 4),
+                "lemmas_used": sorted(all_lemmas),
+            },
         )
