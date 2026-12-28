@@ -12,6 +12,7 @@ from types import MappingProxyType, ModuleType
 #: Canonical mapping from bridge name to its implementation module.
 BRIDGE_MODULES: MappingProxyType[str, str] = MappingProxyType(
     {
+        "maxima": "lanky.interop.maxima",
         "pymbolic": "lanky.interop.pymbolic",
     }
 )
@@ -20,6 +21,7 @@ __all__ = [
     "BRIDGE_MODULES",
     "get_bridge",
     "list_bridges",
+    "maxima",
     "pymbolic",
 ]
 

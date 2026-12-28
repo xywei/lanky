@@ -107,7 +107,7 @@ construction time and rejects `"verified"` with `ValueError`:
 | `egraph-proved` | `EGraphOracle` (`lanky.egraph`) | Pure-Python E-graph saturation + step-by-step rewrite replay over `DEFAULT_RULES` / `SEMIRING_RULES`. |
 | `interval-proved` | `IntervalOracle` (`lanky.intervals`) | Pure-Python exact outward-rounded rational interval arithmetic & box bisection. |
 | `isl-decided` | Polyhedral / ISL plugins | External integer-set decision procedure. |
-| `cas-checked` | `CASOracle` (SymPy) | Heuristic computer-algebra simplification. |
+| `cas-checked` | `CASOracle` (SymPy) / `lanky.interop.maxima` (Maxima) | Heuristic computer-algebra simplification. |
 | `numerically-tested` | Property tester / fuzzing | Finite sample evaluation (evidence only, never a proof). |
 | `refuted` | Counterexample witness | Concrete falsifying assignment. |
 
