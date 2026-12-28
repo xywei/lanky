@@ -14,17 +14,21 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky import cas as _cas
 from lanky._term_ops import application_spine as _spine
 from lanky._term_ops import unrefined as _unrefined
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
+    Add,
+    Call,
     Comparison,
     Exists,
     Forall,
+    LogicalAnd,
+    LogicalOr,
+    Subscript,
     Sum,
+    Term,
     Var,
     conjuncts,
     init_args,
@@ -121,7 +125,7 @@ def lemma_of(name: str, term: Any) -> Lemma | None:
             premises += [("proof", guard) for guard in domain_conditions(var, domain)]
         premises += [("proof", guard) for guard in conjuncts(node.guard)]
         node = node.body
-    if not (isinstance(node, prim.Comparison) and node.operator == "=="):
+    if not (isinstance(node, Comparison) and node.operator == "=="):
         return None
     names = [var.name for var, _ in binders]
     if len(set(names)) != len(names):
@@ -140,7 +144,7 @@ def substitute(expr: Any, values: Mapping[str, Any]) -> Any:
     """
     if not values or type(expr) in _SIMPLE_ATOMS:
         return expr
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         return values.get(expr.name, expr)
     if isinstance(expr, tuple):
         out = tuple(substitute(item, values) for item in expr)
@@ -163,7 +167,7 @@ def substitute(expr: Any, values: Mapping[str, Any]) -> Any:
         if not changed and guard is expr.guard and body is expr.body:
             return expr
         return type(expr)(tuple(binders), body, guard)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, Term):
         args = init_args(expr)
         new_args = tuple(substitute(arg, values) for arg in args)
         if all(a is b for a, b in zip(args, new_args, strict=True)):
@@ -246,14 +250,14 @@ class _Algebra:
         return _cas.make_symbol(name, dummy=dummy)
 
     def convert(self, expr: Any, scope: Mapping[str, Any]) -> Any:
-        def _resolve_var(node: prim.Variable) -> Any:
+        def _resolve_var(node: Var) -> Any:
             if node.name in scope:
                 return scope[node.name]
             if node.name in self.case.families:
                 raise _cas.Untranslatable(f"the family {node.name} is used without being applied")
             return self.symbol(node.name)
 
-        def _resolve_app(node: prim.Call | prim.Subscript) -> Any:
+        def _resolve_app(node: Call | Subscript) -> Any:
             spine = _spine(node)
             if spine is None or spine[0] not in self.case.families:
                 raise _cas.Untranslatable("an application of something that is not a family")
@@ -309,7 +313,7 @@ def _numbers_last(term: Any) -> Any:
     if isinstance(term, tuple):
         out = tuple(_numbers_last(item) for item in term)
         return term if all(a is b for a, b in zip(term, out, strict=True)) else out
-    if not isinstance(term, prim.ExpressionNode) or isinstance(term, Forall | Exists | Sum):
+    if not isinstance(term, Term) or isinstance(term, Forall | Exists | Sum):
         return term
     args = init_args(term)
     new_args = tuple(_numbers_last(argument) for argument in args)
@@ -318,7 +322,7 @@ def _numbers_last(term: Any) -> Any:
         if all(a is b for a, b in zip(args, new_args, strict=True))
         else type(term)(*new_args)
     )
-    if isinstance(rebuilt, prim.Sum):
+    if isinstance(rebuilt, Add):
         children = tuple(
             sorted(rebuilt.children, key=lambda child: isinstance(child, numbers.Number))
         )
@@ -378,7 +382,7 @@ def _known(algebra: _Algebra, facts: Any) -> list[Any]:
     """Integer affine inequalities ``e <= 0`` extracted from ``facts``."""
     out: list[Any] = []
     for fact in facts:
-        if not isinstance(fact, prim.Comparison):
+        if not isinstance(fact, Comparison):
             continue
         try:
             difference = algebra.convert(fact.left, {}) - algebra.convert(fact.right, {})
@@ -425,11 +429,11 @@ def _implied(
     known = known or []
     if guard is True:
         return True
-    if isinstance(guard, prim.LogicalAnd):
+    if isinstance(guard, LogicalAnd):
         return all(_implied(algebra, child, scope, bounds, known) for child in guard.children)
-    if isinstance(guard, prim.LogicalOr):
+    if isinstance(guard, LogicalOr):
         return any(_implied(algebra, child, scope, bounds, known) for child in guard.children)
-    if not isinstance(guard, prim.Comparison):
+    if not isinstance(guard, Comparison):
         return False
     try:
         difference = algebra.convert(guard.left, scope) - algebra.convert(guard.right, scope)
@@ -511,7 +515,7 @@ def positive_guard_splits(case: Case, indices: set[str]) -> Iterator[tuple[Any, 
     for lemma in case.lemmas:
         guards = [
             guard for guard in lemma.guards
-            if isinstance(guard, prim.Comparison) and guard.operator in ("<", "<=", ">", ">=")
+            if isinstance(guard, Comparison) and guard.operator in ("<", "<=", ">", ">=")
         ]
         if not guards:
             continue

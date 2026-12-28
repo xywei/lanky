@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import re
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from fractions import Fraction
-from typing import Any
-
-import pymbolic.primitives as prim
-from pymbolic import expr_dataclass
+from typing import Any, Self
 
 from lanky._term_ops import CONSTANT_KEY as _CONSTANT
 from lanky.prelude import FinType, FnType, Refined, Sort, SumType
@@ -35,10 +33,12 @@ from lanky.terms import (
     OpaqueCall,
     Power,
     Product,
+    PropTerm,
     Quotient,
     Remainder,
     Subscript,
     Sum,
+    Term,
     Var,
     init_args,
 )
@@ -180,25 +180,25 @@ _KEYWORDS = frozenset(
 
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-_VAR_TYPES = frozenset((Var, Dim, BuiltinName, prim.Variable))
+_VAR_TYPES = frozenset((Var, Dim, BuiltinName, Var))
 _LEAF_SCALARS = frozenset((int, float, bool, str, Fraction, complex, type(None)))
 _CHILDREN_TYPES = frozenset((
     Add, Product, LogicalAnd, LogicalOr,
-    prim.Sum, prim.Product, prim.LogicalAnd, prim.LogicalOr,
+    Add, Product, LogicalAnd, LogicalOr,
 ))
-_BIN_CMP_TYPES = frozenset((Comparison, prim.Comparison))
+_BIN_CMP_TYPES = frozenset((Comparison, Comparison))
 _BIN_NUMDEN_TYPES = frozenset((
-    FloorDiv, Remainder, Quotient, prim.FloorDiv, prim.Remainder, prim.Quotient,
+    FloorDiv, Remainder, Quotient, FloorDiv, Remainder, Quotient,
 ))
-_POWER_TYPES = frozenset((Power, prim.Power))
-_CALL_TYPES = frozenset((Call, prim.Call))
-_SUBSCRIPT_TYPES = frozenset((Subscript, prim.Subscript))
-_APP_TYPES = frozenset((Call, prim.Call, Subscript, prim.Subscript))
-_NOT_TYPES = frozenset((LogicalNot, prim.LogicalNot))
+_POWER_TYPES = frozenset((Power, Power))
+_CALL_TYPES = frozenset((Call, Call))
+_SUBSCRIPT_TYPES = frozenset((Subscript, Subscript))
+_APP_TYPES = frozenset((Call, Call, Subscript, Subscript))
+_NOT_TYPES = frozenset((LogicalNot, LogicalNot))
 _QUANT_TYPES = frozenset((Forall, Exists, Sum))
 _PROP_TYPES = frozenset((
-    Comparison, prim.Comparison, LogicalAnd, LogicalOr, LogicalNot,
-    prim.LogicalAnd, prim.LogicalOr, prim.LogicalNot, Forall, Exists, HasSum,
+    Comparison, Comparison, LogicalAnd, LogicalOr, LogicalNot,
+    LogicalAnd, LogicalOr, LogicalNot, Forall, Exists, HasSum,
 ))
 _ZERO_FORM: dict[str, int] = {_CONSTANT: 0}
 
@@ -206,7 +206,6 @@ _CANONICAL_TYPES: dict[type, type] = {
     Var: Var,
     Dim: Dim,
     BuiltinName: BuiltinName,
-    prim.Variable: prim.Variable,
     int: int,
     float: float,
     bool: bool,
@@ -220,29 +219,17 @@ _CANONICAL_TYPES: dict[type, type] = {
     frozenset: frozenset,
     dict: dict,
     Add: Add,
-    prim.Sum: prim.Sum,
     Product: Product,
-    prim.Product: prim.Product,
     Comparison: Comparison,
-    prim.Comparison: prim.Comparison,
     Subscript: Subscript,
-    prim.Subscript: prim.Subscript,
     Call: Call,
-    prim.Call: prim.Call,
     FloorDiv: FloorDiv,
-    prim.FloorDiv: prim.FloorDiv,
     Remainder: Remainder,
-    prim.Remainder: prim.Remainder,
     Quotient: Quotient,
-    prim.Quotient: prim.Quotient,
     Power: Power,
-    prim.Power: prim.Power,
     LogicalAnd: LogicalAnd,
-    prim.LogicalAnd: prim.LogicalAnd,
     LogicalOr: LogicalOr,
-    prim.LogicalOr: prim.LogicalOr,
     LogicalNot: LogicalNot,
-    prim.LogicalNot: prim.LogicalNot,
     Forall: Forall,
     Exists: Exists,
     Sum: Sum,
@@ -256,12 +243,21 @@ _CANONICAL_TYPES: dict[type, type] = {
 
 
 
-@expr_dataclass(eq=False)
-class _OffTheCut(prim.ExpressionNode):
+@dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
+class _OffTheCut(PropTerm):
     """Side-condition body stating ``argument`` lies off ``function``'s branch cut."""
 
     function: str
     argument: Any
+
+    def children(self) -> tuple[Any, ...]:
+        return (self.argument,)
+
+    def with_children(self, new_children: Sequence[Any]) -> Self:
+        if len(new_children) != 1:
+            raise ValueError(f"_OffTheCut expects 1 child, got {len(new_children)}")
+        arg = new_children[0]
+        return self if arg is self.argument else type(self)(self.function, arg)
 
 
 _CANONICAL_TYPES[_OffTheCut] = _OffTheCut
@@ -292,17 +288,17 @@ def _spine(expr: Any) -> tuple[str, tuple[Any, ...]] | None:
     node = expr
     while True:
         t = type(node)
-        if t is Subscript or t is prim.Subscript:
+        if t is Subscript:
             idx = node.index
             arguments = (*(idx if type(idx) is tuple else (idx,)), *arguments)
             node = node.aggregate
-        elif t is Call or t is prim.Call:
+        elif t is Call:
             arguments = (*node.parameters, *arguments)
             node = node.function
-        elif isinstance(node, prim.Call):
+        elif isinstance(node, Call):
             arguments = (*node.parameters, *arguments)
             node = node.function
-        elif isinstance(node, prim.Subscript):
+        elif isinstance(node, Subscript):
             idx = node.index
             arguments = (*(idx if type(idx) is tuple else (idx,)), *arguments)
             node = node.aggregate
@@ -310,7 +306,7 @@ def _spine(expr: Any) -> tuple[str, tuple[Any, ...]] | None:
             break
     if node is expr or not arguments:
         return None
-    if type(node) in _VAR_TYPES or isinstance(node, prim.Variable):
+    if type(node) in _VAR_TYPES or isinstance(node, Var):
         return node.name, arguments
     return None
 _CUT_FUNCTIONS = {
@@ -366,13 +362,13 @@ def _analyze(term: Any) -> tuple[set[str], set[str], bool, bool]:
             for piece in sort.pieces:
                 walk_sort(piece, own)
             return
-        if isinstance(sort, prim.ExpressionNode):
+        if isinstance(sort, Term):
             walk(sort)
 
     def walk(node: Any) -> None:
         nonlocal has_opaque, has_cut
         t = _node_type(node)
-        if t is Var or t is prim.Variable:
+        if t is Var:
             name = node.name
             mentioned.add(name)
             if not bound.get(name):
@@ -476,13 +472,13 @@ def _analyze(term: Any) -> tuple[set[str], set[str], bool, bool]:
                 walk(key)
                 walk(val)
             return
-        if isinstance(node, prim.Variable):
+        if isinstance(node, Var):
             name = node.name
             mentioned.add(name)
             if not bound.get(name):
                 free.add(name)
             return
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, Term):
             for child in init_args(node):
                 walk(child)
             return
@@ -655,9 +651,9 @@ def codomain_bound(var: Var, domain: Any, taken: set[str] | None = None) -> Any:
 def _names_of(expr: Any) -> set[str]:
     if type(expr) in _LEAF_SCALARS:
         return set()
-    if type(expr) is Var or type(expr) is prim.Variable:
+    if type(expr) is Var:
         return {expr.name}
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, Term):
         return _analyze(expr)[1]
     return set()
 

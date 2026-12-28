@@ -9,8 +9,6 @@ import time
 from dataclasses import replace
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky import mathlib as mathlib_mode
 from lanky.audit import audited, declares
 from lanky.backends.lean import session as _lean_session
@@ -42,7 +40,7 @@ from lanky.obligations import (
     part_statement,
     theorem_name,
 )
-from lanky.terms import Exists, Forall
+from lanky.terms import Comparison, Exists, Forall, LogicalOr
 
 # {{{ obligations: a plugin's claim in parts, with its solver's hints
 
@@ -199,9 +197,9 @@ def _condition_sources(
     body = condition.goal_term
     while isinstance(body, Forall):
         body = body.body
-    if isinstance(body, prim.Comparison) and body.operator == "!=":
+    if isinstance(body, Comparison) and body.operator == "!=":
         scripts.append(_nonzero(condition))
-    if isinstance(body, prim.LogicalOr) and any(
+    if isinstance(body, LogicalOr) and any(
         isinstance(child, Exists) for child in body.children
     ):
         # A pointwise proof on the first arm also works when no witness is

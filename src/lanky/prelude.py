@@ -147,11 +147,9 @@ class FinType(LankyType):
             if terms is not None and terms.literal_binders():
                 return _GenericPoint(self)
             return iter(range(self.bound))
-        import pymbolic.primitives as prim
+        from lanky.terms import Term, rerunning
 
-        from lanky.terms import rerunning
-
-        if rerunning() and not isinstance(self.bound, prim.ExpressionNode):
+        if rerunning() and not isinstance(self.bound, Term):
             return iter(range(int(self.bound)))
         return _GenericPoint(self)
 

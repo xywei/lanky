@@ -3200,7 +3200,7 @@ class Hasty:
 CLOSED_FACTS = '''
 from __future__ import annotations
 
-import pymbolic.primitives as prim
+from lanky.terms import Add, Comparison
 
 from lanky.ledger import Fact
 from lanky.plugins import registry
@@ -3213,9 +3213,9 @@ class Closed(Rewrite):
     def facts(self):
         return (
             Fact(id="closed:true", kind="claim", statement="1 - 2 < 0",
-                 term=prim.Comparison(prim.Sum((1, -2)), "<", 0), owner="true_closed"),
+                 term=Comparison(Add((1, -2)), "<", 0), owner="true_closed"),
             Fact(id="closed:false", kind="claim", statement="1 - 2 >= 0",
-                 term=prim.Comparison(prim.Sum((1, -2)), ">=", 0), owner="false_closed"),
+                 term=Comparison(Add((1, -2)), ">=", 0), owner="false_closed"),
         )
 
 

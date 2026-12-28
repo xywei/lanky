@@ -22,10 +22,20 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky.outline import Script
-from lanky.terms import Abs, Elementary, Forall, OpaqueCall, conjuncts
+from lanky.terms import (
+    Abs,
+    Add,
+    Comparison,
+    Elementary,
+    Forall,
+    OpaqueCall,
+    Power,
+    Product,
+    Quotient,
+    Var,
+    conjuncts,
+)
 
 __all__ = [
     "Problem",
@@ -146,7 +156,7 @@ def _split(term: Any, name: str) -> tuple[Poly, Calls]:
     number = _number(term)
     if number is not None:
         return (number,), {}
-    if isinstance(term, prim.Variable):
+    if isinstance(term, Var):
         if term.name != name:
             raise _Outside
         return (Fraction(0), Fraction(1)), {}
@@ -157,13 +167,13 @@ def _split(term: Any, name: str) -> tuple[Poly, Calls]:
         if inner or len(line) != 2 or line[0] or not line[1]:
             raise _Outside
         return (Fraction(0),), {(function, line[1]): Fraction(1)}
-    if isinstance(term, prim.Sum):
+    if isinstance(term, Add):
         poly, calls = (Fraction(0),), {}
         for child in term.children:
             more, extra = _split(child, name)
             poly, calls = _add(poly, more), _plus(calls, extra)
         return poly, calls
-    if isinstance(term, prim.Product):
+    if isinstance(term, Product):
         poly, calls = (Fraction(1),), {}
         for child in term.children:
             more, extra = _split(child, name)
@@ -173,13 +183,13 @@ def _split(term: Any, name: str) -> tuple[Poly, Calls]:
                 _multiply(poly, more), _plus(_plus({}, calls, more[0]), extra, poly[0])
             )
         return poly, calls
-    if isinstance(term, prim.Quotient):
+    if isinstance(term, Quotient):
         poly, calls = _split(term.numerator, name)
         below, extra = _split(term.denominator, name)
         if extra or len(below) > 1 or not below[0]:
             raise _Outside
         return tuple(c / below[0] for c in poly), _plus({}, calls, 1 / below[0])
-    if isinstance(term, prim.Power):
+    if isinstance(term, Power):
         base, extra = _split(term.base, name)
         power = _number(term.exponent)
         if extra or power is None or power.denominator != 1 or not 0 <= power <= _DEGREE:
@@ -193,13 +203,13 @@ def _split(term: Any, name: str) -> tuple[Poly, Calls]:
 
 def _differences(term: Any) -> list[tuple[Any, Any]]:
     """The pairs ``(small, large)`` a comparison states, an absolute value taken apart."""
-    if not isinstance(term, prim.Comparison) or term.operator not in ("<=", "<", ">=", ">"):
+    if not isinstance(term, Comparison) or term.operator not in ("<=", "<", ">=", ">"):
         raise _Outside
     small, large = term.left, term.right
     if term.operator in (">=", ">"):
         small, large = large, small
     if isinstance(small, Abs):
-        return [(small.operand, large), (prim.Product((-1, small.operand)), large)]
+        return [(small.operand, large), (Product((-1, small.operand)), large)]
     return [(small, large)]
 
 

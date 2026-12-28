@@ -1,6 +1,6 @@
 """Canonical single-dispatch visitor, folder, and structural-sharing rewriter for Lanky IR.
 
-This module intentionally avoids importing ``sympy``, ``numpy``, ``pymbolic``,
+This module intentionally avoids importing ``sympy``, ``numpy``,
 or ``lanky.lean`` so core passes can traverse and transform Lanky ASTs without
 pulling in numeric or solver backends.
 """
@@ -265,10 +265,17 @@ def _rebuild_custom_expr(node: Any, new_children: Sequence[Any]) -> Any:
     return type(node)(*new_children)
 
 
+def _children_term_protocol(node: Any) -> tuple[Any, ...]:
+    return tuple(node.children())
+
+
+def _rebuild_term_protocol(node: Any, new_children: Sequence[Any]) -> Any:
+    return node.with_children(new_children)
+
+
 _NodeSpec = tuple[_ChildrenFn, _RebuildFn]
 
 _BUILTIN_SPECS: dict[tuple[str, str], _NodeSpec] = {
-    # lanky.terms nodes
     ("lanky.terms", "Var"): (_no_children, _rebuild_leaf),
     ("lanky.terms", "Dim"): (_no_children, _rebuild_leaf),
     ("lanky.terms", "BuiltinName"): (_no_children, _rebuild_leaf),
@@ -296,23 +303,6 @@ _BUILTIN_SPECS: dict[tuple[str, str], _NodeSpec] = {
     ("lanky.terms", "Extremum"): (_children_extremum, _rebuild_extremum),
     ("lanky.terms", "Elementary"): (_children_elementary, _rebuild_elementary),
     ("lanky.terms", "OpaqueCall"): (_children_opaque_call, _rebuild_opaque_call),
-    # Plain pymbolic.primitives counterparts
-    ("pymbolic.primitives", "Variable"): (_no_children, _rebuild_leaf),
-    ("pymbolic.primitives", "Sum"): (_children_nary, _rebuild_nary),
-    ("pymbolic.primitives", "Product"): (_children_nary, _rebuild_nary),
-    ("pymbolic.primitives", "Quotient"): (_children_quotient, _rebuild_quotient),
-    ("pymbolic.primitives", "FloorDiv"): (_children_quotient, _rebuild_quotient),
-    ("pymbolic.primitives", "Remainder"): (_children_quotient, _rebuild_quotient),
-    ("pymbolic.primitives", "Power"): (_children_power, _rebuild_power),
-    ("pymbolic.primitives", "BitwiseXor"): (_children_nary, _rebuild_nary),
-    ("pymbolic.primitives", "LeftShift"): (_children_shift, _rebuild_shift),
-    ("pymbolic.primitives", "RightShift"): (_children_shift, _rebuild_shift),
-    ("pymbolic.primitives", "Call"): (_children_call, _rebuild_call),
-    ("pymbolic.primitives", "Subscript"): (_children_subscript, _rebuild_subscript),
-    ("pymbolic.primitives", "Comparison"): (_children_comparison, _rebuild_comparison),
-    ("pymbolic.primitives", "LogicalAnd"): (_children_nary, _rebuild_nary),
-    ("pymbolic.primitives", "LogicalOr"): (_children_nary, _rebuild_nary),
-    ("pymbolic.primitives", "LogicalNot"): (_children_logical_not, _rebuild_logical_not),
 }
 
 _SPEC_CACHE: dict[type[Any], _NodeSpec] = {}
@@ -327,8 +317,8 @@ def _spec_for(cls: type[Any]) -> _NodeSpec:
         if found is not None:
             _SPEC_CACHE[cls] = found
             return found
-    if hasattr(cls, "mapper_method"):
-        fallback: _NodeSpec = (_children_custom_expr, _rebuild_custom_expr)
+    if callable(getattr(cls, "with_children", None)) and callable(getattr(cls, "children", None)):
+        fallback: _NodeSpec = (_children_term_protocol, _rebuild_term_protocol)
     else:
         fallback = (_no_children, _rebuild_leaf)
     _SPEC_CACHE[cls] = fallback
@@ -361,13 +351,6 @@ def rebuild(node: Any, new_children: Sequence[Any]) -> Any:
 # {{{ canonical visitor, folder, and rewriter
 
 
-#: Canonical dispatch names for plain pymbolic primitives whose class names differ
-#: from their ``lanky.terms`` counterparts (notably ``prim.Sum`` vs ``lanky.terms.Sum``).
-_DISPATCH_NAME_OVERRIDES: dict[tuple[str, str], str] = {
-    ("pymbolic.primitives", "Variable"): "Var",
-    ("pymbolic.primitives", "Sum"): "Add",
-}
-
 #: Per-(visitor_cls, node_cls) cache of resolved unbound ``visit_*`` functions.
 _DISPATCH_CACHE: dict[tuple[type[Any], type[Any]], Callable[[Any, Any], Any]] = {}
 
@@ -382,8 +365,7 @@ def _resolve_visit_method(
     for base in node_cls.__mro__:
         if base is object:
             break
-        canonical = _DISPATCH_NAME_OVERRIDES.get((base.__module__, base.__name__), base.__name__)
-        method = getattr(visitor_cls, f"visit_{canonical}", None)
+        method = getattr(visitor_cls, f"visit_{base.__name__}", None)
         if callable(method):
             _DISPATCH_CACHE[key] = method
             return method
@@ -398,9 +380,9 @@ class TermVisitor[T]:
     Subclasses implement ``visit_<ClassName>(self, node)`` methods (for example
     ``visit_Add``, ``visit_Product``, ``visit_Forall``, ``visit_Var``). Dispatch
     walks ``type(node).__mro__`` so ``visit_Var`` handles ``Var``, ``Dim``,
-    ``BuiltinName``, and plain ``pymbolic.primitives.Variable``, while
-    ``visit_Add`` handles both ``lanky.terms.Add`` and ``pymbolic.primitives.Sum``.
-    Unmatched nodes fall through to :meth:`generic_visit`.
+    and ``BuiltinName``, and plugin subclasses dispatch by their class name or
+    fall back to ``visit_ExprTerm`` / ``visit_PropTerm`` / ``visit_Term`` /
+    :meth:`generic_visit`.
     """
 
     def visit(self, node: Any) -> T:

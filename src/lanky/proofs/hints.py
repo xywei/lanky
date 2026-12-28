@@ -10,12 +10,12 @@ from collections.abc import Mapping, Sequence
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
+from lanky.terms import Term
 
 __all__ = ["HintCache", "default_hint_dir", "hint_key", "decode", "encode"]
 
 FORMAT = 2
-_MODULES = ("lanky.terms", "pymbolic.primitives")
+_MODULES = ("lanky.terms",)
 
 
 class Unencodable(ValueError):
@@ -40,7 +40,7 @@ def encode(value: Any) -> Any:
         return {"s": value}
     if isinstance(value, tuple):
         return {"t": [encode(item) for item in value]}
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, Term):
         from lanky.terms import init_args
 
         cls = type(value)
@@ -77,7 +77,7 @@ def decode(data: Any) -> Any:
         if module not in _MODULES or not qualname.isidentifier():
             raise ValueError(f"{data['n']} is not a class a hint may name")
         cls = getattr(importlib.import_module(module), qualname, None)
-        if not (isinstance(cls, type) and issubclass(cls, prim.ExpressionNode)):
+        if not (isinstance(cls, type) and issubclass(cls, Term)):
             raise ValueError(f"{data['n']} is not a node of a term")
         arguments = decode(data.get("a", {"t": []}))
         if not isinstance(arguments, tuple):
@@ -159,8 +159,8 @@ def _reads_back(data: Any, multipliers: Sequence[Any]) -> bool:
     if not isinstance(again, tuple) or len(again) != len(multipliers):
         return False
     return all(
-        (render(a) if isinstance(a, prim.ExpressionNode) else repr(a))
-        == (render(b) if isinstance(b, prim.ExpressionNode) else repr(b))
+        (render(a) if isinstance(a, Term) else repr(a))
+        == (render(b) if isinstance(b, Term) else repr(b))
         for a, b in zip(again, multipliers, strict=True)
     )
 

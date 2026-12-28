@@ -22,7 +22,9 @@ __all__ = [
     "Undecided",
     "UndefinedValue",
     "UnknownName",
+    "UnknownVariableError",
     "UnorderedComplex",
+    "UnsupportedExpressionError",
     "as_term",
     "closed_truth",
     "conjoin",
@@ -67,6 +69,14 @@ class ReadTooEarly(PlainMistake, TypeError):
 
 class UnorderedComplex(TypeError):
     """An ordering comparison that has no truth value at a complex operand."""
+
+
+class UnknownVariableError(Exception):
+    """Raised when evaluating a symbolic variable missing from the evaluation context."""
+
+
+class UnsupportedExpressionError(Exception):
+    """Raised when an evaluator or conversion cannot handle a symbolic expression."""
 
 
 class Polarity(enum.Enum):

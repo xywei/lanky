@@ -5,9 +5,8 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import shown_value as _shown
+from lanky.terms import Term
 
 __all__ = [
     "By",
@@ -51,7 +50,7 @@ def reason_text(fact: Any) -> str:
         name = getattr(fact, attribute, None)
         if isinstance(name, str) and name:
             return name
-    if isinstance(fact, prim.ExpressionNode):
+    if isinstance(fact, Term):
         from lanky.terms import render
 
         return render(fact)
@@ -106,7 +105,7 @@ def by(*facts: Any) -> By:
                 f"by({fact!r}) names no fact; by takes a condition, a claim, a fact lanky "
                 "knows or a conclusion at a point, as in by(ode[n - 1])"
             )
-        if isinstance(fact, prim.ExpressionNode):
+        if isinstance(fact, Term):
             raise TypeError(
                 f"by({reason_text(fact)}) is given a term, which is no reason; by takes a "
                 "fact: a condition, a claim, a fact lanky knows or a conclusion at a point"
@@ -145,7 +144,7 @@ def _source(term: Any) -> str:
     try:
         from lanky.outline import python_source
 
-        if hasattr(term, "mapper_method"):
+        if isinstance(term, Term):
             return python_source(term)
     except Exception:  # noqa: BLE001 - a term the printer cannot write is shown as lanky has it
         pass

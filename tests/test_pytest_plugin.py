@@ -8,8 +8,10 @@ plugin is named on the command line, as it is with the source tree on
 
 from __future__ import annotations
 
+import numpy as _np  # noqa: F401 - keep C extension loaded across pytester sys.modules resets
 import pytest
 
+import lanky.theory as _theory  # noqa: F401 - keep Claim class identity stable across pytester runs
 from conftest import plugin_arguments
 
 

@@ -7,8 +7,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import fresh_name as _fresh
 from lanky._term_ops import override as _override
 from lanky.prelude import FinType, FnType, Refined
@@ -18,6 +16,7 @@ from lanky.terms import (
     LogicalAnd,
     OpaqueCall,
     OpaqueFunction,
+    Term,
     Var,
     conjuncts,
     init_args,
@@ -28,7 +27,7 @@ from lanky.terms import (
 def _parts(node: Any) -> tuple[Any, ...]:
     if isinstance(node, tuple):
         return node
-    if isinstance(node, prim.ExpressionNode | FinType | FnType | Refined):
+    if isinstance(node, Term | FinType | FnType | Refined):
         return init_args(node)
     return ()
 

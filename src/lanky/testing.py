@@ -9,8 +9,6 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import application_spine as _applied
 from lanky._testing_sampling import (  # noqa: F401
     _FRAC_TABLE,
@@ -51,12 +49,16 @@ from lanky.terms import (
     _OPEN,
     _POINT_COUNTER,
     _UNSET,
+    Comparison,
     Exists,
     Forall,
     LankyEvaluationMapper,
+    LogicalAnd,
     Polarity,
+    Term,
     Undecided,
     UndefinedValue,
+    Var,
     binder_assignments,
     compile_eval,
     conjoin,
@@ -100,7 +102,7 @@ DRAW_POINTS = 8192
 
 def _definition(prop: Any) -> tuple[Any, Any] | None:
     """Read ``f(i) == e`` as the pair ``(f(i), e)``, or answer ``None``."""
-    if not isinstance(prop, prim.Comparison) or prop.operator != "==":
+    if not isinstance(prop, Comparison) or prop.operator != "==":
         return None
     for left, right in ((prop.left, prop.right), (prop.right, prop.left)):
         if _applied(left) is not None:
@@ -115,10 +117,10 @@ _ASSIGNED_WHOLE = ("Real", "Complex")
 
 def _scalar_definition(prop: Any, sorts: dict[str, Any]) -> tuple[str, Any] | None:
     """Read ``x == e`` as the pair ``(x, e)`` when ``x`` is a real or complex variable."""
-    if not isinstance(prop, prim.Comparison) or prop.operator != "==":
+    if not isinstance(prop, Comparison) or prop.operator != "==":
         return None
     left = prop.left
-    if not isinstance(left, prim.Variable) or left.name not in sorts:
+    if not isinstance(left, Var) or left.name not in sorts:
         return None
     sort = sorts[left.name]
     if not isinstance(sort, Sort) or sort.name not in _ASSIGNED_WHOLE:
@@ -134,7 +136,7 @@ def _conjuncts_of(hypotheses: Any) -> list[Any]:
     stack = list(reversed(list(hypotheses)))
     while stack:
         prop = stack.pop()
-        if isinstance(prop, prim.LogicalAnd):
+        if isinstance(prop, LogicalAnd):
             stack.extend(reversed(prop.children))
         else:
             found.append(prop)
@@ -207,7 +209,7 @@ def check(
     """Test ``goal`` under ``hypotheses`` by drawing values for ``variables``."""
     if goal is None:
         goal = True
-    if not variables and not hypotheses and not isinstance(goal, prim.ExpressionNode):
+    if not variables and not hypotheses and not isinstance(goal, Term):
         return _constant_report(goal)
     free = statement_free_names(variables, hypotheses, goal)
     if free:
@@ -894,7 +896,7 @@ def _falsify(
     """Evaluate ``goal``, and when it is false say at which quantified point."""
     if isinstance(goal, Forall):
         return _falsify_universal(goal, context, sampler, reach)
-    if isinstance(goal, prim.LogicalAnd):
+    if isinstance(goal, LogicalAnd):
         pending: Exception | None = None
         for child in goal.children:
             try:

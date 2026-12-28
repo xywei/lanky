@@ -17,7 +17,6 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-import pymbolic.primitives as prim
 import pytest
 
 from conftest import claims, plugin_arguments, without_lean_line
@@ -25,6 +24,7 @@ from lanky import cli
 from lanky.check import check_path, import_path
 from lanky.ledger import Status
 from lanky.plugins import registry
+from lanky.terms import Add, Power, Product, Var
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "examples"
@@ -716,22 +716,22 @@ def test_the_adapter_reads_one_boundary_and_constant_factors(lp) -> None:
     parameter there could be a function on the boundary, and ``S(tau*sigma)``
     is not ``tau*S(sigma)``.
     """
-    sigma, eta = prim.Variable("sigma"), prim.Variable("eta")
+    sigma, eta = Var("sigma"), Var("eta")
     assert str(lp.from_pytential(IntG(sigma, "avg"))) == "S"
     assert str(lp.from_pytential(IntG(sigma, -1, "a", "a"))) == "trace(S, INTERIOR)"
-    assert str(lp.from_pytential(IntG(prim.Product((2, sigma)), "avg"))) == "2*S"
+    assert str(lp.from_pytential(IntG(Product((2, sigma)), "avg"))) == "2*S"
     # a potential evaluated elsewhere, off the boundary, is a representation
     assert str(lp.from_pytential(IntG(sigma, None, "a", "points"))) == "S"
     with pytest.raises(lp.OutsideFragment, match="two geometries in one expression"):
-        lp.from_pytential(prim.Sum((IntG(sigma, "avg", "a", "a"), IntG(sigma, "avg", "b", "b"))))
+        lp.from_pytential(Add((IntG(sigma, "avg", "a", "a"), IntG(sigma, "avg", "b", "b"))))
     with pytest.raises(lp.OutsideFragment, match="two geometries in one expression"):
-        lp.from_pytential(prim.Sum((IntG(sigma, "avg", "a", "a"), IntG(sigma, None, "a", "b"))))
+        lp.from_pytential(Add((IntG(sigma, "avg", "a", "a"), IntG(sigma, None, "a", "b"))))
     with pytest.raises(lp.OutsideFragment, match="the density on 'a' and the targets on 'b'"):
         lp.from_pytential(IntG(sigma, -1, "a", "b"))
     with pytest.raises(lp.OutsideFragment, match="density on the default and the targets on 'b'"):
         lp.from_pytential(IntG(sigma, "avg", None, "b"))
     with pytest.raises(lp.OutsideFragment, match="only a constant comes out of an operator"):
-        lp.from_pytential(IntG(prim.Product((eta, sigma)), "avg"))
+        lp.from_pytential(IntG(Product((eta, sigma)), "avg"))
     with pytest.raises(lp.OutsideFragment, match="qbx_forced_limit=True"):
         lp.from_pytential(IntG(sigma, True))
 
@@ -743,13 +743,13 @@ def test_the_adapter_finds_the_density_wherever_it_is(lp) -> None:
     ``sigma**1 * sigma`` was read as the identity times a parameter named
     ``sigma``, and ``sigma**1 * S(sigma)`` as ``sigma*S``.
     """
-    sigma = prim.Variable("sigma")
+    sigma = Var("sigma")
     with pytest.raises(lp.OutsideFragment, match="multiplies operators together"):
-        lp.from_pytential(prim.Product((prim.Power(sigma, 1), sigma)))
+        lp.from_pytential(Product((Power(sigma, 1), sigma)))
     with pytest.raises(lp.OutsideFragment, match="applies the density in a way"):
-        lp.from_pytential(prim.Power(sigma, 2))
+        lp.from_pytential(Power(sigma, 2))
     with pytest.raises(lp.OutsideFragment, match="applies the density in a way"):
-        lp.from_pytential(prim.Power(IntG(sigma, "avg"), 1))
+        lp.from_pytential(Power(IntG(sigma, "avg"), 1))
 
 
 class AxisTargetDerivative:
@@ -774,24 +774,32 @@ class Place:
     granularity: object = None
 
 
+@dataclass(frozen=True)
+class CommonSubexpression:
+    """Stands for pytential's named CSE wrapper around a boundary normal component."""
+
+    child: object
+    prefix: str | None = None
+
+
 def normal(axis: int, geometry=None):
     """Stands for a component of a boundary's normal, which pytential names alike for all."""
-    return prim.CommonSubexpression(Place(geometry), f"normal_e{axis}")
+    return CommonSubexpression(Place(geometry), f"normal_e{axis}")
 
 
 def single_layer_normal_derivative(geometry, along):
     """``S'`` on ``geometry`` as pytential builds it, with the normal of ``along``."""
     terms = []
     for axis in range(2):
-        node = IntG(prim.Variable("sigma"), "avg", geometry, geometry)
+        node = IntG(Var("sigma"), "avg", geometry, geometry)
         node.target_kernel = AxisTargetDerivative(axis, LaplaceKernel(2))
-        terms.append(prim.Product((normal(axis, along), node)))
-    return prim.Sum(tuple(terms))
+        terms.append(Product((normal(axis, along), node)))
+    return Add(tuple(terms))
 
 
 def double_layer(geometry, along):
     """``D`` on ``geometry`` as pytential builds it, along the normal of ``along``."""
-    node = IntG(prim.Variable("sigma"), "avg", geometry, geometry)
+    node = IntG(Var("sigma"), "avg", geometry, geometry)
     node.source_kernels = (DirectionalSourceDerivative(LaplaceKernel(2)),)
     node.kernel_arguments = {"dsource_vec": [normal(0, along), normal(1, along)]}
     return node
@@ -813,12 +821,12 @@ def test_the_adapter_reads_the_normal_of_the_boundary_the_operator_is_on(lp) -> 
         lp.from_pytential(double_layer("b", "a"))
     # a normal whose nodes name two boundaries, or none, is the normal of neither
     node = double_layer("a", "a")
-    node.kernel_arguments["dsource_vec"][0] = prim.CommonSubexpression(
+    node.kernel_arguments["dsource_vec"][0] = CommonSubexpression(
         (Place("a"), Place("b")), "normal_e0"
     )
     with pytest.raises(lp.OutsideFragment, match="normal of the boundary the density is on"):
         lp.from_pytential(node)
-    node.kernel_arguments["dsource_vec"][0] = prim.CommonSubexpression(1, "normal_e0")
+    node.kernel_arguments["dsource_vec"][0] = CommonSubexpression(1, "normal_e0")
     with pytest.raises(lp.OutsideFragment, match="normal of the boundary the density is on"):
         lp.from_pytential(node)
 

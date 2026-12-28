@@ -8,8 +8,6 @@ from contextvars import ContextVar
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import is_positive_literal
 from lanky._term_ops import parens as _parens
 from lanky.backends.lean.printer_checks import _affine, check_applications
@@ -76,6 +74,7 @@ from lanky.terms import (
     Remainder,
     Subscript,
     Sum,
+    Term,
     Var,
     conjuncts,
     free_variables,
@@ -186,18 +185,29 @@ def _negated(child: Any) -> tuple[bool, Any] | None:
     t = type(child)
     if t is int:
         return (True, -child) if child < 0 else None
-    if t is Product or isinstance(child, prim.Product):
+    if t is Product or isinstance(child, Product):
         if child.children:
             first = _integral(child.children[0])
             if type(first) is int and first == -1:
                 rest = child.children[1:]
-                return (True, rest[0] if len(rest) == 1 else prim.Product(rest))
+                return (True, rest[0] if len(rest) == 1 else Product(rest))
     elif isinstance(child, int) and not isinstance(child, bool) and child < 0:
         return True, -child
     return None
 
 
-def _render_sum(expr: prim.Sum, types: _Types) -> str:
+def _render_product(expr: Product, types: _Types) -> str:
+    children = expr.children
+    if not children:
+        return "1"
+    acc = _render(children[0], _MUL + 1, types)
+    for idx, child in enumerate(children[1:], start=1):
+        rhs = _render(child, _MUL + 1, types)
+        acc = f"({acc}) * {rhs}" if idx > 1 else f"{acc} * {rhs}"
+    return acc
+
+
+def _render_sum(expr: Add, types: _Types) -> str:
     parts = []
     for position, child in enumerate(expr.children):
         negation = _negated(child)
@@ -214,8 +224,8 @@ def _is_positive_literal(expr: Any) -> bool:
     return is_positive_literal(expr, integer_only=True)
 
 
-def _render_division(expr: prim.FloorDiv | prim.Remainder, outer: int, types: _Types) -> str:
-    floor = isinstance(expr, prim.FloorDiv)
+def _render_division(expr: FloorDiv | Remainder, outer: int, types: _Types) -> str:
+    floor = isinstance(expr, FloorDiv)
     in_mathlib = _in_mathlib()
     if in_mathlib:
         _require_integers(expr, types)
@@ -252,8 +262,8 @@ def _application_type(expr: Any, types: _Types) -> Any:
     return current
 
 
-def _application_text(expr: prim.Call | prim.Subscript, types: _Types) -> str:
-    if isinstance(expr, prim.Call):
+def _application_text(expr: Call | Subscript, types: _Types) -> str:
+    if isinstance(expr, Call):
         head, arguments = expr.function, tuple(expr.parameters)
     else:
         head = expr.aggregate
@@ -268,9 +278,9 @@ def _render_exponent(expr: Any, types: _Types) -> str:
         return str(expr)
     if isinstance(expr, int) and not isinstance(expr, bool) and expr >= 0:
         return str(expr)
-    if isinstance(expr, prim.Variable) and is_natural(types.get(expr.name)):
+    if isinstance(expr, Var) and is_natural(types.get(expr.name)):
         return f"{lean_identifier(expr.name)}.toNat"
-    if isinstance(expr, prim.Call | prim.Subscript) and is_natural(_application_type(expr, types)):
+    if isinstance(expr, Call | Subscript) and is_natural(_application_type(expr, types)):
         return _application_text(expr, types)
     form = _affine(expr)
     if (
@@ -340,11 +350,11 @@ def _kind(expr: Any, types: _Types) -> str:
     t = _node_type(expr)
     if t is int:
         return "Int"
-    if t is Var or t is prim.Variable or t is Dim or t is BuiltinName:
+    if t is Var or t is Dim or t is BuiltinName:
         return _sort_kind(types.get(expr.name))
-    if t is Subscript or t is Call or t is prim.Subscript or t is prim.Call:
+    if t is Subscript or t is Call:
         return _sort_kind(_application_type(expr, types))
-    if t is Add or t is Product or t is prim.Sum or t is prim.Product:
+    if t is Add or t is Product:
         best = -1
         best_kind = "Int"
         for child in expr.children:
@@ -356,12 +366,12 @@ def _kind(expr: Any, types: _Types) -> str:
                 if best == 2:
                     return "Complex"
         return best_kind
-    if t is FloorDiv or t is Remainder or t is prim.FloorDiv or t is prim.Remainder:
+    if t is FloorDiv or t is Remainder:
         return "Int"
-    if t is Power or t is prim.Power:
+    if t is Power:
         k = _kind(expr.base, types)
         return k if k in _KIND_RANK else "Int"
-    if t is Quotient or t is prim.Quotient:
+    if t is Quotient:
         inner_k = _widest_pair(_kind(expr.numerator, types), _kind(expr.denominator, types))
         return _widest_pair("Real", inner_k)
     if t is float:
@@ -399,9 +409,9 @@ def _kind(expr: Any, types: _Types) -> str:
         return _sort_kind(expr.symbol.signature.entries)
     if t is MixedPartial:
         return "Real"
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         return _sort_kind(types.get(expr.name))
-    if isinstance(expr, prim.Call | prim.Subscript):
+    if isinstance(expr, Call | Subscript):
         return _sort_kind(_application_type(expr, types))
     if isinstance(expr, int):
         return "Int"
@@ -412,7 +422,7 @@ def _kind(expr: Any, types: _Types) -> str:
     return "Int"
 
 
-def _require_integers(expr: prim.FloorDiv | prim.Remainder, types: _Types) -> None:
+def _require_integers(expr: FloorDiv | Remainder, types: _Types) -> None:
     for operand in (expr.numerator, expr.denominator):
         kind = _kind(operand, types)
         if kind != "Int":
@@ -432,7 +442,7 @@ def _require_integer_bound(domain: FinType, types: _Types) -> None:
         )
 
 
-def _render_quotient(expr: prim.Quotient, outer: int, types: _Types) -> str:
+def _render_quotient(expr: Quotient, outer: int, types: _Types) -> str:
     kind = _widest_pair(_kind(expr.numerator, types), _kind(expr.denominator, types))
     text = (
         f"({_render(expr.numerator, _QUANT, types)} : {_FIELDS[kind]}) / "
@@ -520,7 +530,7 @@ def _render_defined(expr: OpaqueCall, outer: int, types: _Types) -> str:
 def _render_part(expr: Elementary, outer: int, types: _Types) -> str:
     kind = _kind(expr.argument, types)
     argument = expr.argument
-    family = isinstance(argument, prim.Variable) and isinstance(
+    family = isinstance(argument, Var) and isinstance(
         _unrefined(types.get(argument.name)), FnType
     )
     if kind not in _NUMBER_KINDS or family:
@@ -588,27 +598,27 @@ def _collect_cuts(
             conditions: list[Any] = []
             _collect_cuts(expr.body, (), inner, conditions)
             if conditions:
-                safe = conditions[0] if len(conditions) == 1 else prim.LogicalAnd(tuple(conditions))
+                safe = conditions[0] if len(conditions) == 1 else LogicalAnd(tuple(conditions))
                 every = Forall(expr.binders, safe, expr.guard)
-                witness = Exists(expr.binders, prim.LogicalAnd((safe, expr.body)), expr.guard)
-                _add_condition(prim.LogicalOr((every, witness)), context, found)
+                witness = Exists(expr.binders, LogicalAnd((safe, expr.body)), expr.guard)
+                _add_condition(LogicalOr((every, witness)), context, found)
         else:
             _collect_cuts(expr.body, (*context, (expr.binders, expr.guard)), inner, found)
         return
-    if isinstance(expr, prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(expr, LogicalAnd | LogicalOr):
         prior = context
         for child in expr.children:
             _collect_cuts(child, prior, types, found)
-            needed = child if isinstance(expr, prim.LogicalAnd) else prim.LogicalNot(child)
+            needed = child if isinstance(expr, LogicalAnd) else LogicalNot(child)
             prior = (*prior, ((), needed))
         return
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, Term):
         return
     if isinstance(expr, Elementary):
         if _exp_of_complex_log(expr, types):
             argument = expr.argument.argument
             if not isinstance(_integral(argument), int | float | Fraction | complex):
-                _add_condition(prim.Comparison(argument, "!=", 0), context, found)
+                _add_condition(Comparison(argument, "!=", 0), context, found)
             _collect_cuts(argument, context, types, found)
             return
         if (
@@ -671,7 +681,7 @@ def _walk_elementary(expr: Any, types: _Types, found: list[tuple[Elementary, str
         for part in (expr.guard, expr.body):
             _walk_elementary(part, inner, found)
         return
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, Term):
         return
     if isinstance(expr, Elementary):
         found.append((expr, _kind(expr.argument, types)))
@@ -810,7 +820,7 @@ def _render_has_sum(expr: HasSum, outer: int, types: _Types) -> str:
     )
 
 
-def _render_comparison(expr: prim.Comparison, outer: int, types: _Types) -> str:
+def _render_comparison(expr: Comparison, outer: int, types: _Types) -> str:
     relation = _RELATIONS.get(expr.operator)
     if relation is None:
         raise UnsupportedTerm(f"unknown comparison operator {expr.operator!r}")
@@ -830,16 +840,16 @@ def _render_comparison(expr: prim.Comparison, outer: int, types: _Types) -> str:
     return _parens(text, _CMP, outer)
 
 
-def _render_app(expr: prim.Call | prim.Subscript, outer: int, types: _Types) -> str:
+def _render_app(expr: Call | Subscript, outer: int, types: _Types) -> str:
     t = type(expr)
-    if t is Subscript or t is prim.Subscript:
+    if t is Subscript:
         head = expr.aggregate
         idx = expr.index
         arguments = idx if type(idx) is tuple else (idx,)
-    elif t is Call or t is prim.Call:
+    elif t is Call:
         head = expr.function
         arguments = expr.parameters
-    elif isinstance(expr, prim.Call):
+    elif isinstance(expr, Call):
         head, arguments = expr.function, tuple(expr.parameters)
     else:
         head = expr.aggregate
@@ -877,25 +887,25 @@ def _render_literal(expr: Any, outer: int, types: _Types) -> str:
 def _render(expr: Any, outer: int, types: _Types) -> str:
     """Print ``expr`` as Lean source, parenthesized for precedence ``outer``."""
     t = _node_type(expr)
-    if t is Var or t is prim.Variable or t is Dim or t is BuiltinName:
+    if t is Var or t is Dim or t is BuiltinName:
         return lean_identifier(expr.name)
     if t is int:
         text = str(expr)
         return _parens(text, _ATOM if expr >= 0 else _ADD, outer)
-    if t is Subscript or t is Call or t is prim.Subscript or t is prim.Call:
+    if t is Subscript or t is Call:
         return _render_app(expr, outer, types)
-    if t is Product or t is prim.Product:
-        return _parens(" * ".join(_render(c, _MUL + 1, types) for c in expr.children), _MUL, outer)
-    if t is Add or t is prim.Sum:
+    if t is Product:
+        return _parens(_render_product(expr, types), _MUL, outer)
+    if t is Add:
         return _parens(_render_sum(expr, types), _ADD, outer)
-    if t is Comparison or t is prim.Comparison:
+    if t is Comparison:
         return _render_comparison(expr, outer, types)
-    if t is Power or t is prim.Power:
+    if t is Power:
         text = f"{_render_base(expr.base, types)} ^ {_render_exponent(expr.exponent, types)}"
         return _parens(text, _POW, outer)
-    if t is FloorDiv or t is Remainder or t is prim.FloorDiv or t is prim.Remainder:
+    if t is FloorDiv or t is Remainder:
         return _render_division(expr, outer, types)
-    if t is Quotient or t is prim.Quotient:
+    if t is Quotient:
         if _in_mathlib():
             return _render_quotient(expr, outer, types)
         raise UnsupportedTerm(
@@ -910,13 +920,13 @@ def _render(expr: Any, outer: int, types: _Types) -> str:
         )
     if t is Forall or t is Exists:
         return _render_quantifier(expr, outer, types)
-    if t is LogicalAnd or t is prim.LogicalAnd:
+    if t is LogicalAnd:
         text = " ∧ ".join(_render_prop(c, _AND + 1, types) for c in expr.children)
         return _parens(text, _AND, outer)
-    if t is LogicalOr or t is prim.LogicalOr:
+    if t is LogicalOr:
         text = " ∨ ".join(_render_prop(c, _OR + 1, types) for c in expr.children)
         return _parens(text, _OR, outer)
-    if t is LogicalNot or t is prim.LogicalNot:
+    if t is LogicalNot:
         return _parens(f"¬{_render_prop(expr.child, _APP, types)}", _NOT, outer)
     if t is float or t is Fraction or t is bool or t is complex:
         return _render_literal(expr, outer, types)
@@ -948,11 +958,11 @@ def _render(expr: Any, outer: int, types: _Types) -> str:
         return _render_off_the_cut(expr, outer, types)
     if expr is None:
         raise UnsupportedTerm("cannot print an empty term in Lean")
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         return lean_identifier(expr.name)
     if isinstance(expr, int | float | Fraction | bool | complex):
         return _render_literal(expr, outer, types)
-    if isinstance(expr, prim.Call | prim.Subscript):
+    if isinstance(expr, Call | Subscript):
         return _render_app(expr, outer, types)
     raise UnsupportedTerm(f"cannot print {type(expr).__name__} in Lean: {expr!r}")
 
@@ -962,13 +972,13 @@ def _closed_arithmetic(expr: Any) -> bool:
     t = _node_type(expr)
     if t is int:
         return True
-    if t is Var or t is prim.Variable or t is bool or t is Subscript or t is Call:
+    if t is Var or t is bool or t is Subscript or t is Call:
         return False
     if t is Fraction:
         return expr.denominator == 1
-    if t in (Add, Product, prim.Sum, prim.Product):
+    if t in (Add, Product):
         return all(_closed_arithmetic(child) for child in expr.children)
-    if t in (FloorDiv, Remainder, prim.FloorDiv, prim.Remainder):
+    if t in (FloorDiv, Remainder):
         return _closed_arithmetic(expr.numerator) and _closed_arithmetic(expr.denominator)
     if t in _POWER_TYPES:
         return _closed_arithmetic(expr.base) and _closed_arithmetic(expr.exponent)

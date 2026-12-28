@@ -12,17 +12,15 @@ from contextvars import ContextVar
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-from pymbolic.mapper.evaluator import EvaluationMapper as _PymbolicEvaluationMapper
-from pymbolic.mapper.evaluator import UnknownVariableError
-
 from lanky._term_ops import override
 from lanky.ir.errors import (
     _EXACT,
     _OPEN,
     Polarity,
     Undecided,
+    UnknownVariableError,
     UnorderedComplex,
+    UnsupportedExpressionError,
     _base_domain,
     _intervals,
     _prelude_types,
@@ -55,6 +53,7 @@ from lanky.ir.nodes import (
     RightShift,
     Subscript,
     Sum,
+    Term,
     Var,
     _canonical_expr_type,
 )
@@ -64,6 +63,7 @@ from lanky.ir.trace import elementary_value
 __all__ = [
     "LankyEvaluationMapper",
     "OpenPoint",
+    "UnknownVariableError",
     "binder_assignments",
     "compile_eval",
     "count_walk_points",
@@ -122,7 +122,7 @@ class OpenPoint:
 
 #: The nodes that say where their operands stand (see :class:`Polarity`). Every
 #: other node uses the values below it as values.
-_POLAR = (prim.LogicalAnd, prim.LogicalOr, prim.LogicalNot, Forall, Exists)
+_POLAR = (LogicalAnd, LogicalOr, LogicalNot, Forall, Exists)
 
 #: A comparison's operator, as the function Python applies for it.
 _COMPARISONS = {
@@ -148,8 +148,38 @@ def _where(polarity: Polarity) -> str:
     )
 
 
-class LankyEvaluationMapper(_PymbolicEvaluationMapper):
-    """Evaluate a lanky term at concrete values."""
+_MAP_METHOD_NAMES: dict[type, str] = {
+    Var: "map_variable",
+    Add: "map_sum",
+    Product: "map_product",
+    Quotient: "map_quotient",
+    FloorDiv: "map_floor_div",
+    Remainder: "map_remainder",
+    Power: "map_power",
+    BitwiseXor: "map_bitwise_xor",
+    LeftShift: "map_left_shift",
+    RightShift: "map_right_shift",
+    Call: "map_call",
+    Subscript: "map_subscript",
+    Comparison: "map_comparison",
+    LogicalAnd: "map_logical_and",
+    LogicalOr: "map_logical_or",
+    LogicalNot: "map_logical_not",
+    Forall: "map_forall",
+    Exists: "map_exists",
+    Sum: "map_lanky_sum",
+    MixedPartial: "map_mixed_partial",
+    HasSum: "map_has_sum",
+    Abs: "map_abs",
+    Extremum: "map_extremum",
+    Elementary: "map_elementary",
+    OpaqueCall: "map_opaque_call",
+    tuple: "map_tuple",
+}
+
+
+class LankyEvaluationMapper:
+    """Native direct-dispatch evaluator for Lanky IR terms at concrete values."""
 
     def __init__(
         self,
@@ -157,7 +187,6 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         sampler: Callable[[Any], Iterable[Any]] | None = None,
         polarity: Polarity = Polarity.POSITIVE,
     ) -> None:
-        super().__init__(context)
         self.context: dict[str, Any] = context
         self.sampler = sampler
         #: Where the node being evaluated stands in the statement.
@@ -165,19 +194,28 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         #: Whether numbers are read exactly (see :func:`exact_reading`).
         self.exact = _EXACT.get()
 
+    def _dispatch(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
+        cls = _canonical_expr_type(expr)
+        method_name = _MAP_METHOD_NAMES.get(cls)
+        if method_name is not None:
+            return getattr(self, method_name)(expr, *args, **kwargs)
+        if not isinstance(expr, Term):
+            return self.map_constant(expr)
+        return self.map_foreign(expr, *args, **kwargs)
+
     def rec(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
         """Evaluate ``expr`` at ``self.polarity`` (``MIXED`` below value nodes)."""
         if not args and not kwargs and type(self) is LankyEvaluationMapper:
-            if not isinstance(expr, prim.ExpressionNode):
+            if not isinstance(expr, Term):
                 return _intervals().exact(expr) if self.exact else expr
             return _eval_cached(expr, self.context, self.sampler, self.polarity, self.exact)
         if (
             self.polarity is Polarity.MIXED
             or isinstance(expr, _POLAR)
-            or isinstance(expr, prim.Comparison)
-            or not isinstance(expr, prim.ExpressionNode)
+            or isinstance(expr, Comparison)
+            or not isinstance(expr, Term)
         ):
-            return super().rec(expr, *args, **kwargs)
+            return self._dispatch(expr, *args, **kwargs)
         return self._at(Polarity.MIXED, expr)
 
     __call__ = rec
@@ -320,15 +358,64 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
         """Evaluate a proposition standing at ``polarity``, as :meth:`_truth` does."""
         return truth_value(self._at(polarity, expr), expr)
 
-    def map_logical_and(self, expr: prim.LogicalAnd) -> bool:
+    def map_variable(self, expr: Var) -> Any:
+        try:
+            return self.context[expr.name]
+        except KeyError:
+            raise UnknownVariableError(expr.name) from None
+
+    def map_sum(self, expr: Add) -> Any:
+        if not expr.children:
+            return 0
+        acc = self.rec(expr.children[0])
+        for child in expr.children[1:]:
+            acc = acc + self.rec(child)
+        return acc
+
+    def map_product(self, expr: Product) -> Any:
+        if not expr.children:
+            return 1
+        acc = self.rec(expr.children[0])
+        for child in expr.children[1:]:
+            acc = acc * self.rec(child)
+        return acc
+
+    def map_floor_div(self, expr: FloorDiv) -> Any:
+        return self.rec(expr.numerator) // self.rec(expr.denominator)
+
+    def map_remainder(self, expr: Remainder) -> Any:
+        return self.rec(expr.numerator) % self.rec(expr.denominator)
+
+    def map_bitwise_xor(self, expr: BitwiseXor) -> Any:
+        acc = self.rec(expr.children[0])
+        for child in expr.children[1:]:
+            acc = acc ^ self.rec(child)
+        return acc
+
+    def map_left_shift(self, expr: LeftShift) -> Any:
+        return self.rec(expr.shiftee) << self.rec(expr.shift)
+
+    def map_right_shift(self, expr: RightShift) -> Any:
+        return self.rec(expr.shiftee) >> self.rec(expr.shift)
+
+    def map_call(self, expr: Call) -> Any:
+        return self.rec(expr.function)(*(self.rec(p) for p in expr.parameters))
+
+    def map_subscript(self, expr: Subscript) -> Any:
+        return self.rec(expr.aggregate)[self.rec(expr.index)]
+
+    def map_tuple(self, expr: tuple[Any, ...]) -> tuple[Any, ...]:
+        return tuple(self.rec(item) for item in expr)
+
+    def map_logical_and(self, expr: LogicalAnd) -> bool:
         """Every operand, left to right, stopping at the first false one."""
         return conjoin(lambda child=child: self._truth(child) for child in expr.children)
 
-    def map_logical_or(self, expr: prim.LogicalOr) -> bool:
+    def map_logical_or(self, expr: LogicalOr) -> bool:
         """Some operand, left to right, stopping at the first true one."""
         return disjoin(lambda child=child: self._truth(child) for child in expr.children)
 
-    def map_logical_not(self, expr: prim.LogicalNot) -> bool:
+    def map_logical_not(self, expr: LogicalNot) -> bool:
         """The negation of the operand, which stands opposite to it."""
         return not self._truth_at(self.polarity.flipped(), expr.child)
 
@@ -410,21 +497,21 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
             return _intervals().exact(expr)
         return expr
 
-    def map_quotient(self, expr: prim.Quotient) -> Any:
+    def map_quotient(self, expr: Quotient) -> Any:
         """True division; in the exact reading, two integers divide to a fraction."""
         numerator, denominator = self.rec(expr.numerator), self.rec(expr.denominator)
         if self.exact:
             return _intervals().quotient(numerator, denominator)
         return numerator / denominator
 
-    def map_power(self, expr: prim.Power) -> Any:
+    def map_power(self, expr: Power) -> Any:
         """A power; in the exact reading, as :func:`lanky.intervals.power` takes it."""
         base, exponent = self.rec(expr.base), self.rec(expr.exponent)
         if self.exact:
             return _intervals().power(base, exponent)
         return base**exponent
 
-    def map_comparison(self, expr: prim.Comparison) -> Any:
+    def map_comparison(self, expr: Comparison) -> Any:
         """Compare the two sides, which are values and stand ``MIXED``."""
         left = self._at(Polarity.MIXED, expr.left)
         right = self._at(Polarity.MIXED, expr.right)
@@ -445,15 +532,17 @@ class LankyEvaluationMapper(_PymbolicEvaluationMapper):
                 raise UnorderedComplex(str(exc)) from exc
             raise
 
-    def _settle(self, expr: prim.Comparison, answer: bool | None, left: Any, right: Any) -> bool:
+    def _settle(self, expr: Comparison, answer: bool | None, left: Any, right: Any) -> bool:
         """Resolve an interval comparison answer at ``self.polarity``."""
         return _settle_exact(expr, self.polarity, answer, left, right)
 
     def map_foreign(self, expr: Any, *args: Any, **kwargs: Any) -> Any:
-        """A constant pymbolic has no class for, a ``Fraction``, is its own value."""
+        """Handle non-builtin values or raise :class:`UnsupportedExpressionError`."""
         if isinstance(expr, Fraction):
             return expr
-        return super().map_foreign(expr, *args, **kwargs)
+        if not isinstance(expr, Term):
+            return _intervals().exact(expr) if self.exact else expr
+        raise UnsupportedExpressionError(f"cannot handle expression of type {type(expr).__name__}")
 
 
 class _Unset:
@@ -536,7 +625,7 @@ def binder_assignments(
 
 
 def _settle_exact(
-    expr: prim.Comparison, polarity: Polarity, answer: bool | None, left: Any, right: Any
+    expr: Comparison, polarity: Polarity, answer: bool | None, left: Any, right: Any
 ) -> bool:
     """Resolve an interval comparison answer at ``polarity``."""
     if answer is not None:
@@ -583,7 +672,7 @@ def _exact_pow(base: Any, exponent: Any) -> Any:
 def _exact_cmp(
     op_fn: Callable[[Any, Any], Any],
     op_str: str,
-    expr: prim.Comparison,
+    expr: Comparison,
     polarity: Polarity,
     left: Any,
     right: Any,
@@ -618,18 +707,18 @@ def _ord_cmp(op_fn: Callable[[Any, Any], Any], left: Any, right: Any) -> Any:
 def _eval_direct(
     expr: Any, context: dict[str, Any], sampler: Any, polarity: Polarity, exact: bool
 ) -> Any:
-    """Direct ``type(node)`` dispatch evaluator without pymbolic mapper overhead."""
+    """Native direct ``type(node)`` dispatch evaluator."""
     cls = _canonical_expr_type(expr)
     if cls is int or cls is bool or cls is Fraction:
         return expr
-    if cls is Var or cls is prim.Variable:
+    if cls is Var:
         try:
             return context[expr.name]
         except KeyError:
             raise UnknownVariableError(expr.name) from None
     if cls is float or cls is complex:
         return _intervals().exact(expr) if exact else expr
-    if cls is Add or cls is prim.Sum:
+    if cls is Add:
         children = expr.children
         if not children:
             return 0
@@ -637,7 +726,7 @@ def _eval_direct(
         for child in children[1:]:
             acc = acc + _eval_direct(child, context, sampler, Polarity.MIXED, exact)
         return acc
-    if cls is Product or cls is prim.Product:
+    if cls is Product:
         children = expr.children
         if not children:
             return 1
@@ -645,7 +734,7 @@ def _eval_direct(
         for child in children[1:]:
             acc = acc * _eval_direct(child, context, sampler, Polarity.MIXED, exact)
         return acc
-    if cls is Comparison or cls is prim.Comparison:
+    if cls is Comparison:
         left = _eval_direct(expr.left, context, sampler, Polarity.MIXED, exact)
         right = _eval_direct(expr.right, context, sampler, Polarity.MIXED, exact)
         op_fn = _COMPARISONS[expr.operator]
@@ -654,33 +743,33 @@ def _eval_direct(
         if expr.operator in ("==", "!="):
             return op_fn(left, right)
         return _ord_cmp(op_fn, left, right)
-    if cls is Subscript or cls is prim.Subscript:
+    if cls is Subscript:
         agg = _eval_direct(expr.aggregate, context, sampler, Polarity.MIXED, exact)
         idx = _eval_direct(expr.index, context, sampler, Polarity.MIXED, exact)
         return agg[idx]
-    if cls is Call or cls is prim.Call:
+    if cls is Call:
         fn = _eval_direct(expr.function, context, sampler, Polarity.MIXED, exact)
         params = expr.parameters
         if len(params) == 1:
             return fn(_eval_direct(params[0], context, sampler, Polarity.MIXED, exact))
         return fn(*(_eval_direct(p, context, sampler, Polarity.MIXED, exact) for p in params))
-    if cls is FloorDiv or cls is prim.FloorDiv:
+    if cls is FloorDiv:
         num = _eval_direct(expr.numerator, context, sampler, Polarity.MIXED, exact)
         den = _eval_direct(expr.denominator, context, sampler, Polarity.MIXED, exact)
         return num // den
-    if cls is Remainder or cls is prim.Remainder:
+    if cls is Remainder:
         num = _eval_direct(expr.numerator, context, sampler, Polarity.MIXED, exact)
         den = _eval_direct(expr.denominator, context, sampler, Polarity.MIXED, exact)
         return num % den
-    if cls is Quotient or cls is prim.Quotient:
+    if cls is Quotient:
         num = _eval_direct(expr.numerator, context, sampler, Polarity.MIXED, exact)
         den = _eval_direct(expr.denominator, context, sampler, Polarity.MIXED, exact)
         return _exact_quot(num, den) if exact else num / den
-    if cls is Power or cls is prim.Power:
+    if cls is Power:
         base = _eval_direct(expr.base, context, sampler, Polarity.MIXED, exact)
         exp_val = _eval_direct(expr.exponent, context, sampler, Polarity.MIXED, exact)
         return _exact_pow(base, exp_val) if exact else base**exp_val
-    if cls is LogicalAnd or cls is prim.LogicalAnd:
+    if cls is LogicalAnd:
         pending: Exception | None = None
         for child in expr.children:
             try:
@@ -695,7 +784,7 @@ def _eval_direct(
         if pending is not None:
             raise pending
         return True
-    if cls is LogicalOr or cls is prim.LogicalOr:
+    if cls is LogicalOr:
         pending = None
         for child in expr.children:
             try:
@@ -710,7 +799,7 @@ def _eval_direct(
         if pending is not None:
             raise pending
         return False
-    if cls is LogicalNot or cls is prim.LogicalNot:
+    if cls is LogicalNot:
         val = _eval_direct(expr.child, context, sampler, polarity.flipped(), exact)
         return not (val if type(val) is bool else truth_value(val, expr.child))
     if cls is Abs:
@@ -812,25 +901,23 @@ def _eval_direct(
         raise Undecided("mixed derivatives require a derivative certificate")
     if cls is HasSum:
         raise Undecided("a finite sample cannot determine convergence of a series")
-    if cls is LeftShift or cls is prim.LeftShift:
+    if cls is LeftShift:
         return _eval_direct(expr.shiftee, context, sampler, Polarity.MIXED, exact) << _eval_direct(
             expr.shift, context, sampler, Polarity.MIXED, exact
         )
-    if cls is RightShift or cls is prim.RightShift:
+    if cls is RightShift:
         return _eval_direct(expr.shiftee, context, sampler, Polarity.MIXED, exact) >> _eval_direct(
             expr.shift, context, sampler, Polarity.MIXED, exact
         )
-    if cls is BitwiseXor or cls is prim.BitwiseXor:
+    if cls is BitwiseXor:
         children = expr.children
         acc = _eval_direct(children[0], context, sampler, Polarity.MIXED, exact)
         for child in children[1:]:
             acc = acc ^ _eval_direct(child, context, sampler, Polarity.MIXED, exact)
         return acc
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, Term):
         return _intervals().exact(expr) if exact else expr
-    mapper = LankyEvaluationMapper(context, sampler, polarity)
-    mapper.exact = exact
-    return _PymbolicEvaluationMapper.rec(mapper, expr)
+    raise UnsupportedExpressionError(f"cannot handle expression of type {type(expr).__name__}")
 
 
 _SEEN_EVAL: set[tuple[int, bool, int]] = set()
@@ -1092,8 +1179,7 @@ def _compile_quantifier(
 
 
 _SUB_NODES = (
-    Forall, Exists, Sum, LogicalAnd, LogicalOr, LogicalNot,
-    prim.LogicalAnd, prim.LogicalOr, prim.LogicalNot, MixedPartial, HasSum,
+    Forall, Exists, Sum, LogicalAnd, LogicalOr, LogicalNot, MixedPartial, HasSum,
 )
 
 
@@ -1142,50 +1228,50 @@ def _compile_expr_body(
             return repr(node) if -10**9 < node < 10**9 else bind(node)
         if nc is bool:
             return "True" if node else "False"
-        if nc is Var or nc is prim.Variable:
+        if nc is Var:
             var_names.add(node.name)
             return f"ctx[{node.name!r}]"
         if nc is Fraction:
             return bind(node)
         if nc is float or nc is complex:
             return bind(_intervals().exact(node) if exact else node)
-        if nc is Add or nc is prim.Sum:
+        if nc is Add:
             if not node.children:
                 return "0"
             return "(" + " + ".join(emit(c, Polarity.MIXED) for c in node.children) + ")"
-        if nc is Product or nc is prim.Product:
+        if nc is Product:
             if not node.children:
                 return "1"
             return "(" + " * ".join(emit(c, Polarity.MIXED) for c in node.children) + ")"
-        if nc is FloorDiv or nc is prim.FloorDiv:
+        if nc is FloorDiv:
             a, b = emit(node.numerator, Polarity.MIXED), emit(node.denominator, Polarity.MIXED)
             return f"{ops['fdiv']}({a}, {b})" if "fdiv" in ops else f"({a} // {b})"
-        if nc is Remainder or nc is prim.Remainder:
+        if nc is Remainder:
             a, b = emit(node.numerator, Polarity.MIXED), emit(node.denominator, Polarity.MIXED)
             return f"{ops['mod']}({a}, {b})" if "mod" in ops else f"({a} % {b})"
-        if nc is Quotient or nc is prim.Quotient:
+        if nc is Quotient:
             a, b = emit(node.numerator, Polarity.MIXED), emit(node.denominator, Polarity.MIXED)
             if "tdiv" in ops:
                 return f"{ops['tdiv']}({a}, {b})"
             return f"_quot({a}, {b})" if exact else f"({a} / {b})"
-        if nc is Power or nc is prim.Power:
+        if nc is Power:
             a, b = emit(node.base, Polarity.MIXED), emit(node.exponent, Polarity.MIXED)
             if "pow" in ops:
                 return f"{ops['pow']}({a}, {b})"
             return f"_pow({a}, {b})" if exact else f"({a} ** {b})"
-        if nc is LeftShift or nc is prim.LeftShift:
+        if nc is LeftShift:
             a, b = emit(node.shiftee, Polarity.MIXED), emit(node.shift, Polarity.MIXED)
             return f"{ops['lsh']}({a}, {b})" if "lsh" in ops else f"({a} << {b})"
-        if nc is RightShift or nc is prim.RightShift:
+        if nc is RightShift:
             return f"({emit(node.shiftee, Polarity.MIXED)} >> {emit(node.shift, Polarity.MIXED)})"
-        if nc is BitwiseXor or nc is prim.BitwiseXor:
+        if nc is BitwiseXor:
             return "(" + " ^ ".join(emit(c, Polarity.MIXED) for c in node.children) + ")"
-        if nc is Subscript or nc is prim.Subscript:
+        if nc is Subscript:
             return f"{emit(node.aggregate, Polarity.MIXED)}[{emit(node.index, Polarity.MIXED)}]"
-        if nc is Call or nc is prim.Call:
+        if nc is Call:
             args = ", ".join(emit(p, Polarity.MIXED) for p in node.parameters)
             return f"{emit(node.function, Polarity.MIXED)}({args})"
-        if nc is Comparison or nc is prim.Comparison:
+        if nc is Comparison:
             left = emit(node.left, Polarity.MIXED)
             right = emit(node.right, Polarity.MIXED)
             op_str = node.operator
@@ -1212,7 +1298,7 @@ def _compile_expr_body(
             return f"({items},)" if len(node) == 1 else f"({items})"
         if nc in _SUB_NODES:
             return f"{bind(sub_compiler(node, pol), '_f')}(ctx, {arg2})"
-        if not isinstance(node, prim.ExpressionNode):
+        if not isinstance(node, Term):
             return bind(_intervals().exact(node) if exact else node)
         return fallback_emit(node, pol, bind)
 
@@ -1246,7 +1332,7 @@ def compile_eval(
     expr: Any, *, exact: bool = False, polarity: Polarity = Polarity.POSITIVE
 ) -> Callable[[dict[str, Any], Any], Any]:
     """Compile ``expr`` into a fast ``(context, sampler) -> value`` callable."""
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, Term):
         val = _intervals().exact(expr) if exact else expr
         return lambda _ctx, _s, _v=val: _v
 
@@ -1256,11 +1342,11 @@ def compile_eval(
         return cached
 
     cls = _canonical_expr_type(expr)
-    if cls is LogicalAnd or cls is prim.LogicalAnd:
+    if cls is LogicalAnd:
         fn = _compile_logical(expr.children, False, exact, polarity)
-    elif cls is LogicalOr or cls is prim.LogicalOr:
+    elif cls is LogicalOr:
         fn = _compile_logical(expr.children, True, exact, polarity)
-    elif cls is LogicalNot or cls is prim.LogicalNot:
+    elif cls is LogicalNot:
         child = expr.child
         child_fn = compile_eval(child, exact=exact, polarity=polarity.flipped())
 
@@ -1284,7 +1370,7 @@ def compile_eval(
             ) -> Any:
                 mapper = LankyEvaluationMapper(ctx, sampler, _p)
                 mapper.exact = exact
-                return _PymbolicEvaluationMapper.rec(mapper, _e)
+                return mapper._dispatch(_e)
 
             return f"{bind(_fallback, '_fb')}(ctx, sampler)"
 
@@ -1310,7 +1396,7 @@ def evaluate(
 ) -> Any:
     """Evaluate ``expr`` at ``context`` (with ``sampler`` for unbounded sorts and ``polarity``)."""
     exact = _EXACT.get()
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, Term):
         return _intervals().exact(expr) if exact else expr
     ctx = {} if context is None else (context if type(context) is dict else dict(context))
     return _eval_cached(expr, ctx, sampler, polarity, exact)

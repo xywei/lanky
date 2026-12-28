@@ -14,8 +14,6 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._hyp_suggest import (
     HypothesisSuggestion,
     _format_sort,
@@ -28,8 +26,12 @@ from lanky.plugins import registry
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.suggest import suggestions as shape_suggestions
 from lanky.terms import (
+    Comparison,
     Exists,
     Forall,
+    LogicalAnd,
+    LogicalOr,
+    Term,
     conjuncts,
     evaluate,
     init_args,
@@ -344,7 +346,7 @@ def _json_safe(value: Any) -> Any:
         return {str(k): _json_safe(v) for k, v in value.items()}
     if isinstance(value, list | tuple):
         return [_json_safe(item) for item in value]
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, Term):
         return render(value)
     return str(value)
 
@@ -556,7 +558,7 @@ def _extract_preconditions(
         if isinstance(term, Forall) and term.guard is not None:
             if len(seq_hyps) == 1:
                 raw_top_guards = [term.guard]
-            elif isinstance(term.guard, prim.LogicalAnd) and len(term.guard.children) == len(
+            elif isinstance(term.guard, LogicalAnd) and len(term.guard.children) == len(
                 seq_hyps
             ):
                 raw_top_guards = list(term.guard.children)
@@ -640,7 +642,7 @@ def _extract_dependencies(
         extra = [extra]
     if isinstance(extra, list | tuple):
         for idx, item in enumerate(extra):
-            text = render(item) if isinstance(item, prim.ExpressionNode) else str(item)
+            text = render(item) if isinstance(item, Term) else str(item)
             out.append(
                 HypothesisInfo(
                     f"assume_{idx}",
@@ -656,7 +658,7 @@ def _extract_dependencies(
             continue
         for hname, prop_item, prov_label, hsource in extractor(fact):
             text = (
-                render(prop_item) if isinstance(prop_item, prim.ExpressionNode) else str(prop_item)
+                render(prop_item) if isinstance(prop_item, Term) else str(prop_item)
             )
             out.append(
                 HypothesisInfo(
@@ -744,7 +746,7 @@ def _collect_goal_if_guards(expr: Any, out: list[HypothesisInfo], depth: int = 0
                     )
                 )
         _collect_goal_if_guards(expr.body, out, depth + 1)
-    elif isinstance(expr, prim.LogicalAnd | prim.LogicalOr):
+    elif isinstance(expr, LogicalAnd | LogicalOr):
         for child in expr.children:
             _collect_goal_if_guards(child, out, depth)
 
@@ -831,7 +833,7 @@ def _analyze_counterexample(
         context = _evaluation_context(assignments, parameters)
         violated, detail = _find_violated(goal, context)
     elif has_empty_ce:
-        violated = render(goal) if isinstance(goal, prim.ExpressionNode) else str(goal)
+        violated = render(goal) if isinstance(goal, Term) else str(goal)
         detail = str(reason) if reason else "evaluates to False"
 
     if detail is None and reason:
@@ -902,7 +904,7 @@ def _find_violated(
     if isinstance(expr, bool):
         return (str(expr), f"{at_prefix}constant {expr}") if not expr else (None, None)
 
-    if isinstance(expr, prim.LogicalAnd):
+    if isinstance(expr, LogicalAnd):
         for child in expr.children:
             sub_v, sub_d = _find_violated(child, context, witness_parts)
             if sub_v is not None:
@@ -916,7 +918,7 @@ def _find_violated(
             return _find_violated(expr.body, point_ctx, (*witness_parts, *point_labels))
         return render(expr), f"{at_prefix}quantified goal is False"
 
-    if isinstance(expr, prim.Comparison):
+    if isinstance(expr, Comparison):
         try:
             lhs = evaluate(expr.left, context)
             rhs = evaluate(expr.right, context)
@@ -934,7 +936,7 @@ def _find_violated(
             )
         return None, None
 
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, Term):
         try:
             val = evaluate(expr, context)
         except Exception as exc:  # noqa: BLE001
@@ -998,12 +1000,12 @@ def _find_forall_counterpoint(
 
 def _find_raising_subterm(expr: Any, context: Mapping[str, Any]) -> str | None:
     """Find the innermost subterm of ``expr`` that raises during evaluation."""
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, Term):
         return None
     for child in init_args(expr):
         items = child if isinstance(child, tuple) else (child,)
         for item in items:
-            if isinstance(item, prim.ExpressionNode):
+            if isinstance(item, Term):
                 inner = _find_raising_subterm(item, context)
                 if inner is not None:
                     return inner
@@ -1273,7 +1275,7 @@ def explain_fact(fact: Fact | Any, ledger: Ledger | None = None) -> FactExplanat
     goal_text = str(sequent.get("goal") or "")
     if not goal_text and fact.term is not None:
         raw_goal = fact.term.body if isinstance(fact.term, Forall) else fact.term
-        goal_text = render(raw_goal) if isinstance(raw_goal, prim.ExpressionNode) else str(raw_goal)
+        goal_text = render(raw_goal) if isinstance(raw_goal, Term) else str(raw_goal)
 
     return FactExplanation(
         fact_id=fact.id,

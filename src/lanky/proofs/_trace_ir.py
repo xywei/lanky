@@ -16,6 +16,7 @@ from lanky.proofs.cases import negated
 from lanky.surface import FormError
 from lanky.terms import (
     SymbolicBoolError,
+    Term,
     Var,
     conjuncts,
     lift,
@@ -124,7 +125,7 @@ def shown(value: Any) -> str:
         return value.shown()
     if value is None:
         return "_"
-    return render(value) if hasattr(value, "mapper_method") else repr(value)
+    return render(value) if isinstance(value, Term) else repr(value)
 
 
 def family_value(value: Any) -> Any:

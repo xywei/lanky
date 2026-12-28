@@ -14,19 +14,20 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky import cas as _cas
 from lanky._term_ops import application_spine_or_empty as _application
 from lanky._term_ops import fresh_name
 from lanky.induction import substitute, substitute_domain
 from lanky.prelude import FinType
 from lanky.terms import (
+    Call,
     Exists,
     Forall,
     Product,
     Quotient,
+    Subscript,
     Sum,
+    Term,
     Var,
     init_args,
 )
@@ -81,7 +82,7 @@ def _spread(expr: Any, taken: set[str]) -> Spread | None:
         if inner is None:
             return None
         return Spread((*binders, *inner.binders), inner.body)
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, Product):
         parts = [_spread(child, taken) for child in expr.children]
         if any(part is None for part in parts):
             return None
@@ -92,7 +93,7 @@ def _spread(expr: Any, taken: set[str]) -> Spread | None:
             # Finset.mul_sum takes the right factor's sums out first
             total = Spread((*part.binders, *total.binders), Product((total.body, part.body)))
         return total
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, Quotient):
         if _has_sum(expr.denominator):
             return None
         numerator = _spread(expr.numerator, taken)
@@ -117,18 +118,18 @@ def _has_sum(expr: Any) -> bool:
         return any(_has_sum(part) for part in (expr.body, expr.guard) if part is not None)
     if isinstance(expr, tuple):
         return any(_has_sum(item) for item in expr)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, Term):
         return any(_has_sum(child) for child in init_args(expr))
     return False
 
 
 def _mentions(expr: Any, names: set[str]) -> bool:
     """Whether ``expr`` mentions a variable among ``names``."""
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         return expr.name in names
     if isinstance(expr, tuple):
         return any(_mentions(item, names) for item in expr)
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, Term):
         return any(_mentions(child, names) for child in init_args(expr))
     return False
 
@@ -196,7 +197,7 @@ def _factors(expr: Any) -> list[str]:
     stack = [expr]
     while stack:
         node = stack.pop()
-        if isinstance(node, prim.Product):
+        if isinstance(node, Product):
             stack.extend(node.children)
         elif isinstance(node, numbers.Number) and not isinstance(node, bool):
             coefficient *= node
@@ -212,7 +213,7 @@ class _Unreadable(Exception):
 def _to_cas(expr: Any, functions: dict[str, Any]) -> Any:
     """A summand as a CAS expression: a family's application is an undefined function's."""
 
-    def _resolve_app(node: prim.Call | prim.Subscript) -> Any:
+    def _resolve_app(node: Call | Subscript) -> Any:
         head, arguments = _application(node)
         if head is None:
             raise _cas.Untranslatable("an application of something that is not a family")
@@ -228,7 +229,7 @@ def _to_cas(expr: Any, functions: dict[str, Any]) -> Any:
 def mentioned(expr: Any, found: set[str] | None = None) -> set[str]:
     """Every name ``expr`` mentions, free or bound, so that a fresh one is none of them."""
     found = set() if found is None else found
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         found.add(expr.name)
     elif isinstance(expr, Forall | Exists | Sum):
         for var, domain in expr.binders:
@@ -241,7 +242,7 @@ def mentioned(expr: Any, found: set[str] | None = None) -> set[str]:
     elif isinstance(expr, tuple):
         for item in expr:
             mentioned(item, found)
-    elif isinstance(expr, prim.ExpressionNode):
+    elif isinstance(expr, Term):
         for child in init_args(expr):
             mentioned(child, found)
     return found

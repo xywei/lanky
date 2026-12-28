@@ -15,11 +15,11 @@ from fractions import Fraction
 from typing import Any
 
 import numpy
-import pymbolic.primitives as prim
 
 from lanky.ledger import FAITHFUL
 from lanky.terms import (
     BUILTIN_OVERRIDES,
+    Term,
     Undecided,
     is_totalized,
     render,
@@ -988,7 +988,7 @@ class _Outcome:
 
 def _shown(value: Any) -> str:
     """A value as a reason shows it: a term rendered, a family as its values, short."""
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, Term):
         text = render(value)
     elif isinstance(value, Table):
         text = repr(value.values)

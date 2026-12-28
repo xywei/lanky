@@ -13,7 +13,7 @@ from typing import Any
 
 from lanky._term_ops import override as _override
 from lanky._term_ops import shown_value as _shown
-from lanky.terms import Forall, conjuncts, structurally_equal
+from lanky.terms import Forall, Term, conjuncts, structurally_equal
 
 __all__ = [
     "Citation",
@@ -307,7 +307,7 @@ def _integers_named(conditions: Sequence[Any]) -> tuple[int, ...]:
             continue
         if isinstance(item, (tuple, list)):
             stack.extend(item)
-        elif hasattr(item, "mapper_method"):
+        elif isinstance(item, Term):
             try:
                 stack.extend(init_args(item))
             except Exception:  # noqa: BLE001 - what cannot be taken apart names nothing

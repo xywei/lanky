@@ -5,8 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import CONSTANT_KEY as _CONSTANT
 from lanky._term_ops import affine_int
 from lanky.backends.lean.printer_core import (
@@ -30,9 +28,14 @@ from lanky.backends.lean.printer_core import (
 )
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
+    Add,
+    Comparison,
     Exists,
     Forall,
+    Power,
+    Product,
     Sum,
+    Term,
     Var,
     conjuncts,
     render,
@@ -49,7 +52,7 @@ def _affine(expr: Any) -> dict[str, int] | None:
     t = type(expr)
     if t is int:
         return {_CONSTANT: expr}
-    if t is Var or t is prim.Variable:
+    if t is Var:
         return {_CONSTANT: 0, expr.name: 1}
     return affine_int(expr, integral_fn=_integral)
 
@@ -245,9 +248,9 @@ def _nonnegative_polynomial(argument: Any, scope: _Scope) -> bool:
         return False
     if isinstance(expr, int):
         return expr >= 0
-    if isinstance(expr, prim.Sum | prim.Product):
+    if isinstance(expr, Add | Product):
         return all(_nonnegative(child, scope) for child in expr.children)
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, Power):
         exponent = _integral(expr.exponent)
         return (
             isinstance(exponent, int)
@@ -441,7 +444,7 @@ def _check_guarded(term: Forall | Exists | Sum, scope: _Scope) -> None:
     _check(term.guard, scope)
     extra_guards: list[dict[str, int]] = []
     for condition in conjuncts(term.guard):
-        if not isinstance(condition, prim.Comparison):
+        if not isinstance(condition, Comparison):
             continue
         left, right = _affine(condition.left), _affine(condition.right)
         if left is None or right is None or not (_names_of(condition) <= scope.integers):
@@ -506,7 +509,7 @@ def _check(expr: Any, scope: _Scope) -> None:
             if type(arg) is not Var and type(arg) is not int:
                 _check(arg, scope)
         return
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, Term):
         return
     for child in _node_children(expr):
         if type(child) is not Var and type(child) is not int:

@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy
-import pymbolic.primitives as prim
 
 from lanky._term_ops import override as _override
 from lanky.faithful.draw import (
@@ -66,7 +65,7 @@ from lanky.faithful.snapshot import (
 )
 from lanky.ledger import Fact, Status, fact_id
 from lanky.prelude import LankyType
-from lanky.terms import Exists, Forall, Var, concrete_sorts, totalized
+from lanky.terms import Exists, Forall, Term, Var, concrete_sorts, totalized
 from lanky.terms import Sum as SumTerm
 from lanky.testing import OpenStatement, statement_free_names
 
@@ -368,7 +367,7 @@ def _both_readings(
                 if annotation.code is not None
                 else annotation.given
             )
-            if isinstance(value, LankyType | prim.ExpressionNode):
+            if isinstance(value, LankyType | Term):
                 built = _Reading(dict(draw.context), draw.samples)
                 built.unsummed = unsummed
                 value = _value_at(value, built)
@@ -527,7 +526,7 @@ def _annotation(
 ) -> _Annotation | str:
     """One annotation as the rerun runs it; or why it cannot be run again."""
     role, term = reading
-    compiled = _compile_reading(term) if isinstance(term, prim.ExpressionNode) else None
+    compiled = _compile_reading(term) if isinstance(term, Term) else None
     if isinstance(annotation, str):
         code = _compiled(annotation, names)
         return _Annotation(

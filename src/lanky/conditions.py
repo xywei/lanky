@@ -135,14 +135,14 @@ def signature_text(fn: Any, names: Sequence[str], name: str) -> str:
     except Exception:  # noqa: BLE001 - the names alone, then
         raw = {}
     parts = []
-    prim = sys.modules.get("pymbolic.primitives")
+    ir_nodes = sys.modules.get("lanky.ir.nodes")
     for parameter in names:
         annotation = raw.get(parameter)
         if annotation is None:
             parts.append(parameter)
         elif isinstance(annotation, str):
             parts.append(f"{parameter}: {' '.join(annotation.split())}")
-        elif prim is not None and isinstance(annotation, prim.ExpressionNode):
+        elif ir_nodes is not None and isinstance(annotation, ir_nodes.Term):
             from lanky.terms import render
 
             parts.append(f"{parameter}: {render(annotation)}")
@@ -334,10 +334,8 @@ class Condition(Assuming):
     def __init__(self, fn: Any) -> None:
         import functools
 
-        import pymbolic.primitives as prim
-
         from lanky.faithful import capture
-        from lanky.terms import evaluate_annotations
+        from lanky.terms import Term, evaluate_annotations
         from lanky.theory import _module_of, _refuse_a_builtin_annotation
 
         self.fn = fn
@@ -417,7 +415,7 @@ class Condition(Assuming):
         hypotheses: list[tuple[str, Any]] = []
         for name, annotation in annotations.items():
             _refuse_a_builtin_annotation(fn, name, annotation)
-            if isinstance(annotation, prim.ExpressionNode | bool):
+            if isinstance(annotation, Term | bool):
                 hypotheses.append((name, annotation))
             else:
                 variables.append((name, annotation))
@@ -852,8 +850,8 @@ def _conjunction(props: Sequence[Any]) -> Any:
 
 def _holds_term(value: Any) -> bool:
     """Whether ``value`` is a term, or a container that holds one."""
-    prim = sys.modules.get("pymbolic.primitives")
-    if prim is not None and isinstance(value, prim.ExpressionNode):
+    ir_nodes = sys.modules.get("lanky.ir.nodes")
+    if ir_nodes is not None and isinstance(value, ir_nodes.Term):
         return True
     if isinstance(value, tuple | list):
         return any(_holds_term(item) for item in value)

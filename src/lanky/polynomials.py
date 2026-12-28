@@ -17,9 +17,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import override
+from lanky.terms import Add, Power, Product, Quotient, Var
 
 __all__ = [
     "ONE",
@@ -306,8 +305,8 @@ class Poly:
                 c_val = (
                     complex(0, coeff.im.numerator)
                     if coeff.im.denominator == 1
-                    else prim.Quotient(
-                        prim.Product((complex(0, coeff.im.numerator),)), coeff.im.denominator
+                    else Quotient(
+                        Product((complex(0, coeff.im.numerator),)), coeff.im.denominator
                     )
                 )
             else:
@@ -317,7 +316,7 @@ class Poly:
                 im_part: Any = (
                     complex(0, coeff.im.numerator)
                     if coeff.im.denominator == 1
-                    else prim.Quotient(complex(0, coeff.im.numerator), coeff.im.denominator)
+                    else Quotient(complex(0, coeff.im.numerator), coeff.im.denominator)
                 )
                 c_val = re_part + im_part
             if not monomial:
@@ -327,7 +326,7 @@ class Poly:
             if not (not coeff.im and coeff.re == 1):
                 factors.append(c_val)
             for name, power in monomial:
-                var = lookup[name] if name in lookup else prim.Variable(name)
+                var = lookup[name] if name in lookup else Var(name)
                 factors.append(var if power == 1 else var**power)
             term = factors[0]
             for factor in factors[1:]:
@@ -658,25 +657,23 @@ def scalar(value: Any, leaf: Callable[[Any], Poly | None] | None = None) -> Poly
         return Poly.constant(Gauss(_exact(value)))
     if isinstance(value, numbers.Complex):
         return Poly.constant(Gauss(_exact(value.real), _exact(value.imag)))
-    if isinstance(value, prim.Variable):
+    if isinstance(value, Var):
         return Poly.variable(value.name)
-    if isinstance(value, prim.CommonSubexpression):
-        return scalar(value.child, leaf)
-    if isinstance(value, prim.Sum):
+    if isinstance(value, Add):
         return Poly.total([scalar(child, leaf) for child in value.children])
-    if isinstance(value, prim.Product):
+    if isinstance(value, Product):
         total = ONE
         for child in value.children:
             total = total * scalar(child, leaf)
         return total
-    if isinstance(value, prim.Quotient):
+    if isinstance(value, Quotient):
         denominator = scalar(value.denominator, leaf).value()
         if denominator is None or not denominator:
             raise OutsideFragment(
                 f"{value} divides by {value.denominator}, which is not a nonzero constant"
             )
         return scalar(value.numerator, leaf) * Poly.constant(denominator.inverse())
-    if isinstance(value, prim.Power):
+    if isinstance(value, Power):
         exponent = value.exponent
         if not isinstance(exponent, numbers.Integral) or isinstance(exponent, bool) or exponent < 0:
             raise OutsideFragment(f"{value} has an exponent that is not a literal natural")

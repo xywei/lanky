@@ -7,14 +7,13 @@ from collections.abc import Sequence
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import negated_product
 from lanky._term_ops import parens as _parens
 from lanky.ir.errors import _prelude_types, _refined_type
 from lanky.ir.nodes import (
     Abs,
     Add,
+    BitwiseXor,
     Call,
     Comparison,
     Elementary,
@@ -23,17 +22,21 @@ from lanky.ir.nodes import (
     FloorDiv,
     Forall,
     HasSum,
+    LeftShift,
     LogicalAnd,
     LogicalNot,
     LogicalOr,
     MixedPartial,
     OpaqueCall,
+    OpKind,
     Power,
     Product,
     Quotient,
     Remainder,
+    RightShift,
     Subscript,
     Sum,
+    Term,
     Var,
     _canonical_expr_type,
     init_args,
@@ -56,11 +59,16 @@ def structurally_equal(left: Any, right: Any) -> bool:
     """Compare two terms as syntax trees (``==`` on terms builds a proposition)."""
     if left is right and type(left) is not float and type(left) is not complex:
         return True
-    if isinstance(left, prim.ExpressionNode):
-        if not isinstance(right, prim.ExpressionNode):
+    if isinstance(left, Term):
+        if not isinstance(right, Term):
             return False
-        if left.mapper_method != right.mapper_method:
+        if left.op != right.op:
             return False
+        if left.op is OpKind.CUSTOM:
+            if type(left) is not type(right):
+                return False
+            if type(left).structural_key is not Term.structural_key:
+                return bool(left.structural_key() == right.structural_key())
         la, ra = init_args(left), init_args(right)
         if len(la) != len(ra):
             return False
@@ -70,7 +78,7 @@ def structurally_equal(left: Any, right: Any) -> bool:
             if not structurally_equal(a, b):
                 return False
         return True
-    if isinstance(right, prim.ExpressionNode):
+    if isinstance(right, Term):
         return False
     if isinstance(left, tuple) and isinstance(right, tuple):
         if len(left) != len(right):
@@ -88,7 +96,7 @@ def conjuncts(prop: Any) -> tuple[Any, ...]:
     """Split a proposition into its top-level conjuncts."""
     if prop is None:
         return ()
-    if isinstance(prop, prim.LogicalAnd):
+    if isinstance(prop, LogicalAnd):
         out: list[Any] = []
         for child in prop.children:
             out.extend(conjuncts(child))
@@ -165,8 +173,11 @@ def _collect_free_variables(expr: Any, out: set[str]) -> None:
     if isinstance(expr, Var):
         out.add(expr.name)
         return
-    if isinstance(expr, prim.ExpressionNode):
-        for arg in init_args(expr):
+    if isinstance(expr, Term):
+        sub_items = (
+            expr.children() if type(expr).children is not Term.children else init_args(expr)
+        )
+        for arg in sub_items:
             _collect_free_variables(arg, out)
         return
     if isinstance(expr, tuple | list):
@@ -201,7 +212,7 @@ def _collect_sort_free_names(sort: Any, own: str | None, out: set[str]) -> None:
     elif isinstance(sort, sum_type):
         for piece in sort.pieces:
             _collect_sort_free_names(piece, None, out)
-    elif isinstance(sort, prim.ExpressionNode):
+    elif isinstance(sort, Term):
         _collect_free_names(sort, out)
 
 
@@ -209,7 +220,7 @@ def _collect_free_names(expr: Any, out: set[str]) -> None:
     cls = type(expr)
     if cls is int or cls is float or cls is Fraction or cls is bool or expr is None or cls is str:
         return
-    if cls is Var or cls is prim.Variable:
+    if cls is Var:
         out.add(expr.name)
         return
     if cls is Add or cls is Product or cls is LogicalAnd or cls is LogicalOr:
@@ -258,11 +269,14 @@ def _collect_free_names(expr: Any, out: set[str]) -> None:
         _collect_free_names(expr.x_order, out)
         _collect_free_names(expr.y_order, out)
         return
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         out.add(expr.name)
         return
-    if isinstance(expr, prim.ExpressionNode):
-        for child in init_args(expr):
+    if isinstance(expr, Term):
+        sub_items = (
+            expr.children() if type(expr).children is not Term.children else init_args(expr)
+        )
+        for child in sub_items:
             _collect_free_names(child, out)
         return
     if isinstance(expr, tuple | list | set | frozenset):
@@ -276,10 +290,8 @@ def _collect_free_names(expr: Any, out: set[str]) -> None:
 
 
 def free_names(expr: Any) -> frozenset[str]:
-    """Return every unbound name in ``expr``, including plain ``Variable``s, sorts, and
-    containers.
-    """
-    if type(expr) is Var or type(expr) is prim.Variable:
+    """Return every unbound name in ``expr``, including variables, sorts, and containers."""
+    if type(expr) is Var:
         return frozenset((expr.name,))
     out: set[str] = set()
     _collect_free_names(expr, out)
@@ -294,7 +306,7 @@ def sort_free_names(sort: Any, own: str | None = None) -> frozenset[str]:
 
 
 #: Precedence, loosest first.
-_OR, _AND, _NOT, _CMP, _ADD, _MUL, _NEG, _POW, _ATOM = range(9)
+_OR, _AND, _NOT, _CMP, _BXOR, _SHIFT, _ADD, _MUL, _NEG, _POW, _ATOM = range(11)
 
 
 def _binders_text(expr: Forall | Exists | Sum) -> str:
@@ -347,46 +359,58 @@ def _number_text(value: numbers.Number, outer: int) -> str:
 
 
 def _render(expr: Any, outer: int) -> str:
+    if isinstance(expr, Term) and type(expr).render_term is not Term.render_term:
+        return expr.render_term(outer)
     cls = _canonical_expr_type(expr)
-    if cls is Var or cls is prim.Variable:
+    if cls is Var:
         return expr.name
     if cls is int:
         return str(expr) if expr >= 0 or outer <= _NEG else f"({expr})"
-    if cls is Add or cls is prim.Sum:
+    if cls is Add:
         return _parens(_sum_text(expr.children), _ADD, outer)
-    if cls is Product or cls is prim.Product:
+    if cls is Product:
         negated = _negated(expr)
         if negated is None:
             return _parens(_product_text(expr.children), _MUL, outer)
-        if isinstance(negated, prim.Product) and _negated(negated) is None:
+        if isinstance(negated, Product) and _negated(negated) is None:
             return _parens(_product_text(negated.children, negated=True), _MUL, outer)
         return _parens(f"-{_render(negated, _NEG)}", _NEG, outer)
-    if cls is Comparison or cls is prim.Comparison:
-        text = f"{_render(expr.left, _ADD)} {expr.operator} {_render(expr.right, _ADD)}"
+    if cls is Comparison:
+        text = f"{_render(expr.left, _BXOR)} {expr.operator} {_render(expr.right, _BXOR)}"
         return _parens(text, _CMP, outer)
-    if cls is Subscript or cls is prim.Subscript:
+    if cls is Subscript:
         index = expr.index if isinstance(expr.index, tuple) else (expr.index,)
         return f"{_render(expr.aggregate, _ATOM)}[{', '.join(_render(i, _OR) for i in index)}]"
-    if cls is Call or cls is prim.Call:
+    if cls is Call:
         args = ", ".join(_render(arg, _OR) for arg in expr.parameters)
         return f"{_render(expr.function, _ATOM)}({args})"
-    if cls is FloorDiv or cls is prim.FloorDiv:
+    if cls is FloorDiv:
         text = f"{_render(expr.numerator, _MUL)} // {_render(expr.denominator, _POW)}"
         return _parens(text, _MUL, outer)
-    if cls is Quotient or cls is prim.Quotient:
+    if cls is Quotient:
         text = f"{_render(expr.numerator, _MUL)} / {_render(expr.denominator, _POW)}"
         return _parens(text, _MUL, outer)
-    if cls is Remainder or cls is prim.Remainder:
+    if cls is Remainder:
         text = f"{_render(expr.numerator, _MUL)} % {_render(expr.denominator, _POW)}"
         return _parens(text, _MUL, outer)
-    if cls is Power or cls is prim.Power:
+    if cls is Power:
         text = f"{_render(expr.base, _POW + 1)}**{_render(expr.exponent, _POW)}"
         return _parens(text, _POW, outer)
-    if cls is LogicalAnd or cls is prim.LogicalAnd:
+    if cls is BitwiseXor:
+        first = _render(expr.children[0], _BXOR)
+        parts = [first, *(_render(c, _BXOR + 1) for c in expr.children[1:])]
+        return _parens(" ^ ".join(parts), _BXOR, outer)
+    if cls is LeftShift:
+        text = f"{_render(expr.shiftee, _SHIFT)} << {_render(expr.shift, _SHIFT + 1)}"
+        return _parens(text, _SHIFT, outer)
+    if cls is RightShift:
+        text = f"{_render(expr.shiftee, _SHIFT)} >> {_render(expr.shift, _SHIFT + 1)}"
+        return _parens(text, _SHIFT, outer)
+    if cls is LogicalAnd:
         return _parens(" and ".join(_render(c, _AND + 1) for c in expr.children), _AND, outer)
-    if cls is LogicalOr or cls is prim.LogicalOr:
+    if cls is LogicalOr:
         return _parens(" or ".join(_render(c, _OR + 1) for c in expr.children), _OR, outer)
-    if cls is LogicalNot or cls is prim.LogicalNot:
+    if cls is LogicalNot:
         return _parens(f"not {_render(expr.child, _CMP + 1)}", _NOT, outer)
     if cls is Forall or cls is Exists:
         universal = cls is Forall
@@ -418,21 +442,12 @@ def _render(expr: Any, outer: int) -> str:
         return f"mixed_partial(lambda {expr.variable.name}: {_render(expr.body, _OR)}, {args})"
     if cls is HasSum:
         return f"has_sum({_render(expr.series, _OR)}, {_render(expr.limit, _OR)})"
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         return expr.name
     if isinstance(expr, numbers.Number):
         return _number_text(expr, outer)
-    if isinstance(expr, prim.QuotientBase):
-        symbol = (
-            "//" if isinstance(expr, prim.FloorDiv)
-            else "%" if isinstance(expr, prim.Remainder)
-            else "/"
-        )
-        return _parens(
-            f"{_render(expr.numerator, _MUL)} {symbol} {_render(expr.denominator, _POW)}",
-            _MUL,
-            outer,
-        )
+    if isinstance(expr, Term):
+        return expr.render_term(outer)
     return str(expr)
 
 

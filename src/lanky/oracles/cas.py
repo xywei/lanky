@@ -8,13 +8,11 @@ import time
 from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 
-import pymbolic.primitives as prim
-
 from lanky.cas import Untranslatable, check_shape, equations, simplify_difference, sympy_module
 from lanky.deadline import Expired, deadline
 from lanky.ledger import Fact, Status
 from lanky.opaque_parameters import symbols_of
-from lanky.terms import render
+from lanky.terms import Term, render
 
 __all__ = ["DEFAULT_TIMEOUT", "CasOracle"]
 
@@ -73,7 +71,7 @@ class CasOracle:
 
     def can_establish(self, fact: Fact, /) -> bool:
         """Whether ``fact`` asserts equations of a shape :mod:`lanky.cas` accepts."""
-        if not isinstance(fact.term, prim.ExpressionNode):
+        if not isinstance(fact.term, Term):
             return False
         try:
             check_shape(fact.term)

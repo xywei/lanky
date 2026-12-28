@@ -34,8 +34,6 @@ from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky.ledger import Fact, Status
 from lanky.terms import (
     Comparison,
@@ -43,6 +41,7 @@ from lanky.terms import (
     NamedNumber,
     OpaqueCall,
     OpaqueFunction,
+    Term,
     UndefinedValue,
     Var,
     _reading,
@@ -82,7 +81,7 @@ class Definition(OpaqueFunction):
     def __call__(self, *arguments: Any) -> Any:
         """A number at numbers, and a term at terms or in a statement being read."""
         self._count(arguments)
-        if reading_annotation() or any(isinstance(a, prim.ExpressionNode) for a in arguments):
+        if reading_annotation() or any(isinstance(a, Term) for a in arguments):
             return OpaqueCall(self, tuple(map(as_term, arguments)))
         return self.value(tuple(map(_number, arguments)))
 
@@ -188,7 +187,7 @@ class Constant(NamedNumber):
 
 
 def _symbolic(*operands: Any) -> bool:
-    return reading_annotation() or any(isinstance(x, prim.ExpressionNode) for x in operands)
+    return reading_annotation() or any(isinstance(x, Term) for x in operands)
 
 
 def _operation(name: str, *, swapped: bool = False) -> Callable[..., Any]:
@@ -296,7 +295,7 @@ def numbers_only(
     while trace is not None:
         frame, trace = trace, trace.tb_next
         package = str(frame.tb_frame.f_globals.get("__name__")).partition(".")[0]
-        ours = package in ("lanky", "pymbolic", "pytools")  # pymbolic multiplies with pytools
+        ours = package == "lanky"
         if not ours or frame.tb_frame.f_code.co_filename == "<string>":
             found = frame
     if found is None:
@@ -356,7 +355,7 @@ def rounded_pi(term: Any) -> str:
     def rounded(node: Any) -> bool:
         if isinstance(node, tuple):
             return any(map(rounded, node))
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, Term):
             return rounded(init_args(node))
         if not isinstance(node, float | Fraction) or not node or not math.isfinite(node):
             return False

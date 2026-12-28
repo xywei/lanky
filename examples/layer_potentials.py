@@ -91,13 +91,11 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky.ledger import Fact, Status, fact_id
 from lanky.plugins import registry
 from lanky.polynomials import ONE, ZERO, Gauss, OutsideFragment, Poly, joined, scalar
 from lanky.rewrites import Rewrite, RewriteTerm
-from lanky.terms import Comparison, LogicalOr
+from lanky.terms import Add, Comparison, LogicalOr, Power, Product, Quotient, Term, Var, init_args
 
 __all__ = [
     "EXTERIOR",
@@ -272,7 +270,7 @@ class Operator:
         try:
             factor = scalar(other)
         except OutsideFragment:
-            if isinstance(other, prim.ExpressionNode):
+            if isinstance(other, Term):
                 raise
             return NotImplemented
         return self.scaled(factor)
@@ -363,7 +361,7 @@ def normal_derivative(u: Operator, side: Any) -> Operator:
 
 
 def _one_sided(kind: str, u: Operator, side: Any) -> Operator:
-    if isinstance(side, prim.Variable):
+    if isinstance(side, Var):
         side_key: int | str = side.name
     elif (
         isinstance(side, numbers.Integral)
@@ -1206,9 +1204,45 @@ def _boundary_atom(potential: str, limit: Any, normal: bool) -> Symbol | OneSide
     raise OutsideFragment(f"qbx_forced_limit={limit!r} is not a side these rules read")
 
 
+def _is_cse(value: Any) -> bool:
+    return type(value).__name__ == "CommonSubexpression" and hasattr(value, "child")
+
+
+def _is_var(value: Any) -> bool:
+    return isinstance(value, Var) or (
+        type(value).__name__ == "Variable" and isinstance(getattr(value, "name", None), str)
+    )
+
+
+def _is_sum(value: Any) -> bool:
+    return isinstance(value, Add) or (
+        type(value).__name__ == "Sum" and hasattr(value, "children")
+    )
+
+
+def _is_product(value: Any) -> bool:
+    return isinstance(value, Product) or (
+        type(value).__name__ == "Product" and hasattr(value, "children")
+    )
+
+
+def _is_quotient(value: Any) -> bool:
+    return isinstance(value, Quotient) or (
+        type(value).__name__ == "Quotient"
+        and hasattr(value, "numerator")
+        and hasattr(value, "denominator")
+    )
+
+
+def _is_power(value: Any) -> bool:
+    return isinstance(value, Power) or (
+        type(value).__name__ == "Power" and hasattr(value, "base") and hasattr(value, "exponent")
+    )
+
+
 def _normal_leaf(value: Any) -> Poly | None:
     """A component of a boundary's normal as an unknown, named for its axis and its boundary."""
-    if isinstance(value, prim.CommonSubexpression):
+    if _is_cse(value):
         match = _NORMAL.fullmatch(str(value.prefix or ""))
         if match:
             return Poly.variable(_normal_name(int(match.group(1)), _normal_geometry(value.child)))
@@ -1252,7 +1286,9 @@ def _normal_geometry(expr: Any) -> Any:
             pending.extend(node)
         elif dataclasses.is_dataclass(node) and not isinstance(node, type):
             pending.extend(getattr(node, field.name) for field in dataclasses.fields(node))
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, Term):
+            pending.extend(init_args(node))
+        elif hasattr(node, "__getinitargs__"):
             pending.extend(node.__getinitargs__())
     return found[0] if len(found) == 1 else _NO_ONE_BOUNDARY
 
@@ -1277,9 +1313,9 @@ def _divide_by_normal(poly: Poly, axis: int, geometry: Any) -> Poly | None:
 
 
 def _is_density(value: Any, density: str) -> bool:
-    while isinstance(value, prim.CommonSubexpression):
+    while _is_cse(value):
         value = value.child
-    return isinstance(value, prim.Variable) and value.name == density
+    return _is_var(value) and value.name == density
 
 
 def _mentions_operator(value: Any, density: str) -> bool:
@@ -1291,15 +1327,15 @@ def _mentions_operator(value: Any, density: str) -> bool:
     """
     if _is_density(value, density) or type(value).__name__ == "IntG":
         return True
-    if isinstance(value, prim.CommonSubexpression):
+    if _is_cse(value):
         return _mentions_operator(value.child, density)
-    if isinstance(value, prim.Sum | prim.Product):
+    if _is_sum(value) or _is_product(value):
         return any(_mentions_operator(child, density) for child in value.children)
-    if isinstance(value, prim.Quotient):
+    if _is_quotient(value):
         return _mentions_operator(value.numerator, density) or _mentions_operator(
             value.denominator, density
         )
-    if isinstance(value, prim.Power):
+    if _is_power(value):
         return _mentions_operator(value.base, density) or _mentions_operator(
             value.exponent, density
         )
@@ -1312,15 +1348,15 @@ def _walk(value: Any, density: str, kernel: list[Any]) -> dict[Any, Poly]:
         return {Symbol("I"): ONE}
     if type(value).__name__ == "IntG":
         return dict([_intg(value, density, kernel)])
-    if isinstance(value, prim.CommonSubexpression):
+    if _is_cse(value):
         return _walk(value.child, density, kernel)
-    if isinstance(value, prim.Sum):
+    if _is_sum(value):
         total: dict[Any, Poly] = {}
         for child in value.children:
             for atom, coefficient in _walk(child, density, kernel).items():
                 total[atom] = total.get(atom, ZERO) + coefficient
         return total
-    if isinstance(value, prim.Product):
+    if _is_product(value):
         bearing = [child for child in value.children if _mentions_operator(child, density)]
         if len(bearing) > 1:
             raise OutsideFragment(f"{value} multiplies operators together")
@@ -1331,7 +1367,7 @@ def _walk(value: Any, density: str, kernel: list[Any]) -> dict[Any, Poly]:
         if not bearing:
             return _constant_term(factor, value)
         return {atom: factor * c for atom, c in _walk(bearing[0], density, kernel).items()}
-    if isinstance(value, prim.Quotient) and not _mentions_operator(value.denominator, density):
+    if _is_quotient(value) and not _mentions_operator(value.denominator, density):
         divisor = scalar(value.denominator, _normal_leaf).value()
         if divisor is None or not divisor:
             raise OutsideFragment(f"{value} divides by something that is not a nonzero constant")
@@ -1350,17 +1386,17 @@ def _density_factor(value: Any, density: str) -> Poly | None:
     its weight, which is 1 without L2 weighting, so what it applies its
     operators to is ``sigma / 1``.
     """
-    while isinstance(value, prim.CommonSubexpression):
+    while _is_cse(value):
         value = value.child
-    if isinstance(value, prim.Variable) and value.name == density:
+    if _is_var(value) and value.name == density:
         return ONE
-    if isinstance(value, prim.Quotient) and not _mentions_operator(value.denominator, density):
+    if _is_quotient(value) and not _mentions_operator(value.denominator, density):
         inner = _density_factor(value.numerator, density)
         divisor = scalar(value.denominator, _normal_leaf).value()
         if inner is None or divisor is None or not divisor:
             return None
         return inner * Poly.constant(divisor.inverse())
-    if isinstance(value, prim.Product):
+    if _is_product(value):
         bearing = [child for child in value.children if _mentions_operator(child, density)]
         if len(bearing) != 1:
             return None

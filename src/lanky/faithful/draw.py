@@ -15,8 +15,6 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import unrefined as _unrefined
 from lanky.faithful.runner import (
     _ABSENT,
@@ -48,14 +46,20 @@ from lanky.intervals import ComplexValue
 from lanky.prelude import FinType, FnType, LankyType, Refined, Sort, SumType
 from lanky.terms import (
     Exists,
+    FloorDiv,
     Forall,
     HasSum,
     LankyEvaluationMapper,
+    LeftShift,
     LogicalAnd,
     LogicalNot,
     LogicalOr,
     MixedPartial,
     Polarity,
+    Power,
+    Quotient,
+    Remainder,
+    Term,
     Undecided,
     Var,
     _canonical_expr_type,
@@ -115,23 +119,23 @@ class _Reading(LankyEvaluationMapper):
 
     __call__ = rec
 
-    def map_quotient(self, expr: prim.Quotient) -> Any:
+    def map_quotient(self, expr: Quotient) -> Any:
         """True division, as the rerun's ``/`` divides (:func:`_arithmetic`)."""
         return _TRUEDIV(self.rec(expr.numerator), self.rec(expr.denominator))
 
-    def map_floor_div(self, expr: prim.FloorDiv) -> Any:
+    def map_floor_div(self, expr: FloorDiv) -> Any:
         """Floor division, as the rerun's ``//`` divides (:func:`_arithmetic`)."""
         return _FLOORDIV(self.rec(expr.numerator), self.rec(expr.denominator))
 
-    def map_remainder(self, expr: prim.Remainder) -> Any:
+    def map_remainder(self, expr: Remainder) -> Any:
         """The remainder, as the rerun's ``%`` takes it (:func:`_arithmetic`)."""
         return _MOD(self.rec(expr.numerator), self.rec(expr.denominator))
 
-    def map_power(self, expr: prim.Power) -> Any:
+    def map_power(self, expr: Power) -> Any:
         """A power, as the rerun's ``**`` takes it (:func:`_arithmetic`)."""
         return _POW(self.rec(expr.base), self.rec(expr.exponent))
 
-    def map_left_shift(self, expr: prim.LeftShift) -> Any:
+    def map_left_shift(self, expr: LeftShift) -> Any:
         """A left shift, as the rerun's ``<<`` takes it (:func:`_arithmetic`)."""
         return _LSHIFT(self.rec(expr.shiftee), self.rec(expr.shift))
 
@@ -140,11 +144,11 @@ class _Reading(LankyEvaluationMapper):
         """Every domain is walked whole: a sort's sample is its domain here."""
         return True
 
-    def map_logical_and(self, expr: prim.LogicalAnd) -> bool:
+    def map_logical_and(self, expr: LogicalAnd) -> bool:
         """The conjunction, read three-valued as the rerun reads ``&`` (:func:`_kleene`)."""
         return _kleene(False, (lambda child=child: self._truth(child) for child in expr.children))
 
-    def map_logical_or(self, expr: prim.LogicalOr) -> bool:
+    def map_logical_or(self, expr: LogicalOr) -> bool:
         """The disjunction, read three-valued as the rerun reads ``|`` (:func:`_kleene`)."""
         return _kleene(True, (lambda child=child: self._truth(child) for child in expr.children))
 
@@ -470,20 +474,20 @@ _FAITHFUL_ARITH_ENV = {
 
 def _compile_reading(expr: Any) -> Callable[[dict[str, Any], _Reading], Any]:
     """Compile a term for fast faithful Python-reading evaluation."""
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, Term):
         return lambda _ctx, _reading, _v=expr: _v
     cls = _canonical_expr_type(expr)
     if cls is Forall or cls is Exists:
         return _compile_reading_quant(expr)
     if cls is SumTerm:
         return _compile_reading_sum(expr)
-    if cls is LogicalAnd or cls is prim.LogicalAnd:
+    if cls is LogicalAnd or cls is LogicalAnd:
         subs = tuple(_compile_reading(c) for c in expr.children)
         return lambda ctx, r, _s=subs: _kleene(False, (lambda f=f: f(ctx, r) for f in _s))
-    if cls is LogicalOr or cls is prim.LogicalOr:
+    if cls is LogicalOr or cls is LogicalOr:
         subs = tuple(_compile_reading(c) for c in expr.children)
         return lambda ctx, r, _s=subs: _kleene(True, (lambda f=f: f(ctx, r) for f in _s))
-    if cls is LogicalNot or cls is prim.LogicalNot:
+    if cls is LogicalNot or cls is LogicalNot:
         sub = _compile_reading(expr.child)
         return lambda ctx, r, _f=sub: not _truth(_f(ctx, r))
     if cls is MixedPartial or cls is HasSum:
@@ -512,7 +516,7 @@ def _sort_at(sort: Any, reading: _Reading) -> Any:
         )
     if isinstance(sort, SumType):
         return SumType(tuple(_sort_at(piece, reading) for piece in sort.pieces))
-    if isinstance(sort, prim.ExpressionNode):
+    if isinstance(sort, Term):
         return reading.rec(sort)
     return sort
 
@@ -521,14 +525,14 @@ def _value_at(value: Any, reading: _Reading) -> Any:
     """A term or a type read at the draw; anything else as it is."""
     if isinstance(value, LankyType):
         return _sort_at(value, reading)
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, Term):
         return reading.rec(value)
     return value
 
 
 def _holds_term(value: Any) -> bool:
     """Whether ``value`` is a term, or a type or container that holds one."""
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, Term):
         return True
     if isinstance(value, FinType):
         return _holds_term(value.bound)

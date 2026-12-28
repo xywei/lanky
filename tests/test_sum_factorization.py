@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import lanky.theory  # noqa: F401 - register built-in ClaimTheory before autouse fixture snapshot
 from conftest import claims
 from lanky import cli
 from lanky.check import check_path

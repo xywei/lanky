@@ -7,8 +7,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import unrefined
 from lanky.audit import TRUSTED_AXIOMS, audit_failure
 from lanky.citations import Citation
@@ -23,7 +21,7 @@ from lanky.proofs.trace import (
     earlier_point,
     shown,
 )
-from lanky.terms import Forall, Var, init_args, render
+from lanky.terms import Call, Comparison, Forall, Subscript, Term, Var, init_args, render
 
 __all__ = [
     "CLOSED_WITH_HOLES",
@@ -240,17 +238,17 @@ def tidy(term: Any) -> Any:
     """Rewrite family arguments in ``term`` into canonical affine form."""
     from lanky.terms import Exists, Sum
 
-    if isinstance(term, prim.Subscript):
+    if isinstance(term, Subscript):
         index = term.index if isinstance(term.index, tuple) else (term.index,)
         index = tuple(_tidy_argument(item) for item in index)
         return type(term)(tidy(term.aggregate), index if len(index) > 1 else index[0])
-    if isinstance(term, prim.Call):
+    if isinstance(term, Call):
         return type(term)(
             tidy(term.function), tuple(_tidy_argument(item) for item in term.parameters)
         )
     if isinstance(term, Forall | Exists | Sum):
         return term
-    if isinstance(term, prim.ExpressionNode):
+    if isinstance(term, Term):
         return type(term)(
             *(
                 tuple(tidy(item) for item in child) if isinstance(child, tuple) else tidy(child)
@@ -264,7 +262,7 @@ def tidy_prop(prop: Any) -> Any:
     """Tidy a proposition, normalizing affine comparison sides."""
     from lanky.terms import Comparison
 
-    if isinstance(prop, prim.Comparison):
+    if isinstance(prop, Comparison):
         sides = [
             tidy(side) if (form := affine(side)) is None else from_affine(form)
             for side in (prop.left, prop.right)
@@ -341,7 +339,7 @@ def fix_for(step: Any, proof: Proof, measure: Any = None) -> tuple[int, Citation
         if instance.part >= len(shapes):
             continue
         shape = shapes[instance.part]
-        if not isinstance(shape.body, prim.Comparison):
+        if not isinstance(shape.body, Comparison):
             continue
         unknowns = [var.name for var, _ in shape.binders]
         others = [other.body for pos, other in enumerate(instances) if pos != index]
@@ -416,7 +414,7 @@ def also_needs(step: Any, proof: Proof, measure: Any = None) -> Citation | None:
 
 
 def _equation(term: Any) -> bool:
-    return isinstance(term, prim.Comparison) and term.operator == "=="
+    return isinstance(term, Comparison) and term.operator == "=="
 
 
 def _candidates(proof: Proof) -> list[Any]:

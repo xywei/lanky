@@ -14,8 +14,6 @@ from dataclasses import dataclass, field
 from numbers import Integral
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import application_triples as _applications
 from lanky._term_ops import unrefined as _unrefined
 from lanky.audit import audit_lines
@@ -33,7 +31,18 @@ from lanky.lean import (
     statement_of,
 )
 from lanky.prelude import FinType, FnType, Int
-from lanky.terms import Exists, Forall, conjuncts, init_args
+from lanky.terms import (
+    Comparison,
+    Exists,
+    Forall,
+    LogicalOr,
+    Term,
+    conjuncts,
+    init_args,
+)
+from lanky.terms import (
+    Product as TermProduct,
+)
 
 __all__ = [
     "Application",
@@ -398,7 +407,7 @@ def _named_hypothesis_call(
     if require_eq:
         if not (
             isinstance(hypothesis, Forall)
-            and isinstance(hypothesis.body, prim.Comparison)
+            and isinstance(hypothesis.body, Comparison)
             and hypothesis.body.operator == "=="
         ):
             raise UnsupportedTerm(f"hypothesis {item.hypothesis} is no identity to rewrite by")
@@ -453,7 +462,7 @@ def _sum_hints(expr: Any, out: set[int], filters: list[Any]) -> None:
         if expr.guard is not None:
             _sum_hints(expr.guard, out, filters)
         return
-    if isinstance(expr, prim.ExpressionNode):
+    if isinstance(expr, Term):
         _sum_hints(init_args(expr), out, filters)
 
 
@@ -529,7 +538,7 @@ def _rewrite_lines(statement: LeanStatement, part: Part, rewrites: Sequence[Rewr
         known = [
             name
             for name, guard in zip(names, guards, strict=False)
-            if isinstance(guard, prim.Comparison)
+            if isinstance(guard, Comparison)
             and guard.operator in (">=", "<=", ">", "<")
             and any(structurally_equal(guard, f) for f in filters)
         ]
@@ -563,11 +572,11 @@ def _condition_dischargers(
         if not isinstance(hypothesis, Forall):
             # a condition at no sum's point, c t - y 0 ≠ 0, is a hypothesis as it is
             stated = stated or (
-                isinstance(hypothesis, prim.Comparison) and hypothesis.operator == "!="
+                isinstance(hypothesis, Comparison) and hypothesis.operator == "!="
             )
             continue
         body = hypothesis.body
-        if isinstance(body, prim.Comparison) and body.operator == "==":
+        if isinstance(body, Comparison) and body.operator == "==":
             continue
         scope = dict(statement.types)
         pieces: list[str] = []
@@ -605,7 +614,7 @@ def _absolute_values(statement: LeanStatement) -> list[str]:
             for item in node:
                 visit(item)
             return
-        if isinstance(node, Forall | Exists) or not isinstance(node, prim.ExpressionNode):
+        if isinstance(node, Forall | Exists) or not isinstance(node, Term):
             # under a binder, an operand names what the script cannot
             return
         visit(init_args(node))
@@ -646,7 +655,7 @@ def _absolute_value_attempts(statement: LeanStatement, intro: str) -> list[tuple
     while isinstance(goal, Forall):
         goal = goal.body
     if (
-        isinstance(goal, prim.Comparison)
+        isinstance(goal, Comparison)
         and goal.operator == "<="
         and type(goal.left).__name__ == "Abs"
     ):
@@ -666,7 +675,7 @@ def _disjuncts(prop: Any) -> int:
 
 
 def _disjunct_list(prop: Any) -> list[Any]:
-    if isinstance(prop, prim.LogicalOr):
+    if isinstance(prop, LogicalOr):
         out: list[Any] = []
         for child in prop.children:
             out.extend(_disjunct_list(child))
@@ -769,7 +778,7 @@ def _counted(count: int, one: str, many: str) -> str:
 
 
 def _product_line(statement: LeanStatement, product: Product, index: int) -> str:
-    text = render_term(prim.Product((product.left, product.right)), statement.types)
+    text = render_term(TermProduct((product.left, product.right)), statement.types)
     lemma = statement.qualified("Int.mul_nonneg")
     return f"have hp{index} : 0 ≤ {text} := {lemma} (by omega) (by omega)"
 
@@ -893,7 +902,7 @@ def attempts(part: Part, statement: LeanStatement) -> list[tuple[str, str]]:
     # a part about reals is closed by linarith, an integer one by omega
     closer = "linarith" if mathlib else "omega"
     if not isinstance(goal, Exists) and not (
-        hints_witness_only(part) and isinstance(goal, prim.LogicalOr)
+        hints_witness_only(part) and isinstance(goal, LogicalOr)
     ):
         out.append(("omega", f"{intro}omega"))
     if mathlib:
@@ -1016,7 +1025,7 @@ def attempts(part: Part, statement: LeanStatement) -> list[tuple[str, str]]:
         said.append("a case split")
     if hints.witness and (
         isinstance(goal, Exists)
-        or (isinstance(goal, prim.LogicalOr) and hints.witness[0].disjunct is not None)
+        or (isinstance(goal, LogicalOr) and hints.witness[0].disjunct is not None)
     ):
         try:
             witness = _pieces_lines(statement, hints.witness)

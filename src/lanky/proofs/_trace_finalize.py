@@ -21,7 +21,7 @@ from lanky.proofs._trace_ir import (
 )
 from lanky.proofs.cases import decide, offset_of
 from lanky.surface import By, reason_text
-from lanky.terms import Forall, Var, conjuncts, render
+from lanky.terms import Forall, Term, Var, conjuncts, render
 
 
 def flattened(goal: Any, depth: int) -> Any:
@@ -201,7 +201,7 @@ def _by_text(value: Any) -> str:
 
 
 def _described(value: Any) -> str:
-    if hasattr(value, "mapper_method"):
+    if isinstance(value, Term):
         return render(value)
     if isinstance(value, str):
         return f"the text {value!r}"

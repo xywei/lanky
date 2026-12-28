@@ -9,9 +9,8 @@ from collections.abc import Iterator, Mapping
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky.proofs.native import ExactInt, _Budget, _domain_range, _Spent, exact
+from lanky.terms import Comparison, LogicalAnd
 
 __all__ = [
     "EXTENT",
@@ -181,7 +180,7 @@ def _instances(
 ) -> Iterator[tuple[Any, dict[str, Any]]]:
     from lanky.terms import Forall
 
-    if isinstance(prop, prim.LogicalAnd):
+    if isinstance(prop, LogicalAnd):
         for child in prop.children:
             yield from _instances(child, scope, budget)
     elif isinstance(prop, Forall):
@@ -287,7 +286,7 @@ class _Filling:
         from lanky.terms import evaluate
 
         prop, scope = self.instances[k]
-        if not isinstance(prop, prim.Comparison) or prop.operator != "==":
+        if not isinstance(prop, Comparison) or prop.operator != "==":
             return None
         grid, key = cell
 

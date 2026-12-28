@@ -7,8 +7,6 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import application_spine, fresh_name
 from lanky._term_ops import unrefined as _unrefined
 from lanky.citations import Citation
@@ -24,11 +22,23 @@ from lanky.proofs.trace import (
     Question,
 )
 from lanky.terms import (
+    Add,
+    Call,
     Comparison,
     Elementary,
     Exists,
     Forall,
+    LogicalAnd,
+    LogicalNot,
+    LogicalOr,
+    OpKind,
+    Power,
+    Product,
+    Quotient,
+    Subscript,
     Sum,
+    Term,
+    Var,
     conjuncts,
     init_args,
     render,
@@ -40,28 +50,28 @@ _RINGS = {"Int": 1, "_root_.Int": 1, "ℝ": 2, "ℂ": 3}
 
 def _children(node: Any) -> tuple[Any, ...]:
     """Fast child tuple for AST walks without calling ``dataclasses.fields``."""
-    if isinstance(node, prim.Variable):
+    if isinstance(node, Var):
         return ()
-    if isinstance(node, prim.Sum | prim.Product | prim.LogicalAnd | prim.LogicalOr):
+    if isinstance(node, Add | Product | LogicalAnd | LogicalOr):
         return node.children
-    if isinstance(node, prim.Comparison):
+    if isinstance(node, Comparison):
         return (node.left, node.right)
-    if isinstance(node, prim.Quotient):
+    if isinstance(node, Quotient):
         return (node.numerator, node.denominator)
-    if isinstance(node, prim.Power):
+    if isinstance(node, Power):
         return (node.base, node.exponent)
-    if isinstance(node, prim.Subscript):
+    if isinstance(node, Subscript):
         idx = node.index
         return (node.aggregate, *idx) if isinstance(idx, tuple) else (node.aggregate, idx)
-    if isinstance(node, prim.Call):
+    if isinstance(node, Call):
         return (node.function, *node.parameters)
     if isinstance(node, Elementary):
         return (node.argument,)
-    if isinstance(node, prim.LogicalNot):
+    if isinstance(node, LogicalNot):
         return (node.child,)
     if isinstance(node, Forall | Exists | Sum):
         return (node.body,) if node.guard is None else (node.body, node.guard)
-    if isinstance(node, prim.ExpressionNode):
+    if isinstance(node, Term):
         return init_args(node)
     return ()
 
@@ -71,7 +81,7 @@ def _subst(term: Any, mapping: Mapping[str, Any]) -> Any:
 
 
 def _equations(claim: Any) -> bool:
-    return isinstance(claim, prim.LogicalAnd) and all(
+    return isinstance(claim, LogicalAnd) and all(
         isinstance(part, Comparison) and part.operator == "==" for part in conjuncts(claim)
     )
 
@@ -80,7 +90,7 @@ def _linear(condition: Any) -> bool:
     from lanky.proofs.cases import affine
 
     return (
-        isinstance(condition, prim.Comparison)
+        isinstance(condition, Comparison)
         and affine(condition.left) is not None
         and affine(condition.right) is not None
     )
@@ -90,20 +100,22 @@ def _node_sig(node: Any) -> Any:
     """Fast structural signature for pre-filtering non-affine ``same()`` checks."""
     if isinstance(node, Elementary):
         return ("elem", node.function)
-    if isinstance(node, prim.Sum | prim.Product):
-        return (node.mapper_method, len(node.children))
+    if isinstance(node, Add | Product):
+        return (node.op, len(node.children))
     if isinstance(node, Forall | Exists | Sum):
         return (type(node), len(node.binders), node.guard is not None)
-    return getattr(node, "mapper_method", None)
+    if isinstance(node, Term):
+        return (node.op, type(node)) if node.op is OpKind.CUSTOM else node.op
+    return None
 
 
 def _is_cyclic_eq(fact: Any) -> bool:
     """Whether ``fact`` is ``lhs == rhs`` where ``lhs`` appears inside ``rhs``."""
-    if not (isinstance(fact, prim.Comparison) and fact.operator == "=="):
+    if not (isinstance(fact, Comparison) and fact.operator == "=="):
         return False
     target = fact.left
     is_aff_type = isinstance(
-        target, int | Fraction | prim.Variable | prim.Sum | prim.Product
+        target, int | Fraction | Var | Add | Product
     ) and not isinstance(target, bool)
     target_affine = _affine(target) if is_aff_type else None
     target_spine = None if target_affine is not None else application_spine(target)
@@ -115,7 +127,7 @@ def _is_cyclic_eq(fact: Any) -> bool:
             return True
         if target_affine is not None:
             if isinstance(
-                node, int | Fraction | prim.Variable | prim.Sum | prim.Product
+                node, int | Fraction | Var | Add | Product
             ) and not isinstance(node, bool):
                 if same(target, node):
                     return True
@@ -133,7 +145,7 @@ def _is_cyclic_eq(fact: Any) -> bool:
                 return True
         if isinstance(node, tuple):
             stack.extend(node)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, Term):
             stack.extend(_children(node))
     return False
 
@@ -311,13 +323,13 @@ def _upper_bound(name: str, domain: Any, conditions: Sequence[Any]) -> Any:
     from lanky.terms import free_variables
 
     for condition in conditions:
-        if not isinstance(condition, prim.Comparison):
+        if not isinstance(condition, Comparison):
             continue
         left, op, right = condition.left, condition.operator, condition.right
-        if isinstance(right, prim.Variable) and right.name == name:
+        if isinstance(right, Var) and right.name == name:
             left, right = right, left
             op = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}.get(op, op)
-        if not (isinstance(left, prim.Variable) and left.name == name):
+        if not (isinstance(left, Var) and left.name == name):
             continue
         if name in free_variables(right):
             continue
@@ -395,9 +407,9 @@ def _denominators(term: Any) -> tuple[Any, ...]:
         if isinstance(node, FamilyValue):
             stack.append(node.body)
             continue
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, Quotient):
             found.append(node.denominator)
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, Term):
             stack.extend(_children(node))
         elif isinstance(node, tuple):
             stack.extend(node)
@@ -407,14 +419,14 @@ def _denominators(term: Any) -> tuple[Any, ...]:
 
 
 def _sides(term: Any) -> tuple[Any, ...]:
-    return (term.left, term.right) if isinstance(term, prim.Comparison) else (term,)
+    return (term.left, term.right) if isinstance(term, Comparison) else (term,)
 
 
 def _is_modulus_squared(term: Any) -> bool:
     if not (isinstance(term, Elementary) and term.function == "real"):
         return False
     inner = term.argument
-    if not (isinstance(inner, prim.Product) and len(inner.children) == 2):
+    if not (isinstance(inner, Product) and len(inner.children) == 2):
         return False
     first, second = inner.children
     return (
@@ -424,14 +436,14 @@ def _is_modulus_squared(term: Any) -> bool:
     )
 
 
-def _powers(term: Any) -> tuple[prim.Power, ...]:
-    found: list[prim.Power] = []
+def _powers(term: Any) -> tuple[Power, ...]:
+    found: list[Power] = []
     stack = [term]
     while stack:
         node = stack.pop()
-        if isinstance(node, prim.Power):
+        if isinstance(node, Power):
             found.append(node)
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, Term):
             stack.extend(_children(node))
         elif isinstance(node, tuple):
             stack.extend(node)
@@ -475,7 +487,7 @@ def _ring_of_sort(sort: Any) -> str | None:
 
 
 def _conjunct_pattern(prop: Any, names: Iterator[str], ident: Any = str) -> str:
-    if isinstance(prop, prim.LogicalAnd):
+    if isinstance(prop, LogicalAnd):
         return "⟨" + ", ".join(_conjunct_pattern(c, names, ident) for c in prop.children) + "⟩"
     return ident(next(names))
 
@@ -524,7 +536,7 @@ def _listing(names: Sequence[str]) -> str:
 
 
 def _same_variable(value: Any, name: str) -> bool:
-    return isinstance(value, prim.Variable) and value.name == name
+    return isinstance(value, Var) and value.name == name
 
 
 def _mentions(term: Any, names: set[str]) -> bool:

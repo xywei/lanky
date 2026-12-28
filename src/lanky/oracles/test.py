@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import pymbolic.primitives as prim
-
 from lanky.ledger import Fact, Status
-from lanky.terms import Forall, conjuncts
+from lanky.terms import Forall, Term, conjuncts
 from lanky.testing import OpenStatement, check
 
 __all__ = ["TestOracle"]
@@ -29,7 +27,7 @@ class TestOracle:
 
     def can_establish(self, fact: Fact, /) -> bool:
         """Whether ``fact.term`` is an evaluable expression node or concrete ``bool``."""
-        return isinstance(fact.term, prim.ExpressionNode | bool)
+        return isinstance(fact.term, Term | bool)
 
     def establish(self, fact: Fact, /) -> Fact | None:
         """Sample the fact's term; ``TESTED``, ``REFUTED``, or decline."""

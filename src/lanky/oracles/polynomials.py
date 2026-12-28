@@ -21,8 +21,6 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import application_spine, unrefined
 from lanky.ledger import Fact, Status
 from lanky.polynomials import (
@@ -38,7 +36,27 @@ from lanky.polynomials import (
 )
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.semantics import _walk as nodes
-from lanky.terms import Elementary, Forall, Sum, conjuncts, evaluate, exact_reading, render
+from lanky.terms import (
+    Add,
+    Comparison,
+    Elementary,
+    FloorDiv,
+    Forall,
+    LogicalAnd,
+    LogicalNot,
+    LogicalOr,
+    Power,
+    Product,
+    Quotient,
+    Remainder,
+    Sum,
+    Term,
+    Var,
+    conjuncts,
+    evaluate,
+    exact_reading,
+    render,
+)
 
 __all__ = ["STEPS", "PolynomialOracle"]
 
@@ -71,7 +89,7 @@ class PolynomialOracle:
 
     def can_establish(self, fact: Fact, /) -> bool:
         """Whether ``fact`` claims equations and nothing else."""
-        return isinstance(fact.term, prim.ExpressionNode) and _claims_equations(fact.term)
+        return isinstance(fact.term, Term) and _claims_equations(fact.term)
 
     def establish(self, fact: Fact, /) -> Fact | None:
         """``DECIDED``, ``REFUTED`` at a point, or why it is neither; ``None`` if unread."""
@@ -132,9 +150,9 @@ def _is_fin(domain: Any) -> bool:
 def _claims_equations(term: Any) -> bool:
     if isinstance(term, Forall):
         return _claims_equations(term.body)
-    if isinstance(term, prim.LogicalAnd):
+    if isinstance(term, LogicalAnd):
         return all(_claims_equations(child) for child in term.children)
-    return isinstance(term, prim.Comparison) and term.operator == "=="
+    return isinstance(term, Comparison) and term.operator == "=="
 
 
 def _equations(term: Any, reader: _Reader) -> Iterator[tuple[Any, _Reader]]:
@@ -142,7 +160,7 @@ def _equations(term: Any, reader: _Reader) -> Iterator[tuple[Any, _Reader]]:
     if isinstance(term, Forall):
         for inner in reader.points(term.binders, term.guard):
             yield from _equations(term.body, inner)
-    elif isinstance(term, prim.LogicalAnd):
+    elif isinstance(term, LogicalAnd):
         for child in term.children:
             yield from _equations(child, reader)
     else:
@@ -255,13 +273,13 @@ class _Reader:
         """The truth value of a condition on fixed numbers."""
         if isinstance(prop, bool):
             return prop
-        if isinstance(prop, prim.LogicalAnd):
+        if isinstance(prop, LogicalAnd):
             return all(self._truth(child) for child in prop.children)
-        if isinstance(prop, prim.LogicalOr):
+        if isinstance(prop, LogicalOr):
             return any(self._truth(child) for child in prop.children)
-        if isinstance(prop, prim.LogicalNot):
+        if isinstance(prop, LogicalNot):
             return not self._truth(prop.child)
-        if isinstance(prop, prim.Comparison):
+        if isinstance(prop, Comparison):
             gap = (self.read(prop.left) - self.read(prop.right)).value()
             if gap is not None and prop.operator in ("==", "!="):
                 return bool(gap) == (prop.operator == "!=")
@@ -276,7 +294,7 @@ class _Reader:
         here = replace(self, assumes=True)
         if isinstance(prop, Forall) and _claims_equations(prop):
             return here._assuming_equations(prop)
-        if not isinstance(prop, prim.Comparison):
+        if not isinstance(prop, Comparison):
             return here
         if prop.operator == "==":
             return here._add_equation(prop)
@@ -320,7 +338,7 @@ class _Reader:
             return self
         return replace(self, equations=(*self.equations, *collected), _ideal_cache={})
 
-    def _add_equation(self, prop: prim.Comparison) -> _Reader:
+    def _add_equation(self, prop: Comparison) -> _Reader:
         """Record a single polynomial equation ``prop.left == prop.right`` as an assumption."""
         try:
             poly = self._raw_difference(prop)
@@ -383,10 +401,10 @@ class _Reader:
         return scalar(expr, self._leaf)
 
     def _leaf(self, node: Any) -> Poly | None:
-        if not isinstance(node, prim.ExpressionNode):
+        if not isinstance(node, Term):
             return None
         spend(1)
-        if isinstance(node, prim.Variable):
+        if isinstance(node, Var):
             bound = self._bound(node.name)
             if bound.value is not None:
                 return scalar(bound.value)
@@ -396,11 +414,11 @@ class _Reader:
         spine = application_spine(node)
         if spine is not None:
             return self._entry(node, *spine)
-        if isinstance(node, prim.FloorDiv | prim.Remainder):
+        if isinstance(node, FloorDiv | Remainder):
             return self._rounded(node)
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, Quotient):
             return self.read(node.numerator) * self._inverse(node.denominator)
-        if isinstance(node, prim.Power):
+        if isinstance(node, Power):
             exponent = self._integer(node.exponent)
             if exponent is None:
                 raise OutsideFragment(f"the exponent of {render(node)} is not a fixed integer")
@@ -413,7 +431,7 @@ class _Reader:
             )
         if isinstance(node, Elementary) and node.function in ("real", "imag", "conj"):
             return self._part(node)
-        if isinstance(node, prim.Sum | prim.Product | prim.CommonSubexpression):
+        if isinstance(node, Add | Product):
             return None
         raise OutsideFragment(f"{_quoted(render(node))} is not a polynomial")
 
@@ -455,7 +473,7 @@ class _Reader:
         above, below = self._integer(node.numerator), self._integer(node.denominator)
         if above is None or not below:
             raise OutsideFragment(f"{render(node)} is not a division of fixed integers")
-        return scalar(above // below if isinstance(node, prim.FloorDiv) else above % below)
+        return scalar(above // below if isinstance(node, FloorDiv) else above % below)
 
     def _part(self, node: Any) -> Poly:
         value = self.read(node.argument)
@@ -488,9 +506,9 @@ class _Reader:
         return Poly.variable(name)
 
     def _is_nonzero(self, expr: Any) -> bool:
-        if isinstance(expr, prim.Product):
+        if isinstance(expr, Product):
             return all(self._is_nonzero(child) for child in expr.children)
-        if isinstance(expr, prim.Power):
+        if isinstance(expr, Power):
             return self._is_nonzero(expr.base)
         value = self.read(expr)
         if self._poly_is_nonzero(value):

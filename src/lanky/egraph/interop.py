@@ -1,7 +1,8 @@
-"""Lazy ``lanky.terms`` conversion and ``PolynomialOracle`` proof verification."""
+"""Lazy native ``lanky.ir.Term`` conversion and ``PolynomialOracle`` proof verification."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterable
 from typing import Any
 
@@ -16,7 +17,50 @@ from lanky.egraph.types import (
     replay_proof,
 )
 
-# {{{ Lazy lanky.terms & PolynomialOracle interop
+# {{{ Plugin TermIR template for congruence-preserving e-graph round-trips
+
+
+@dataclasses.dataclass(frozen=True)
+class _Hole:
+    """Placeholder child used to extract child-independent metadata from a plugin ``Term``."""
+
+    index: int
+
+
+class _PluginTag:
+    """Hashable, equality-safe descriptor for a custom plugin :class:`~lanky.ir.Term` node."""
+
+    __slots__ = ("prototype", "key")
+
+    def __init__(self, prototype: Any, key: Any) -> None:
+        self.prototype = prototype
+        self.key = key
+
+    def rebuild(self, new_children: tuple[Any, ...]) -> Any:
+        return self.prototype.with_children(new_children)
+
+    def __hash__(self) -> int:
+        return hash(self.key)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _PluginTag) and self.key == other.key
+
+    def __repr__(self) -> str:
+        return f"PluginTag({type(self.prototype).__name__})"
+
+
+def _make_plugin_tag(term: Any, arity: int) -> _PluginTag:
+    try:
+        skeleton = term.with_children(tuple(_Hole(i) for i in range(arity)))
+        return _PluginTag(skeleton, skeleton.structural_key())
+    except Exception:  # noqa: BLE001 - plugin constructor may validate child types
+        return _PluginTag(term, term.structural_key())
+
+
+# }}}
+
+
+# {{{ Lazy native lanky.ir.Term & PolynomialOracle interop
 
 
 def fma(a: Any, b: Any, c: Any) -> Expr:
@@ -25,7 +69,7 @@ def fma(a: Any, b: Any, c: Any) -> Expr:
 
 
 def from_term(term: Any) -> Expr:
-    """Convert a :mod:`lanky.terms` / pymbolic / scalar value into an :class:`Expr`."""
+    """Convert a native :class:`lanky.ir.Term` or scalar value into an :class:`Expr`."""
     if isinstance(term, Expr):
         return term
     if isinstance(term, bool):
@@ -37,19 +81,40 @@ def from_term(term: Any) -> Expr:
     if isinstance(term, numbers.Number):
         return Expr("const", (), term)
 
-    import pymbolic.primitives as prim
-
-    from lanky.terms import Abs, Elementary, Extremum, NamedNumber, as_term
+    from lanky.ir.errors import NamedNumber, as_term
+    from lanky.ir.nodes import (
+        Abs,
+        Add,
+        BitwiseXor,
+        Call,
+        Elementary,
+        Extremum,
+        FloorDiv,
+        LeftShift,
+        OpKind,
+        Power,
+        Product,
+        Quotient,
+        Remainder,
+        RightShift,
+        Subscript,
+        Term,
+        Var,
+    )
 
     if isinstance(term, NamedNumber):
         term = as_term(term)
         if isinstance(term, (int, float, complex)) or _is_fraction(term):
             return Expr("const", (), _normalize_const(term))
 
-    if isinstance(term, prim.Variable):
+    if not isinstance(term, Term):
+        raise TypeError(f"unsupported term type for E-graph conversion: {type(term).__name__}")
+
+    op = term.op
+    if op is OpKind.VAR or isinstance(term, Var):
         return Expr("var", (), term.name)
 
-    if isinstance(term, prim.Sum):
+    if op is OpKind.ADD or isinstance(term, Add):
         if not term.children:
             return const(0)
         acc = from_term(term.children[0])
@@ -57,7 +122,7 @@ def from_term(term: Any) -> Expr:
             acc = Expr("add", (acc, from_term(child)))
         return acc
 
-    if isinstance(term, prim.Product):
+    if op is OpKind.PRODUCT or isinstance(term, Product):
         if not term.children:
             return const(1)
         acc = from_term(term.children[0])
@@ -65,58 +130,65 @@ def from_term(term: Any) -> Expr:
             acc = Expr("mul", (acc, from_term(child)))
         return acc
 
-    if isinstance(term, prim.Quotient):
+    if op is OpKind.QUOTIENT or isinstance(term, Quotient):
         return Expr("div", (from_term(term.numerator), from_term(term.denominator)))
 
-    if isinstance(term, prim.FloorDiv):
+    if op is OpKind.FLOOR_DIV or isinstance(term, FloorDiv):
         return Expr("floordiv", (from_term(term.numerator), from_term(term.denominator)))
 
-    if isinstance(term, prim.Remainder):
+    if op is OpKind.REMAINDER or isinstance(term, Remainder):
         return Expr("mod", (from_term(term.numerator), from_term(term.denominator)))
 
-    if isinstance(term, prim.Power):
+    if op is OpKind.POWER or isinstance(term, Power):
         return Expr("pow", (from_term(term.base), from_term(term.exponent)))
 
-    if isinstance(term, prim.BitwiseXor):
+    if op is OpKind.BITWISE_XOR or isinstance(term, BitwiseXor):
         acc = from_term(term.children[0])
         for child in term.children[1:]:
             acc = Expr("xor", (acc, from_term(child)))
         return acc
 
-    if isinstance(term, prim.LeftShift):
+    if op is OpKind.LEFT_SHIFT or isinstance(term, LeftShift):
         return Expr("lshift", (from_term(term.shiftee), from_term(term.shift)))
 
-    if isinstance(term, prim.RightShift):
+    if op is OpKind.RIGHT_SHIFT or isinstance(term, RightShift):
         return Expr("rshift", (from_term(term.shiftee), from_term(term.shift)))
 
-    if isinstance(term, prim.Call):
-        fn_name = term.function.name if isinstance(term.function, prim.Variable) else str(
-            term.function
-        )
+    if op is OpKind.CALL or isinstance(term, Call):
+        fn_name = term.function.name if isinstance(term.function, Var) else str(term.function)
         args = tuple(from_term(p) for p in term.parameters)
         if fn_name == "fma" and len(args) == 3:
             return Expr("fma", args)
         return Expr("call", args, fn_name)
 
-    if isinstance(term, prim.Subscript):
+    if op is OpKind.SUBSCRIPT or isinstance(term, Subscript):
         idx = term.index_tuple
         return Expr("subscript", (from_term(term.aggregate), *(from_term(i) for i in idx)))
 
-    if isinstance(term, Abs):
+    if op is OpKind.ABS or isinstance(term, Abs):
         return Expr("abs", (from_term(term.operand),))
 
-    if isinstance(term, Elementary):
+    if op is OpKind.ELEMENTARY or isinstance(term, Elementary):
         return Expr("elementary", (from_term(term.argument),), term.function)
 
-    if isinstance(term, Extremum):
+    if op is OpKind.EXTREMUM or isinstance(term, Extremum):
         return Expr(term.function, tuple(from_term(c) for c in term.arguments))
+
+    if op is OpKind.CUSTOM:
+        raw_children = term.children()
+        tag = _make_plugin_tag(term, len(raw_children))
+        return Expr(
+            f"plugin:{type(term).__name__}",
+            tuple(from_term(c) for c in raw_children),
+            tag,
+        )
 
     raise TypeError(f"unsupported term type for E-graph conversion: {type(term).__name__}")
 
 
 def to_term(expr: Expr, *, expand_fma: bool = False) -> Any:
-    """Convert an :class:`Expr` back into a :mod:`lanky.terms` AST node."""
-    from lanky.terms import (
+    """Convert an :class:`Expr` back into a native :class:`lanky.ir.Term` AST node."""
+    from lanky.ir.nodes import (
         Abs,
         Add,
         BitwiseXor,
@@ -209,6 +281,9 @@ def to_term(expr: Expr, *, expand_fma: bool = False) -> Any:
         return Elementary(str(expr.value), to_term(expr.children[0], expand_fma=expand_fma))
     if expr.op in ("min", "max"):
         return Extremum(expr.op, tuple(to_term(c, expand_fma=expand_fma) for c in expr.children))
+    if isinstance(expr.value, _PluginTag):
+        rebuilt = tuple(to_term(c, expand_fma=expand_fma) for c in expr.children)
+        return expr.value.rebuild(rebuilt)
     raise TypeError(f"unsupported E-graph op {expr.op!r} for lanky.terms conversion")
 
 
@@ -299,5 +374,3 @@ def verify_proof_with_lanky(
 
 
 # }}}
-
-

@@ -6,8 +6,6 @@ import time
 from dataclasses import replace
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky import series_bounds
 from lanky._term_ops import applications as _applications
 from lanky.audit import screen
@@ -47,11 +45,17 @@ from lanky.outline import FamilyPlan, Script
 from lanky.prelude import FinType, FnType, Nat, Refined
 from lanky.terms import (
     Add,
+    Call,
     Comparison,
     Elementary,
     Exists,
     Forall,
+    LogicalAnd,
+    Product,
+    Quotient,
+    Subscript,
     Sum,
+    Term,
     Var,
     conjuncts,
     free_variables,
@@ -159,7 +163,7 @@ def _peel_sum(statement: LeanStatement) -> str:
 def _induction_target(variables: list[Var], guards: list[Any]) -> tuple[Var | None, str | None]:
     names = [var.name for var in variables]
     for guard in guards:
-        if not isinstance(guard, prim.Comparison) or guard.operator not in ("<=", "<"):
+        if not isinstance(guard, Comparison) or guard.operator not in ("<=", "<"):
             continue
         left, right = guard.left, guard.right
         if isinstance(right, Var) and right.name in names and isinstance(left, Var):
@@ -267,7 +271,7 @@ def _reductions(term: Any) -> list[Sum]:
             found.append(node)
         if isinstance(node, Forall | Exists | Sum):
             stack.extend(child for child in (node.body, node.guard) if child is not None)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, Term):
             for child in init_args(node):
                 stack.extend(child if isinstance(child, tuple) else (child,))
     return found
@@ -373,7 +377,7 @@ def domain_sum_scripts(statement: LeanStatement) -> list[str]:
         return []
     goal = statement.goal_term
     body = goal.body if isinstance(goal, Forall) else goal
-    if not isinstance(body, prim.Comparison) or body.operator != "==":
+    if not isinstance(body, Comparison) or body.operator != "==":
         return []
     with dialect(statement.mathlib):
         names, _, _, _, _ = _goal_intro(statement)
@@ -400,7 +404,7 @@ def domain_sum_scripts(statement: LeanStatement) -> list[str]:
                 "by checking membership after exchanging the two finite axes",
             ))
     additive = any(
-        isinstance(side, prim.Sum) and any(isinstance(child, Sum) for child in side.children)
+        isinstance(side, Add) and any(isinstance(child, Sum) for child in side.children)
         for side in (body.left, body.right)
     )
     if not (ld or rd or additive):
@@ -423,7 +427,7 @@ def domain_sum_scripts(statement: LeanStatement) -> list[str]:
 
 def _application(term: Any) -> tuple[str, tuple[Any, ...]] | None:
     """``term`` as one application of a variable, ``(name, arguments)``; or ``None``."""
-    if not isinstance(term, prim.Call | prim.Subscript):
+    if not isinstance(term, Call | Subscript):
         return None
     found = _applications(term)
     return found[0] if found else None
@@ -442,9 +446,9 @@ def _fiber(sum_term: Any, outer: Var) -> tuple[Any, tuple[Var, ...]] | None:
     if not isinstance(sum_term.guard, Comparison) or sum_term.guard.operator != "==":
         return None
     left, right = sum_term.guard.left, sum_term.guard.right
-    if isinstance(right, prim.Variable) and right.name == outer.name:
+    if isinstance(right, Var) and right.name == outer.name:
         mapped = left
-    elif isinstance(left, prim.Variable) and left.name == outer.name:
+    elif isinstance(left, Var) and left.name == outer.name:
         mapped = right
     else:
         return None
@@ -455,7 +459,7 @@ def _fiber(sum_term: Any, outer: Var) -> tuple[Any, tuple[Var, ...]] | None:
     if found is None:
         return None
     _name, arguments = found
-    names = [argument.name for argument in arguments if isinstance(argument, prim.Variable)]
+    names = [argument.name for argument in arguments if isinstance(argument, Var)]
     if len(names) != len(arguments) or sorted(names) != sorted(v.name for v in binders):
         return None
     mentioned = set(free_variables(sum_term.body)) | set(free_variables(mapped))
@@ -471,7 +475,7 @@ def _weighted_fiber(term: Any, outer: Var) -> tuple[Any, tuple[Var, ...]] | None
     ``i``: one factor of the product is a sum :func:`_fiber` reads, and the
     others, the weight, may mention ``i``. ``None`` for any other term.
     """
-    if not isinstance(term, prim.Product):
+    if not isinstance(term, Product):
         return None
     found = [fiber for fiber in (_fiber(child, outer) for child in term.children) if fiber]
     return found[0] if len(found) == 1 else None
@@ -521,7 +525,7 @@ def fiber_scripts(statement: LeanStatement) -> list[str]:
             if applied is None or len(applied[1]) != 1:
                 continue
             family, (argument,) = applied
-            if not (isinstance(argument, prim.Variable) and argument.name == outer.name):
+            if not (isinstance(argument, Var) and argument.name == outer.name):
                 continue
             hypotheses = zip(statement.hypotheses, statement.hypothesis_terms, strict=False)
             for (name, _), term in hypotheses:
@@ -537,7 +541,7 @@ def fiber_scripts(statement: LeanStatement) -> list[str]:
                 if defined is None or defined[0] != family or len(defined[1]) != 1:
                     continue
                 (index,) = defined[1]
-                if not (isinstance(index, prim.Variable) and index.name == var.name):
+                if not (isinstance(index, Var) and index.name == var.name):
                     continue
                 fiber = _fiber(eq.right, var)
                 if fiber is None:
@@ -604,7 +608,7 @@ def conjunction_scripts(statement: LeanStatement) -> list[str]:
     claim at ``j = 0``, ``1`` and ``2``, and ``ring`` proves each equation of
     reals but not the three at once.
     """
-    if not statement.mathlib or not isinstance(statement.goal_term, prim.LogicalAnd):
+    if not statement.mathlib or not isinstance(statement.goal_term, LogicalAnd):
         return []
     script = f"(repeat' apply And.intro) <;> ({_CONJUNCT_CLOSERS})"
     return [Script(script, "a conjunct at a time, by algebra")]
@@ -637,10 +641,10 @@ def _family_names(statement: LeanStatement) -> frozenset[str]:
 
 def _offset(argument: Any) -> tuple[str, int] | None:
     """``("a", 2)`` for the argument ``a + 2``, ``("a", 0)`` for ``a``, and ``None`` otherwise."""
-    if isinstance(argument, prim.Variable):
+    if isinstance(argument, Var):
         return argument.name, 0
-    if isinstance(argument, prim.Sum):
-        names = [child for child in argument.children if isinstance(child, prim.Variable)]
+    if isinstance(argument, Add):
+        names = [child for child in argument.children if isinstance(child, Var)]
         constants = [
             child
             for child in argument.children
@@ -679,7 +683,7 @@ def _steps(target: Var, goal: Forall, lemmas: list[Lemma]) -> list[int]:
 def _lowest_order(target: Var, guard: Any) -> int:
     lowest = 0
     for condition in conjuncts(guard):
-        if not isinstance(condition, prim.Comparison):
+        if not isinstance(condition, Comparison):
             continue
         left, operator, right = condition.left, condition.operator, condition.right
         if isinstance(right, Var) and right.name == target.name:
@@ -712,11 +716,11 @@ def _guard_excludes(guard: Any, target: Var, value: int) -> bool:
 
 
 def _divides(term: Any, names: set[str]) -> bool:
-    if isinstance(term, prim.Quotient) and free_variables(term.denominator) & names:
+    if isinstance(term, Quotient) and free_variables(term.denominator) & names:
         return True
     if isinstance(term, tuple):
         return any(_divides(item, names) for item in term)
-    if isinstance(term, prim.ExpressionNode):
+    if isinstance(term, Term):
         return any(_divides(child, names) for child in init_args(term))
     return False
 
@@ -739,7 +743,7 @@ def _family_plan(statement: LeanStatement) -> tuple[_FamilyGoal, list[Var]] | No
         return None
     goal = statement.goal_term
     if not isinstance(goal, Forall) or not (
-        isinstance(goal.body, prim.Comparison) and goal.body.operator == "=="
+        isinstance(goal.body, Comparison) and goal.body.operator == "=="
     ):
         return None
     families = _family_names(statement)
@@ -1161,12 +1165,12 @@ def tactic_ladder(
             goal = statement.goal_term
             if isinstance(goal, Exists):
                 ladder.append(_WITNESS)
-            if isinstance(goal, prim.Comparison) and goal.operator == "==":
+            if isinstance(goal, Comparison) and goal.operator == "==":
                 left = goal.left
                 if isinstance(left, Elementary) and left.function == "exp":
                     exp_log = statement.qualified("Complex.exp_log")
                     ladder.append(f"apply {exp_log}\n{_nonzero(statement)}")
-                if isinstance(left, prim.Product) and any(
+                if isinstance(left, Product) and any(
                     isinstance(child, Elementary) and child.function == "sqrt"
                     for child in left.children
                 ):
@@ -1223,7 +1227,7 @@ def _takes_parts(statement: LeanStatement) -> bool:
             return True
         if isinstance(node, Forall | Exists):
             return visit(node.body) or (node.guard is not None and visit(node.guard))
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, Term):
             return visit(init_args(node))
         return False
 

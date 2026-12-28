@@ -23,11 +23,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy
-import pymbolic.primitives as prim
 
 from lanky.faithful.runner import _ABSENT, _faithful_attr
 from lanky.prelude import LankyType
-from lanky.terms import BUILTIN_OVERRIDES, OpaqueFunction, code_reads
+from lanky.terms import BUILTIN_OVERRIDES, OpaqueFunction, Term, code_reads
 
 __all__ = [
     "COPY_ELEMENTS",
@@ -67,7 +66,7 @@ _UNCHANGING: tuple[type, ...] = (
     numpy.ufunc,
     re.Pattern,
     enum.Enum,
-    prim.ExpressionNode,
+    Term,
     LankyType,
     type,
     types.MethodDescriptorType,

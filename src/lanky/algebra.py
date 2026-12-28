@@ -24,11 +24,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky.ledger import Fact, Status
 from lanky.polynomials import Gauss, Poly, scalar
-from lanky.terms import Add, Comparison, Forall, LogicalAnd, Var, render
+from lanky.terms import Add, Comparison, Forall, LogicalAnd, Term, Var, render
 
 __all__ = [
     "ALGEBRA_CHECKER_VERSION",
@@ -73,7 +71,7 @@ def _eval_poly(poly: Poly, values: Mapping[str, Any]) -> Any:
     """Evaluate ``poly`` at ``values`` (either symbolic ``Var``/exprs or exact numbers)."""
     if not poly.terms:
         return 0
-    is_symbolic = any(isinstance(v, prim.ExpressionNode) for v in values.values())
+    is_symbolic = any(isinstance(v, Term) for v in values.values())
     if is_symbolic:
         return poly.to_expr(values)
     total: Any = 0
@@ -91,10 +89,10 @@ def _eval_poly(poly: Poly, values: Mapping[str, Any]) -> Any:
     return total
 
 
-def _var_name(var: str | prim.Variable) -> str:
+def _var_name(var: str | Var) -> str:
     if isinstance(var, str):
         return var
-    if isinstance(var, prim.Variable):
+    if isinstance(var, Var):
         return var.name
     raise TypeError(f"expected variable name or Var, got {var!r}")
 
@@ -124,10 +122,10 @@ def _sum_terms(parts: Sequence[Any], *, symbolic: bool) -> Any:
 def _diff_term(poly: Poly, binding: Mapping[str, Any], *, symbolic: bool) -> Any:
     """Evaluate ``poly`` keeping a lanky expression node when ``symbolic`` is True."""
     value = _eval_poly(poly, binding)
-    if symbolic and not isinstance(value, prim.ExpressionNode):
+    if symbolic and not isinstance(value, Term):
         return Add((value,))
     return value
-def _diff_poly_or_expr(expr: Any, var: str | prim.Variable, order: int) -> Any:
+def _diff_poly_or_expr(expr: Any, var: str | Var, order: int) -> Any:
     name = _var_name(var)
     if isinstance(expr, Poly):
         return expr.diff(name, order)
@@ -141,7 +139,7 @@ def _diff_poly_or_expr(expr: Any, var: str | prim.Variable, order: int) -> Any:
     return derived.to_expr(var_map)
 
 
-def diff(target: Any, var_or_axis: str | int | prim.Variable, order: int = 1) -> Any:
+def diff(target: Any, var_or_axis: str | int | Var, order: int = 1) -> Any:
     """Exact formal partial derivative of a polynomial, expression, or Python callable.
 
     - ``diff(poly_or_expr, x, order=1)`` differentiates a :class:`Poly` or symbolic
@@ -152,7 +150,7 @@ def diff(target: Any, var_or_axis: str | int | prim.Variable, order: int = 1) ->
     """
     if order < 0:
         raise ValueError(f"derivative order must be nonnegative, not {order}")
-    if callable(target) and not isinstance(target, Poly | prim.ExpressionNode):
+    if callable(target) and not isinstance(target, Poly | Term):
         if not isinstance(var_or_axis, int) or isinstance(var_or_axis, bool):
             raise TypeError(
                 f"diff(fn, axis, ...) expects an integer axis for a callable, got {var_or_axis!r}"
@@ -183,7 +181,7 @@ def grad(target: Any, *coords: Any) -> Any:
     are supplied, or evaluating at ``coords``) and on a ``Poly``/symbolic expression
     ``grad(expr, x, y, z)`` or ``grad(expr, (x, y, z))``.
     """
-    if callable(target) and not isinstance(target, Poly | prim.ExpressionNode):
+    if callable(target) and not isinstance(target, Poly | Term):
         if not coords:
             return lambda *xs: grad(target, *xs)
         pts = _unpack_coords(coords)
@@ -199,7 +197,7 @@ def grad(target: Any, *coords: Any) -> Any:
 
 def div(target: Any, *coords: Any) -> Any:
     """Exact polynomial divergence ``sum(∂u_i/∂x_i)`` of a vector field."""
-    if callable(target) and not isinstance(target, Poly | prim.ExpressionNode):
+    if callable(target) and not isinstance(target, Poly | Term):
         if not coords:
             return lambda *xs: div(target, *xs)
         pts = _unpack_coords(coords)
@@ -209,7 +207,7 @@ def div(target: Any, *coords: Any) -> Any:
                 f"div expects a vector field of length {len(pts)}, got {type(raw).__name__}"
             )
         binding = dict(zip(names, pts, strict=True))
-        symbolic = any(isinstance(v, prim.ExpressionNode) for v in pts)
+        symbolic = any(isinstance(v, Term) for v in pts)
         parts = [
             _eval_poly(scalar(comp).diff(name, 1), binding)
             for comp, name in zip(raw, names, strict=True)
@@ -233,7 +231,7 @@ def div(target: Any, *coords: Any) -> Any:
 
 def curl(target: Any, *coords: Any) -> Any:
     """Exact 3D polynomial curl ``(∂u_z/∂y - ∂u_y/∂z, ∂u_x/∂z - ∂u_z/∂x, ∂u_y/∂x - ∂u_x/∂y)``."""
-    if callable(target) and not isinstance(target, Poly | prim.ExpressionNode):
+    if callable(target) and not isinstance(target, Poly | Term):
         if not coords:
             return lambda *xs: curl(target, *xs)
         pts = _unpack_coords(coords)
@@ -245,7 +243,7 @@ def curl(target: Any, *coords: Any) -> Any:
         ux, uy, uz = (scalar(c) for c in raw)
         nx, ny, nz = names
         binding = dict(zip(names, pts, strict=True))
-        symbolic = any(isinstance(v, prim.ExpressionNode) for v in pts)
+        symbolic = any(isinstance(v, Term) for v in pts)
         return (
             _diff_term(uz.diff(ny, 1) - uy.diff(nz, 1), binding, symbolic=symbolic),
             _diff_term(ux.diff(nz, 1) - uz.diff(nx, 1), binding, symbolic=symbolic),
@@ -265,13 +263,13 @@ def curl(target: Any, *coords: Any) -> Any:
 
 def laplacian(target: Any, *coords: Any) -> Any:
     """Exact polynomial Laplacian ``sum(∂²f/∂x_i²)`` on a scalar or vector field."""
-    if callable(target) and not isinstance(target, Poly | prim.ExpressionNode):
+    if callable(target) and not isinstance(target, Poly | Term):
         if not coords:
             return lambda *xs: laplacian(target, *xs)
         pts = _unpack_coords(coords)
         names, raw = _trace_callable(target, len(pts))
         binding = dict(zip(names, pts, strict=True))
-        symbolic = any(isinstance(v, prim.ExpressionNode) for v in pts)
+        symbolic = any(isinstance(v, Term) for v in pts)
 
         def lap_one(expr: Any) -> Any:
             poly = scalar(expr)
@@ -359,7 +357,7 @@ class SignedPermutation:
             signs=tuple(s * other.signs[p] for p, s in zip(self.perm, self.signs, strict=True)),
         )
 
-    def apply_poly(self, poly: Poly, var_names: Sequence[str | prim.Variable]) -> Poly:
+    def apply_poly(self, poly: Poly, var_names: Sequence[str | Var]) -> Poly:
         """Pullback action ``(g · f)(x) = f(g · x)`` on a polynomial."""
         names = [_var_name(v) for v in var_names]
         if len(names) != self.dim:
@@ -402,12 +400,12 @@ class FiniteGroup:
         target = tuple(point)
         return tuple(g for g in self.elements if g.apply(target) == target)
 
-    def is_invariant(self, target: Any, *var_names: str | prim.Variable) -> bool:
+    def is_invariant(self, target: Any, *var_names: str | Var) -> bool:
         """Whether ``target`` (a ``Poly``, expression, or callable) is invariant under ``G``."""
         poly, names = _as_poly_and_names(target, var_names, self.dim)
         return all(g.apply_poly(poly, names) == poly for g in self.elements)
 
-    def orbit_average(self, target: Any, *var_names: str | prim.Variable) -> Poly:
+    def orbit_average(self, target: Any, *var_names: str | Var) -> Poly:
         """Exact Reynolds projection ``(1 / |G|) * sum(g · f for g in G)``."""
         poly, names = _as_poly_and_names(target, var_names, self.dim)
         total = Poly.total(g.apply_poly(poly, names) for g in self.elements)
@@ -415,9 +413,9 @@ class FiniteGroup:
 
 
 def _as_poly_and_names(
-    target: Any, var_names: tuple[str | prim.Variable, ...], dim: int
+    target: Any, var_names: tuple[str | Var, ...], dim: int
 ) -> tuple[Poly, tuple[str, ...]]:
-    if callable(target) and not isinstance(target, Poly | prim.ExpressionNode):
+    if callable(target) and not isinstance(target, Poly | Term):
         names = tuple(_var_name(v) for v in var_names) if var_names else tuple(
             f"x{i}" for i in range(dim)
         )
@@ -492,7 +490,7 @@ def walsh_hadamard_butterfly(q: Sequence[Any], dim: int) -> list[Any]:
     return current
 
 
-def parity_blocks(target: Any, *var_names: str | prim.Variable) -> dict[tuple[int, ...], Poly]:
+def parity_blocks(target: Any, *var_names: str | Var) -> dict[tuple[int, ...], Poly]:
     """Decompose a polynomial in ``d`` variables into its exact ``Z_2^d`` parity blocks.
 
     Each block ``sigma in {0, 1}^d`` collects all monomials whose exponent parity along
@@ -502,7 +500,7 @@ def parity_blocks(target: Any, *var_names: str | prim.Variable) -> dict[tuple[in
     names = tuple(_var_name(v) for v in var_names)
     if not names:
         raise ValueError("parity_blocks requires at least one variable name")
-    if callable(target) and not isinstance(target, Poly | prim.ExpressionNode):
+    if callable(target) and not isinstance(target, Poly | Term):
         poly = scalar(target(*(Var(n) for n in names)))
     else:
         poly = scalar(target)
