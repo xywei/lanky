@@ -6,6 +6,81 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-27
+
+### Added
+
+- **Optional strictly-lazy `pymbolic` interop bridge (`lanky.interop.pymbolic`, `lanky[pymbolic]`)** (#323):
+  - Added the PEP 562 lazy `lanky.interop` namespace (`list_bridges()`, `get_bridge()`)
+    and bidirectional `to_pymbolic()` / `from_pymbolic()` translators (`Untranslatable`,
+    `is_available()`, `pymbolic_module()`, `optional_pymbolic()`).
+  - Strictly lazy: `pymbolic` is never imported at module import time and is required
+    only when callers explicitly invoke the bridge (`pip install "lanky[pymbolic]"`).
+- **Public, backend-agnostic `ProofIR` & `ObligationIR` (`lanky.proof_ir`)** (#324):
+  - Added immutable, content-addressed, JSON-serializable proof and obligation types
+    (`Obligation`, `ProofNode`, `Justification`, `Certificate`, `Origin`, `EvidenceTier`,
+    `AlgebraicRewrite`, `AlgebraicIdentity`, `IntervalCert`, `LemmaRef`, `ExternalOracle`,
+    `AssertStep`, `ChainStep`, `ChainLink`, `CaseSplit`, `Induction`, `Discharge`, `Hole`)
+    with lossless serialization (`SCHEMA_VERSION`, `*_to_dict` / `*_from_dict`) and
+    lowering (`lower_proof_to_ir`, `obligation_from_claim`, `obligation_from_fact`,
+    `obligation_from_proof`, `obligation_to_term`).
+  - Enforced exact evidence-tier labels (`lean-proved`, `egraph-proved`,
+    `interval-proved`, `isl-decided`, `cas-checked`, `numerically-tested`, `refuted`)
+    at `Certificate` construction time, rejecting blanket `"verified"` labels.
+  - Wired peer oracles directly to `Obligation -> Certificate`:
+    `EGraphOracle.prove_obligation` (`egraph-proved`),
+    `IntervalOracle.prove_obligation` / `certify_rounding_obligation`
+    (`interval-proved` or `refuted`),
+    `KnownOracle.prove_obligation` (`lean-proved` from checked release receipts or
+    live Lean 4 kernel checking), and `LeanOracle.prove_obligation`
+    (`lean-proved`, `refuted`, or `declined`).
+- **E-graph & Interval $\to$ Lean 4 kernel-checked proof replay and `lanky export-lean`** (#325):
+  - Added `replay_certificate_in_lean`, `render_standalone_lean`, and
+    `export_lean_certificate` in `lanky.backends.lean.replay` plus the
+    `lanky export-lean` CLI verb to emit self-contained `.lean` files checkable
+    directly with `lean` or `lake build`.
+  - Replays `AlgebraicRewrite` certificates into step-by-step Lean 4 `calc` chains
+    and `IntervalCert` certificates into axis-aligned `by_cases` subdivision trees
+    with exact four-corner bilinear, square, division, and `abs` witnesses across
+    `core-int`, `core-rat` (zero Mathlib required), and `mathlib-real` dialects—with
+    zero `sorry`, zero custom `axiom`, and full `#print axioms` auditing.
+  - Upgrades certificates to `evidence_tier="lean-proved"` (with
+    `metadata["replayed_from"]`) strictly upon real Lean 4 kernel acceptance;
+    `check_in_lean=False` never inflates evidence tiers.
+- **Explicit partial-operation domain-guard extraction (`lanky.proof_ir.domain_guard_obligations`)** (#325):
+  - Extracts first-class `div-by-zero`, `sqrt-domain`, and `log-domain` side-condition
+    `Obligation` records while preserving `Nat`, `Fin[n]`, `Refined`, and nested
+    `Forall` guards.
+
+### Changed
+
+- **Native zero-`pymbolic`, plugin-extensible `TermIR` (`lanky.ir`)** (#322):
+  - Replaced `pymbolic.primitives` across `lanky` core with an immutable, slotted
+    pure-Python AST hierarchy rooted at `Term` (`ExprTerm`, `PropTerm`, `OpKind`,
+    `TermKey`, `.same()`, `structurally_equal()`, `children()`, `with_children()`,
+    `structural_key()`, `render_term()`, and native `LankyEvaluationMapper`),
+    supporting external plugin subclasses across visitors, folders, rewriters, and
+    `lanky.egraph`.
+  - Dropped `pymbolic` (and 6 transitive packages) from core dependencies, speeding
+    up `lanky.ir` cold import by ~7× while keeping `import lanky` under ~1 ms.
+  - Audited `TermIR` to remain lossless by construction: only safe associative
+    flattening is performed, with zero silent algebraic cancellations (`0 * (1 / x)`,
+    `x - x`, `(x / y) * y`, `abs(x) ** 2`, or float-to-rational coercion).
+- **Decoupled `lanky.proofs` from Lean 4** (#324):
+  - Relocated Lean-specific ring/relation tables and tactic emission (`compile_proof`,
+    `lower_proof_node_to_lean`) into `lanky.backends.lean.lower` and
+    `lanky.backends.lean.lower_emit`, keeping `lanky.proofs._compile_ir`,
+    `lanky.proofs._compile_emit`, and `lanky.proof_ir` free of Lean, SymPy, NumPy,
+    and `pymbolic` imports while maintaining the global `< 1,500` LOC ratchet.
+
+### Documentation
+
+- **Trust-boundary specification (`docs/trust-boundary.md`)** (#325):
+  - Documented Lanky's four-layer de Bruijn / LCF trust boundary (lossless `TermIR`,
+    minimal auditable statement printer & standalone `.lean` export, exact evidence
+    tiers & kernel-checked proof replay, and deterministic sort / partiality guards),
+    linked from `README.md` and `docs/source-map.md`.
+
 ## [0.13.0] - 2026-12-26
 
 ### Added
