@@ -36,6 +36,7 @@ from lanky.proof_ir.serde import (
 from lanky.proof_ir.types import (
     CERTIFICATE_STATUSES,
     EVIDENCE_TIERS,
+    ROUNDING_SCHEMES,
     AlgebraicIdentity,
     AlgebraicRewrite,
     AssertStep,
@@ -54,11 +55,13 @@ from lanky.proof_ir.types import (
     Obligation,
     Origin,
     ProofNode,
+    RoundingCert,
 )
 
 __all__ = [
     "CERTIFICATE_STATUSES",
     "EVIDENCE_TIERS",
+    "ROUNDING_SCHEMES",
     "SCHEMA_VERSION",
     "AlgebraicIdentity",
     "AlgebraicRewrite",
@@ -78,6 +81,7 @@ __all__ = [
     "Obligation",
     "Origin",
     "ProofNode",
+    "RoundingCert",
     "certificate_from_dict",
     "certificate_to_dict",
     "deserialize_domain",

@@ -24,6 +24,11 @@ from typing import TYPE_CHECKING, Any, Literal
 from lanky import mathlib as mathlib_mode
 from lanky.audit import audit_lines, refusal
 from lanky.backends.lean._replay_intervals import _emit_interval_tactic
+from lanky.backends.lean._replay_rounding import _emit_rounding_tactic
+from lanky.backends.lean._replay_transcendentals import (
+    _emit_transcendental_taylor_tactic,
+    _has_transcendental,
+)
 from lanky.backends.lean.printer import (
     ELABORATION_OPTIONS,
     UnsupportedTerm,
@@ -37,17 +42,20 @@ from lanky.ir.nodes import (
     Add,
     Comparison,
     Elementary,
+    Forall,
     LogicalAnd,
     LogicalNot,
     LogicalOr,
+    OpaqueCall,
     Power,
     Product,
     Quotient,
+    Subscript,
     Term,
     Var,
 )
 from lanky.ir.pretty import conjuncts, render
-from lanky.prelude import FinType, Refined, Sort
+from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.proof_ir.lower import obligation_to_term
 from lanky.proof_ir.types import (
     AlgebraicRewrite,
@@ -59,6 +67,7 @@ from lanky.proof_ir.types import (
     IntervalCert,
     Obligation,
     ProofNode,
+    RoundingCert,
 )
 
 if TYPE_CHECKING:
@@ -130,6 +139,12 @@ def _cert_has_non_integer_bounds(cert: Certificate) -> bool:
     return False
 
 
+def _cert_is_rounding(cert: Certificate) -> bool:
+    return isinstance(cert.proof, Discharge) and isinstance(
+        cert.proof.justification, RoundingCert
+    )
+
+
 def _select_dialect(
     obligation: Obligation, cert: Certificate, mathlib: bool | None
 ) -> DialectKind:
@@ -137,16 +152,21 @@ def _select_dialect(
         bool(mathlib) if mathlib is not None else (mathlib_mode.project_directory() is not None)
     )
     sort_names = {_sort_base_name(dom) for _, dom in obligation.params}
-    if "Complex" in sort_names:
-        if not use_mathlib:
+    has_transc = _has_transcendental(obligation.goal) or any(
+        _has_transcendental(h) for h in obligation.hypotheses
+    )
+    if "Complex" in sort_names or has_transc:
+        if mathlib is False:
             raise UnsupportedTerm(
-                "Complex certificate replay requires Mathlib (LANKY_LEAN_MATHLIB)"
+                "Complex or transcendental certificate replay requires Mathlib "
+                "(LANKY_LEAN_MATHLIB or mathlib=True)"
             )
         return "mathlib-real"
     if use_mathlib:
         return "mathlib-real"
     needs_rat = (
         "Real" in sort_names
+        or _cert_is_rounding(cert)
         or _term_needs_rational(obligation.goal)
         or any(_term_needs_rational(h) for h in obligation.hypotheses)
         or _cert_has_non_integer_bounds(cert)
@@ -173,6 +193,38 @@ def _fmt_int_exp(exp: Any) -> str:
     if isinstance(exp, int) and not isinstance(exp, bool) and exp >= 0:
         return str(exp)
     raise UnsupportedTerm(f"replay exponent must be a nonnegative integer literal, got {exp!r}")
+
+
+def _render_int_index(expr: Any) -> str:
+    """Render an integer index expression (for ``Subscript`` and ``Fin`` bounds)."""
+    if isinstance(expr, int) and not isinstance(expr, bool):
+        return f"({expr})" if expr < 0 else str(expr)
+    if isinstance(expr, Fraction) and expr.denominator == 1:
+        v = int(expr.numerator)
+        return f"({v})" if v < 0 else str(v)
+    if isinstance(expr, Var):
+        return lean_identifier(expr.name)
+    if isinstance(expr, Add):
+        if not expr.children:
+            return "0"
+        parts: list[str] = []
+        for idx, child in enumerate(expr.children):
+            neg = _as_negated(child)
+            if neg is not None:
+                inner = _render_int_index(neg)
+                parts.append(f"(-{inner})" if idx == 0 else f" - {inner}")
+            else:
+                inner = _render_int_index(child)
+                parts.append(inner if idx == 0 else f" + {inner}")
+        return f"({''.join(parts)})"
+    if isinstance(expr, Product):
+        if not expr.children:
+            return "1"
+        acc = _render_int_index(expr.children[0])
+        for child in expr.children[1:]:
+            acc = f"({acc} * {_render_int_index(child)})"
+        return acc
+    raise UnsupportedTerm(f"unsupported index expression {render(expr)} in Lean replay")
 
 
 def _render_term_dialect(expr: Any, dialect_kind: DialectKind) -> str:
@@ -226,6 +278,62 @@ def _render_term_dialect(expr: Any, dialect_kind: DialectKind) -> str:
             return f"|{inner}|"
         zero = _fmt_fraction(0, dialect_kind)
         return f"(if {zero} ≤ {inner} then {inner} else -{inner})"
+    if isinstance(expr, Elementary):
+        if dialect_kind != "mathlib-real":
+            raise UnsupportedTerm(
+                f"elementary function {expr.function!r} requires Mathlib dialect"
+            )
+        if expr.function not in ("exp", "log", "sqrt"):
+            raise UnsupportedTerm(f"unsupported elementary function {expr.function!r}")
+        inner = _render_term_dialect(expr.argument, dialect_kind)
+        return f"(Real.{expr.function} {inner})"
+    if isinstance(expr, OpaqueCall) and len(expr.arguments) == 1:
+        lean_name = getattr(expr.symbol, "lean_name", None)
+        if expr.symbol.name in ("sin", "cos") or lean_name in ("Real.sin", "Real.cos"):
+            if dialect_kind != "mathlib-real":
+                raise UnsupportedTerm(
+                    f"trigonometric function {expr.symbol.name!r} requires Mathlib dialect"
+                )
+            inner = _render_term_dialect(expr.arguments[0], dialect_kind)
+            fn_lean = lean_name or f"Real.{expr.symbol.name}"
+            return f"({fn_lean} {inner})"
+    if isinstance(expr, Subscript):
+        agg = _render_term_dialect(expr.aggregate, dialect_kind)
+        if isinstance(expr.index, tuple):
+            idxs = " ".join(_render_int_index(i) for i in expr.index)
+            return f"({agg} {idxs})"
+        return f"({agg} {_render_int_index(expr.index)})"
+    if isinstance(expr, Forall):
+        body = _render_term_dialect(expr.body, dialect_kind)
+        if expr.guard is not None:
+            for part in reversed(conjuncts(expr.guard)):
+                body = f"{_render_term_dialect(part, dialect_kind)} → {body}"
+        for var, dom in reversed(expr.binders):
+            vid = lean_identifier(var.name)
+            cur = dom
+            guards: list[str] = []
+            while isinstance(cur, Refined):
+                for p in cur.props:
+                    guards.extend(_render_term_dialect(c, dialect_kind) for c in conjuncts(p))
+                cur = cur.base
+            if isinstance(cur, FinType):
+                bnd = _render_int_index(cur.bound)
+                guards = [f"(0 : Int) ≤ {vid}", f"{vid} < {bnd}", *guards]
+                for g in reversed(guards):
+                    body = f"{g} → {body}"
+                body = f"∀ {vid} : Int, {body}"
+            elif isinstance(cur, Sort) and cur.name == "Nat":
+                guards = [f"(0 : Int) ≤ {vid}", *guards]
+                for g in reversed(guards):
+                    body = f"{g} → {body}"
+                body = f"∀ {vid} : Int, {body}"
+            elif isinstance(cur, Sort) and cur.name == "Int":
+                for g in reversed(guards):
+                    body = f"{g} → {body}"
+                body = f"∀ {vid} : Int, {body}"
+            else:
+                raise UnsupportedTerm(f"unsupported quantifier binder domain {dom!r} in replay")
+        return f"({body})"
     if isinstance(expr, Comparison):
         rel = _LEAN_REL.get(expr.operator)
         if rel is None:
@@ -304,22 +412,34 @@ def _build_theorem_header(
 
     for name, domain in obligation.params:
         ident = lean_identifier(name)
-        binders.append(f"({ident} : Rat)")
         cur = domain
         refined_props: list[Any] = []
         while isinstance(cur, Refined):
             refined_props = [*cur.props, *refined_props]
             cur = cur.base
-        if isinstance(cur, Sort) and cur.name == "Nat":
-            hyps.append((next_hyp(), f"(0 : Rat) ≤ {ident}"))
-        elif isinstance(cur, FinType):
-            bound_str = _render_term_dialect(cur.bound, "core-rat")
-            hyps.append((next_hyp(), f"(0 : Rat) ≤ {ident}"))
-            hyps.append((next_hyp(), f"{ident} < {bound_str}"))
-        elif isinstance(cur, Sort) and cur.name in ("Int", "Real"):
-            pass
+        if isinstance(cur, FnType):
+            dom_s = _sort_base_name(cur.domain)
+            cod_s = _sort_base_name(cur.codomain)
+            if dom_s in ("Nat", "Int") and cod_s == "Real":
+                binders.append(f"({ident} : Int → Rat)")
+            else:
+                raise UnsupportedTerm(
+                    f"core-rat replay does not support function domain {domain!r}"
+                )
         else:
-            raise UnsupportedTerm(f"core-rat replay does not support parameter domain {domain!r}")
+            binders.append(f"({ident} : Rat)")
+            if isinstance(cur, Sort) and cur.name == "Nat":
+                hyps.append((next_hyp(), f"(0 : Rat) ≤ {ident}"))
+            elif isinstance(cur, FinType):
+                bound_str = _render_term_dialect(cur.bound, "core-rat")
+                hyps.append((next_hyp(), f"(0 : Rat) ≤ {ident}"))
+                hyps.append((next_hyp(), f"{ident} < {bound_str}"))
+            elif isinstance(cur, Sort) and cur.name in ("Int", "Real"):
+                pass
+            else:
+                raise UnsupportedTerm(
+                    f"core-rat replay does not support parameter domain {domain!r}"
+                )
         for prop in refined_props:
             for part in conjuncts(prop):
                 hyps.append((next_hyp(), _render_term_dialect(part, "core-rat")))
@@ -614,6 +734,29 @@ def render_standalone_lean(
         return _assemble_standalone_lean(header, tactic, obligation, cert.evidence_tier)
 
     if cert.evidence_tier == EvidenceTier.INTERVAL_PROVED.value:
+        if isinstance(cert.proof, Discharge) and isinstance(
+            cert.proof.justification, RoundingCert
+        ):
+            tactic = _emit_rounding_tactic(
+                cert,
+                obligation,
+                header.dialect,
+                header.hyp_names,
+                _fmt_fraction,
+            )
+            return _assemble_standalone_lean(header, tactic, obligation, cert.evidence_tier)
+        if (
+            isinstance(cert.proof, Discharge)
+            and isinstance(cert.proof.justification, IntervalCert)
+            and cert.proof.justification.scheme == "transcendental-taylor"
+        ):
+            tactic = _emit_transcendental_taylor_tactic(
+                cert,
+                obligation,
+                header.dialect,
+                _render_term_dialect,
+            )
+            return _assemble_standalone_lean(header, tactic, obligation, cert.evidence_tier)
         tactic = _emit_interval_tactic(
             cert,
             obligation,
@@ -680,6 +823,25 @@ def replay_certificate_in_lean(
     active_session = session
     if active_session is None:
         project = mathlib_mode.project_directory() if dialect_kind == "mathlib-real" else None
+        if dialect_kind == "mathlib-real" and project is None:
+            return Certificate(
+                obligation_id=obligation.id,
+                status="declined",
+                evidence_tier=None,
+                proof=None,
+                counterexample=None,
+                backend="lean",
+                metadata={
+                    "obligation_digest": obligation.digest(),
+                    "replayed_from": cert.evidence_tier,
+                    "lean_dialect": dialect_kind,
+                    "lean_source": lean_source,
+                    "reason": (
+                        "Mathlib replay requires LANKY_LEAN_MATHLIB (set up via "
+                        "`python -m lanky.mathlib DIR`)"
+                    ),
+                },
+            )
         active_session = _shared_session(project)
         active_session.timeout = timeout
 
