@@ -395,11 +395,13 @@ def test_a_row_whose_citation_the_printer_restated_says_so_in_words() -> None:
 
 
 def test_a_multiplier_is_kept_and_read_back_as_the_same_term() -> None:
+    from lanky.terms import Term
+
     n, alpha, beta = Var("n"), Var("alpha"), Var("beta")
     terms = ((n - 1) / n * (-beta / alpha), Fraction(1, 3), -1, 2.5, alpha**2 * beta)
     again = hints.decode(json.loads(json.dumps(hints.encode(terms))))
-    assert [render(item) if hasattr(item, "mapper_method") else item for item in again] == [
-        render(item) if hasattr(item, "mapper_method") else item for item in terms
+    assert [render(item) if isinstance(item, Term) else item for item in again] == [
+        render(item) if isinstance(item, Term) else item for item in terms
     ]
     with pytest.raises(ValueError):
         hints.decode({"n": "os:system", "a": {"t": []}})

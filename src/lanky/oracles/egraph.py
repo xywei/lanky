@@ -113,13 +113,11 @@ def _extract_problem(
     term: Any,
 ) -> list[tuple[Expr, Expr, list[tuple[Expr, Expr]], bool]] | None:
     """Extract ``[(lhs, rhs, equational_hyps, uses_nat), ...]`` or ``None`` if outside fragment."""
-    import pymbolic.primitives as prim
-
     from lanky.egraph import from_term
     from lanky.prelude import Refined
-    from lanky.terms import Forall, conjuncts
+    from lanky.terms import Comparison, Forall, LogicalAnd, Term, conjuncts
 
-    if not isinstance(term, prim.ExpressionNode):
+    if not isinstance(term, Term):
         return None
 
     out: list[tuple[Expr, Expr, list[tuple[Expr, Expr]], bool]] = []
@@ -127,7 +125,7 @@ def _extract_problem(
     def _collect_hyps(props: Sequence[Any], allow_sub_neg: bool) -> list[tuple[Expr, Expr]]:
         hyps: list[tuple[Expr, Expr]] = []
         for prop in props:
-            if isinstance(prop, prim.Comparison) and prop.operator == "==":
+            if isinstance(prop, Comparison) and prop.operator == "==":
                 try:
                     hl = from_term(prop.left)
                     hr = from_term(prop.right)
@@ -157,11 +155,11 @@ def _extract_problem(
                 raw_props.extend(conjuncts(node.guard))
             next_hyps = [*hyps, *_collect_hyps(raw_props, allow_sub_neg=not local_nat)]
             return _walk(node.body, next_hyps, local_nat)
-        if isinstance(node, prim.LogicalAnd):
+        if isinstance(node, LogicalAnd):
             if not node.children:
                 return False
             return all(_walk(child, hyps, uses_nat) for child in node.children)
-        if isinstance(node, prim.Comparison) and node.operator == "==":
+        if isinstance(node, Comparison) and node.operator == "==":
             try:
                 lhs = from_term(node.left)
                 rhs = from_term(node.right)

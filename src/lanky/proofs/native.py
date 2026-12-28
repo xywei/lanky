@@ -147,8 +147,10 @@ def _domain_range(
         props += base.props
         base = base.base
     if isinstance(base, FinType):
+        from lanky.terms import Term
+
         size = base.bound
-        if hasattr(size, "mapper_method"):
+        if isinstance(size, Term):
             size = evaluate(size, dict(scope))
         return base, props, range(int(size))
     if isinstance(base, Sort) and base.name == "Nat":
@@ -585,9 +587,9 @@ def _number(value: Any) -> str:
             if real == 0:
                 return f"-{imaginary}" if imag < 0 else imaginary
             return f"{_number(Fraction(real))} {'-' if imag < 0 else '+'} {imaginary}"
-    if hasattr(value, "mapper_method"):
-        from lanky.terms import render
+    from lanky.terms import Term, render
 
+    if isinstance(value, Term):
         return render(value)
     return repr(value)
 
@@ -651,11 +653,11 @@ def _sides(node: ast.Assert, frame: Any) -> tuple[Any, Any, str] | None:
     path = frame.f_code.co_filename
 
     def evaluate_expr(expression: ast.expr) -> Any:
-        from lanky.terms import evaluate, exact_reading, free_names
+        from lanky.terms import Term, evaluate, exact_reading, free_names
 
         code = compile(ast.Expression(expression), path, "eval")
         found = eval(code, scope)  # noqa: S307 - user's own failing step re-evaluated
-        if hasattr(found, "mapper_method") and not free_names(found):
+        if isinstance(found, Term) and not free_names(found):
             with exact_reading():
                 found = evaluate(found, {})
         return found

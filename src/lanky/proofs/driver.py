@@ -15,7 +15,7 @@ from lanky.ledger import Fact, Ledger, Status
 from lanky.proofs.compile import Command, compile_proof
 from lanky.proofs.report import CLOSED_WITH_HOLES, Failure, failure_of, fix_for, read, verdict
 from lanky.proofs.trace import Proof, ProofError, _tree, trace_proof, written_lines
-from lanky.terms import Var
+from lanky.terms import Term, Var
 
 __all__ = [
     "Proof",
@@ -390,7 +390,7 @@ def _vacuity_questions(
                     if isinstance(val, FamilyValue):
                         own = {v.name for v in val.parameters}
                         needed |= set(free_variables(val.body)) - own
-                    elif hasattr(val, "mapper_method"):
+                    elif isinstance(val, Term):
                         needed |= set(free_variables(val))
             for cond in conditions:
                 needed |= set(free_variables(cond))
@@ -486,7 +486,7 @@ def _closed_under_sorts(needed: set[str], sorts: dict[str, Any]) -> set[str] | N
         while pending:
             sort = unrefined(pending.pop())
             if isinstance(sort, FinType):
-                if hasattr(sort.bound, "mapper_method"):
+                if isinstance(sort.bound, Term):
                     stack.extend(free_variables(sort.bound))
             elif isinstance(sort, FnType):
                 pending.extend((sort.domain, sort.codomain))

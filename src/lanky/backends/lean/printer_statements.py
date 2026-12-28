@@ -7,8 +7,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import fresh_name as _fresh
 from lanky.audit import audit_lines
 from lanky.backends.lean.printer_checks import check_applications
@@ -38,7 +36,7 @@ from lanky.backends.lean.printer_expr import (
     domain_guards,
 )
 from lanky.prelude import FnType
-from lanky.terms import Forall, Var, conjuncts, free_names
+from lanky.terms import Comparison, Forall, Term, Var, conjuncts, free_names
 
 # {{{ a term as a Lean theorem
 
@@ -335,7 +333,7 @@ def combination_norm(statement: LeanStatement) -> str:
 
 def is_plain_number(value: Any, number: int) -> bool:
     """Whether a multiplier is the plain number ``number``."""
-    return not isinstance(value, bool | prim.ExpressionNode) and value == number
+    return not isinstance(value, bool | Term) and value == number
 
 
 def hypothesis_names(fact: Any) -> tuple[str, ...] | None:
@@ -453,7 +451,7 @@ def sum_scripts(
 
     goal = statement.goal_term
     body = goal.body if isinstance(goal, Forall) else goal
-    if not (isinstance(body, prim.Comparison) and body.operator == "=="):
+    if not (isinstance(body, Comparison) and body.operator == "=="):
         return []
     with dialect(statement.mathlib):
         names, _, _, _, _ = _goal_intro(statement)

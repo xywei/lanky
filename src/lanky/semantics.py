@@ -5,12 +5,10 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import is_positive_literal as _is_positive_literal
 from lanky.mathlib import project_directory
 from lanky.prelude import FinType, FnType, Refined, Sort
-from lanky.terms import Exists, Forall, OpaqueCall, Sum
+from lanky.terms import Exists, FloorDiv, Forall, OpaqueCall, Quotient, Remainder, Sum
 from lanky.visitor import TermVisitor
 
 __all__ = [
@@ -129,7 +127,7 @@ def _is_nonzero_literal(expr: Any) -> bool:
 def divides_by_possible_zero(term: Any) -> bool:
     """Whether ``term`` has ``//`` or ``%`` with a divisor not known to be a nonzero literal."""
     return any(
-        isinstance(node, prim.FloorDiv | prim.Remainder)
+        isinstance(node, FloorDiv | Remainder)
         and not _is_nonzero_literal(node.denominator)
         for node in _walk(term)
     )
@@ -138,8 +136,8 @@ def divides_by_possible_zero(term: Any) -> bool:
 def truly_divides_by_possible_zero(term: Any) -> bool:
     """Whether ``term`` has ``/`` with a divisor not known to be a nonzero literal."""
     return any(
-        isinstance(node, prim.Quotient)
-        and not isinstance(node, prim.FloorDiv | prim.Remainder)
+        isinstance(node, Quotient)
+        and not isinstance(node, FloorDiv | Remainder)
         and not _is_nonzero_literal(node.denominator)
         for node in _walk(term)
     )

@@ -12,9 +12,19 @@ from contextvars import ContextVar
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky.visitor import TermVisitor, children
+
+_IR_NODES_CACHE: tuple[type, type, type, type, type, type] | None = None
+
+
+def _ir_nodes() -> tuple[type, type, type, type, type, type]:
+    """Return ``(Term, Var, Add, Product, Call, Subscript)`` lazily to keep imports acyclic."""
+    global _IR_NODES_CACHE
+    if _IR_NODES_CACHE is None:
+        from lanky.ir.nodes import Add, Call, Product, Subscript, Term, Var
+
+        _IR_NODES_CACHE = (Term, Var, Add, Product, Call, Subscript)
+    return _IR_NODES_CACHE
 
 __all__ = [
     "CONSTANT_KEY",
@@ -62,17 +72,18 @@ def unrefined(sort: Any) -> Any:
 
 def application_spine(expr: Any) -> tuple[str, tuple[Any, ...]] | None:
     """Return ``(family_name, arguments)`` for ``f(i)(j)`` or ``f[i, j]``, else ``None``."""
+    _term, var_cls, _add, _prod, call_cls, sub_cls = _ir_nodes()
     arguments: tuple[Any, ...] = ()
     node = expr
-    while isinstance(node, prim.Call | prim.Subscript):
-        if isinstance(node, prim.Call):
+    while isinstance(node, call_cls | sub_cls):
+        if isinstance(node, call_cls):
             arguments = (*node.parameters, *arguments)
             node = node.function
         else:
             index = node.index if isinstance(node.index, tuple) else (node.index,)
             arguments = (*index, *arguments)
             node = node.aggregate
-    if node is expr or not isinstance(node, prim.Variable) or not arguments:
+    if node is expr or not isinstance(node, var_cls) or not arguments:
         return None
     return node.name, arguments
 
@@ -189,18 +200,20 @@ def fresh_name(
 def negated_product(
     expr: Any,
     *,
-    product_cls: type[prim.Product] = prim.Product,
+    product_cls: type[Any] | None = None,
     allow_trailing: bool = False,
 ) -> Any:
     """Return ``t`` when ``expr`` is ``(-1) * t``, else ``None``."""
-    if not isinstance(expr, prim.Product) or len(expr.children) < 2:
+    _term, _var, _add, prod_cls, _call, _sub = _ir_nodes()
+    target_cls = prod_cls if product_cls is None else product_cls
+    if not isinstance(expr, prod_cls) or len(expr.children) < 2:
         return None
     first = expr.children[0]
     if (type(first) is int and first == -1) or (
         isinstance(first, numbers.Integral) and not isinstance(first, bool) and int(first) == -1
     ):
         rest = expr.children[1:]
-        return rest[0] if len(rest) == 1 else product_cls(rest)
+        return rest[0] if len(rest) == 1 else target_cls(rest)
     if allow_trailing and len(expr.children) == 2:
         second = expr.children[1]
         if (
@@ -249,9 +262,10 @@ def affine_form(
 
     zero: Any = _FRACTION_ZERO if rational else 0
     one: Any = _FRACTION_ONE if rational else 1
-    if isinstance(expr, prim.Variable):
+    _term, var_cls, add_cls, prod_cls, _call, _sub = _ir_nodes()
+    if isinstance(expr, var_cls):
         return {CONSTANT_KEY: zero, expr.name: one}
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, add_cls):
         total: dict[str, Any] = {CONSTANT_KEY: zero}
         for child in expr.children:
             part = affine_form(child, rational=rational, integral_fn=integral_fn)
@@ -260,7 +274,7 @@ def affine_form(
             for name, value in part.items():
                 total[name] = total.get(name, zero) + value
         return total
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, prod_cls):
         total = {CONSTANT_KEY: one}
         for child in expr.children:
             part = affine_form(child, rational=rational, integral_fn=integral_fn)
@@ -330,8 +344,8 @@ def shown_value(
     shown = getattr(value, "shown", None)
     if callable(shown):
         text = str(shown())
-    elif isinstance(value, prim.ExpressionNode) or hasattr(value, "mapper_method"):
-        from lanky.terms import render
+    elif isinstance(value, _ir_nodes()[0]):
+        from lanky.ir.pretty import render
 
         text = render(value)
     else:

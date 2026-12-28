@@ -23,7 +23,6 @@ from fractions import Fraction
 from pathlib import Path
 from typing import NoReturn
 
-import pymbolic.primitives as prim
 import pytest
 
 from conftest import claims
@@ -64,9 +63,12 @@ from lanky.semantics import (
 )
 from lanky.terms import (
     Abs,
+    Add,
+    Comparison,
     Elementary,
     Exists,
     Forall,
+    LogicalAnd,
     Product,
     Sum,
     UndefinedValue,
@@ -923,9 +925,9 @@ def test_a_sum_is_over_integers_whatever_types_its_bound_and_body() -> None:
 #: built node by node holds: false in Python and true read over ``Nat``, where
 #: ``1 - 2`` is ``0``. ``abs(-1) == 0`` is false, and so is ``-n == 0`` at
 #: ``n = 1``.
-_CLOSED_ABS = prim.Comparison(Abs(prim.Sum((1, -2))), "==", 0)
+_CLOSED_ABS = Comparison(Abs(Add((1, -2))), "==", 0)
 _CLOSED_BODY = Forall(
-    ((n, Nat),), prim.Comparison(Sum(((i, FinType(n)),), prim.Sum((1, -2))), "==", 0)
+    ((n, Nat),), Comparison(Sum(((i, FinType(n)),), Add((1, -2))), "==", 0)
 )
 
 
@@ -2305,8 +2307,8 @@ def test_a_sum_python_refutes_is_not_proved(mathlib_oracle: LeanOracle) -> None:
     for label, term in (
         ("literal_bound_true", Sum(((i, FinType(3)),), i - 1) == 0),
         ("numeral_body_true", Forall(((n, Nat),), Sum(((i, FinType(n)),), 1) == n)),
-        ("closed_abs_true", prim.Comparison(Abs(prim.Sum((1, -2))), "==", 1)),
-        ("closed_body_true", prim.Comparison(Sum(((i, FinType(3)),), prim.Sum((1, -2))), "==", -3)),
+        ("closed_abs_true", Comparison(Abs(Add((1, -2))), "==", 1)),
+        ("closed_body_true", Comparison(Sum(((i, FinType(3)),), Add((1, -2))), "==", -3)),
     ):
         fact = Fact(id=label, kind="claim", statement=label, term=term)
         proved = mathlib_oracle.establish(fact)
@@ -2853,7 +2855,7 @@ def _recurrence_part(sign: int = -1):
         Forall(
             ((R, table), (a, Int), (b, Int)),
             R(a + 2)(b) == sign * R(a)(b + 2),
-            prim.LogicalAnd((stores, a >= 0, b >= 0)),
+            LogicalAnd((stores, a >= 0, b >= 0)),
         ),
         Hints(instances=(Instance(0, (a + 2, b)),)),
         mathlib=True,
@@ -2888,7 +2890,7 @@ def test_mathlib_applies_a_theorem_a_hypothesis_is(mathlib_oracle: LeanOracle) -
     copies = Forall(((a, Nat), (b, Nat)), R(a)(b) == c(a)(b), (a < 2) & (a + b <= p))
     goal = Forall(((a, Nat), (b, Nat)), R(a)(b) == D(a)(b), (a < 2) & (a + b <= p))
     theorem_term = Forall(
-        ((p, Nat), (c, table), (D, table), (R, table)), goal, prim.LogicalAnd((stored, copies))
+        ((p, Nat), (c, table), (D, table), (R, table)), goal, LogicalAnd((stored, copies))
     )
 
     def applied(claim):
@@ -2898,7 +2900,7 @@ def test_mathlib_applies_a_theorem_a_hypothesis_is(mathlib_oracle: LeanOracle) -
             Forall(
                 ((p, Nat), (c, table), (R, table)),
                 Forall(((D, table),), claim, stored),
-                prim.LogicalAnd((theorem_term, copies)),
+                LogicalAnd((theorem_term, copies)),
             ),
             Hints(applications=(Application(0, (("p", p), ("c", c), ("R", R))),)),
             mathlib=True,

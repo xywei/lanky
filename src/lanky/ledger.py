@@ -664,12 +664,12 @@ def _failed_step(proof: dict) -> str:
 
 def sides(term: Any, point: Any) -> str:
     """The two sides of a claim at the point that breaks it, where it applies a function."""
-    import pymbolic.primitives as prim
-
     from lanky.terms import (
+        Comparison,
         Elementary,
         Forall,
         OpaqueCall,
+        Term,
         evaluate,
         exact_reading,
         free_variables,
@@ -678,14 +678,14 @@ def sides(term: Any, point: Any) -> str:
     from lanky.terms import render as shown
 
     goal = term.body if isinstance(term, Forall) else term
-    if not isinstance(goal, prim.Comparison) or not isinstance(point, dict):
+    if not isinstance(goal, Comparison) or not isinstance(point, dict):
         return ""
 
     def applied(node: Any) -> bool:
         if isinstance(node, tuple):
             return any(map(applied, node))
         return isinstance(node, Elementary | OpaqueCall) or (
-            isinstance(node, prim.ExpressionNode) and applied(init_args(node))
+            isinstance(node, Term) and applied(init_args(node))
         )
 
     if not applied(goal):

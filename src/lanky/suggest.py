@@ -7,8 +7,6 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import (
     application_spine_or_empty as _spine,
 )
@@ -22,11 +20,18 @@ from lanky.induction import substitute
 from lanky.prelude import FinType, FnType, Sort
 from lanky.terms import (
     Abs,
+    Add,
+    Call,
+    Comparison,
     Elementary,
     Exists,
     Forall,
     OpaqueCall,
+    OpKind,
+    Product,
+    Subscript,
     Sum,
+    Term,
     Var,
     conjuncts,
     free_variables,
@@ -155,7 +160,7 @@ _RELATIONS = ("==", "<=", "<", ">=", ">")
 def _patterns(entry: Any) -> list[_Pattern]:
     """The sides of a fact worth matching: each with a function in it."""
     goal = getattr(entry, "goal", None)
-    if not isinstance(goal, prim.Comparison) or goal.operator not in _RELATIONS:
+    if not isinstance(goal, Comparison) or goal.operator not in _RELATIONS:
         return []
     variables = tuple(getattr(entry, "variables", ()))
     left, right, relation = goal.left, goal.right, goal.operator
@@ -180,7 +185,7 @@ def _any_sum(side: Any, sorts: dict[str, Any]) -> bool:
     if not isinstance(side, Sum) or side.guard is not None or len(side.binders) != 1:
         return False
     (var, domain), body = side.binders[0], side.body
-    if not (isinstance(domain, FinType) and isinstance(domain.bound, prim.Variable)):
+    if not (isinstance(domain, FinType) and isinstance(domain.bound, Var)):
         return False
     if domain.bound.name not in sorts:
         return False
@@ -188,7 +193,7 @@ def _any_sum(side: Any, sorts: dict[str, Any]) -> bool:
     return (
         family in sorts
         and len(arguments) == 1
-        and isinstance(arguments[0], prim.Variable)
+        and isinstance(arguments[0], Var)
         and arguments[0].name == var.name
     )
 
@@ -250,7 +255,7 @@ class _SubtermsCollector(TermVisitor[None]):
     visit_Subscript = _visit_application
 
     def generic_visit(self, node: Any) -> None:
-        if not isinstance(node, prim.ExpressionNode):
+        if not isinstance(node, Term):
             return
         self.out.append((node, self.scope))
         super().generic_visit(node)
@@ -324,35 +329,35 @@ class _Match:
         inside, the binder of the claim's sum it stands for; ``scope`` gives
         the type of every name of the claim in scope there.
         """
-        if isinstance(pattern, Var | prim.Variable):
+        if isinstance(pattern, Var | Var):
             name = pattern.name
             if name in bound:
-                if isinstance(term, prim.Variable) and term.name == bound[name]:
+                if isinstance(term, Var) and term.name == bound[name]:
                     yield binding
                 return
             if name in self.sorts and not isinstance(_unrefined(self.sorts[name]), FnType):
                 yield from self._bind(name, term, binding, bound, scope)
                 return
-            if isinstance(term, prim.Variable) and term.name == name:
+            if isinstance(term, Var) and term.name == name:
                 yield binding
             return
         if _is_number(pattern):
             yield from self._number(pattern, term, binding, bound, scope)
             return
-        if isinstance(pattern, prim.Call | prim.Subscript):
+        if isinstance(pattern, Call | Subscript):
             yield from self._application(pattern, term, binding, bound, scope)
             return
         if isinstance(pattern, Sum):
             yield from self._sum(pattern, term, binding, bound, scope)
             return
-        if isinstance(pattern, prim.Sum | prim.Product):
+        if isinstance(pattern, Add | Product):
             yield from self._operands(pattern, term, binding, bound, scope)
             return
-        if not isinstance(pattern, prim.ExpressionNode) or not isinstance(
-            term, prim.ExpressionNode
-        ):
+        if not isinstance(pattern, Term) or not isinstance(term, Term):
             return
-        if pattern.mapper_method != term.mapper_method:
+        if pattern.op != term.op or (
+            pattern.op is OpKind.CUSTOM and type(pattern) is not type(term)
+        ):
             return
         if isinstance(pattern, Elementary) and pattern.function != term.function:
             return
@@ -361,7 +366,7 @@ class _Match:
                 pairs = list(zip(pattern.arguments, term.arguments, strict=True))
                 yield from self._all(pairs, binding, bound, scope)
             return
-        if isinstance(pattern, prim.Comparison) and pattern.operator != term.operator:
+        if isinstance(pattern, Comparison) and pattern.operator != term.operator:
             return
         p_kids, t_kids = children(pattern), children(term)
         if len(p_kids) != len(t_kids):
@@ -438,8 +443,8 @@ class _Match:
         """A family of the fact applied: at its own binders, a function; else as written."""
         family, arguments = _spine(pattern)
         if family is None or family not in self.sorts:
-            if isinstance(term, prim.ExpressionNode) and term.mapper_method == (
-                pattern.mapper_method
+            if isinstance(term, Term) and term.op == pattern.op and (
+                pattern.op is not OpKind.CUSTOM or type(pattern) is type(term)
             ):
                 p_kids, t_kids = children(pattern), children(term)
                 if len(p_kids) == len(t_kids):
@@ -451,7 +456,7 @@ class _Match:
                     )
             return
         names = [
-            bound.get(argument.name) if isinstance(argument, prim.Variable) else None
+            bound.get(argument.name) if isinstance(argument, Var) else None
             for argument in arguments
         ]
         if all(names) and len(set(names)) == len(names):
@@ -571,16 +576,16 @@ class _Match:
             yield extended
         if matched or not isinstance(term, int) or isinstance(term, bool):
             return
-        if isinstance(pattern, prim.Sum) and len(pattern.children) == 2:
+        if isinstance(pattern, Add) and len(pattern.children) == 2:
             variable, offset = pattern.children
             if isinstance(variable, int):
                 variable, offset = offset, variable
-            if isinstance(offset, int) and isinstance(variable, prim.Variable):
+            if isinstance(offset, int) and isinstance(variable, Var):
                 yield from self._match(variable, term - offset, binding.copy(), bound, scope)
 
     def _operands(
         self,
-        pattern: prim.Sum | prim.Product,
+        pattern: Add | Product,
         term: Any,
         binding: _Binding,
         bound: dict[str, str],
@@ -592,8 +597,8 @@ class _Match:
         claim's, as their sum or product: ``c * sum(...)`` fits ``2 * x *
         sum(...)``.
         """
-        if not isinstance(term, prim.ExpressionNode) or term.mapper_method != (
-            pattern.mapper_method
+        if not isinstance(term, Term) or term.op != pattern.op or (
+            pattern.op is OpKind.CUSTOM and type(pattern) is not type(term)
         ):
             return
         mine, theirs = list(pattern.children), list(term.children)
@@ -609,7 +614,7 @@ class _Match:
         # one variable of the fact takes up what the others leave
         for position, absorber in enumerate(mine):
             if not (
-                isinstance(absorber, prim.Variable)
+                isinstance(absorber, Var)
                 and absorber.name in self.sorts
                 and absorber.name not in bound
             ):

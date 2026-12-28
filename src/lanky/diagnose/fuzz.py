@@ -7,8 +7,6 @@ from collections.abc import Iterator, Mapping, Sequence
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import unrefined
 from lanky.diagnose.core import (
     _COMPLEX_BOUNDARIES,
@@ -38,7 +36,7 @@ from lanky.diagnose.core import (
 from lanky.diagnose.shrink import _shrink_context
 from lanky.intervals import ComplexValue
 from lanky.prelude import FinType, FnType, Sort
-from lanky.terms import Undecided, evaluate, exact_reading, render, truth_value
+from lanky.terms import Term, Undecided, evaluate, exact_reading, render, truth_value
 from lanky.testing import (
     MAX_NAT,
     REJECTION_FACTOR,
@@ -360,7 +358,7 @@ def _diagnose_term(
     shrink_steps_limit: int = 500,
 ) -> ClaimDiagnosis:
     """Core boundary fuzzer + delta shrinker + failure attributor on a raw term."""
-    if not variables and not hypotheses and not isinstance(goal, prim.ExpressionNode):
+    if not variables and not hypotheses and not isinstance(goal, Term):
         holds = bool(truth_value(goal, goal))
         if holds:
             return ClaimDiagnosis(

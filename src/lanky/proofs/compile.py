@@ -6,8 +6,6 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import fresh_name
 from lanky._term_ops import unrefined as _unrefined
 from lanky.audit import audit_lines
@@ -79,6 +77,7 @@ from lanky.terms import (
     Comparison,
     Forall,
     LogicalAnd,
+    Power,
     Var,
     conjuncts,
 )
@@ -424,7 +423,7 @@ def shift_lines(
     facts: Sequence[Any],
     scope: _Scope,
     *,
-    _pows: Callable[[Any], Sequence[prim.Power]] = _powers,
+    _pows: Callable[[Any], Sequence[Power]] = _powers,
 ) -> list[str]:
     """Emit ``pow_succ``/``pow_add`` rewrites aligning goal powers with shifted fact exponents."""
     if not scope.mathlib:
@@ -432,7 +431,7 @@ def shift_lines(
     goal_powers = [
         p
         for p in _pows(goal)
-        if isinstance(p.exponent, prim.Variable) and p.exponent.name in scope.types
+        if isinstance(p.exponent, Var) and p.exponent.name in scope.types
     ]
     if not goal_powers:
         return []
@@ -552,7 +551,7 @@ class _Compiler(_CompilerEmitMixin):
         self._hint_cache = hints.HintCache(hints.default_hint_dir())
         self._shape_cache: dict[int, list[Shape]] = {}
         self._denom_cache: dict[int, tuple[Any, tuple[Any, ...]]] = {}
-        self._power_cache: dict[int, tuple[Any, tuple[prim.Power, ...]]] = {}
+        self._power_cache: dict[int, tuple[Any, tuple[Power, ...]]] = {}
         self._cyclic_cache: dict[int, tuple[Any, bool]] = {}
         self._norm_str: str | None = None
         self._cleared_str: str | None = None
@@ -569,7 +568,7 @@ class _Compiler(_CompilerEmitMixin):
         self._denom_cache[key] = (term, res)
         return res
 
-    def _powers_cached(self, term: Any) -> tuple[prim.Power, ...]:
+    def _powers_cached(self, term: Any) -> tuple[Power, ...]:
         key = id(term)
         hit = self._power_cache.get(key)
         if hit is not None and hit[0] is term:

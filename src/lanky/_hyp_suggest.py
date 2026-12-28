@@ -14,8 +14,6 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import (
     application_spine_or_empty as _application_spine,
 )
@@ -29,10 +27,19 @@ from lanky.ledger import Fact, Status
 from lanky.prelude import FinType, FnType, Refined, Sort, SumType
 from lanky.terms import (
     Abs,
+    Add,
+    Comparison,
     Elementary,
     Exists,
+    FloorDiv,
     Forall,
+    LogicalAnd,
+    Power,
+    Product,
+    Quotient,
+    Remainder,
     Sum,
+    Term,
     Var,
     conjuncts,
     free_variables,
@@ -331,7 +338,7 @@ def _candidates(fact: Fact) -> Iterator[tuple[Any, ...]]:
             except Exception:  # noqa: BLE001 - a text for the reader, and no hypothesis
                 continue
             if (
-                isinstance(prop, prim.ExpressionNode)
+                isinstance(prop, Term)
                 and free_variables(prop) <= set(names)
                 # the claim itself, as its own hypothesis, mends every claim
                 and not any(structurally_equal(prop, goal) for goal in goals)
@@ -356,7 +363,7 @@ def _mends(fact: Fact, props: Sequence[Any], refuted: bool) -> str:
     variables = [(var.name, sort) for var, sort in fact.term.binders]
     hypotheses = [*conjuncts(fact.term.guard), *props]
     if not refuted:
-        guard = hypotheses[0] if len(hypotheses) == 1 else prim.LogicalAnd(tuple(hypotheses))
+        guard = hypotheses[0] if len(hypotheses) == 1 else LogicalAnd(tuple(hypotheses))
         assumed = replace(fact, term=Forall(fact.term.binders, fact.term.body, guard))
         oracle = PolynomialOracle()
         decided = oracle.establish(assumed) if oracle.can_establish(assumed) else None
@@ -476,11 +483,11 @@ class _KnownFacts:
         if isinstance(prop, Forall):
             self._absorb_prop(prop.body)
             return
-        if isinstance(prop, prim.LogicalAnd):
+        if isinstance(prop, LogicalAnd):
             for child in prop.children:
                 self._absorb_prop(child)
             return
-        if not isinstance(prop, prim.Comparison):
+        if not isinstance(prop, Comparison):
             return
         left, op, right = prop.left, prop.operator, prop.right
         if op == ">":
@@ -676,7 +683,7 @@ def _suggest_nonzero_divisors(
 ) -> None:
     """Suggest ``d != 0`` guards for divisions/remainders whose divisor may be zero."""
     for node in _walk_nodes(term):
-        if not isinstance(node, prim.FloorDiv | prim.Remainder | prim.Quotient):
+        if not isinstance(node, FloorDiv | Remainder | Quotient):
             continue
         denom = node.denominator
         if known.is_nonzero(denom):
@@ -684,10 +691,10 @@ def _suggest_nonzero_divisors(
         d_str = render(denom)
         expr_vars = tuple(sorted(free_variables(denom)))
         refine_hint = ""
-        if isinstance(denom, prim.Variable) and denom.name in scope:
+        if isinstance(denom, Var) and denom.name in scope:
             sort_str = _format_sort(scope[denom.name])
             refine_hint = f", or refine `{denom.name}: {sort_str} & ({d_str} != 0)`"
-        h_name = f"h_{denom.name}_nonzero" if isinstance(denom, prim.Variable) else "h_nonzero"
+        h_name = f"h_{denom.name}_nonzero" if isinstance(denom, Var) else "h_nonzero"
         add(
             HypothesisSuggestion(
                 kind="nonzero_divisor",
@@ -756,7 +763,7 @@ def _suggest_family_access_bounds(
                 continue
 
             # Case C: Indexing by scalar variable `i` or affine `i + k`
-            if isinstance(arg, prim.Variable) and arg.name in scope:
+            if isinstance(arg, Var) and arg.name in scope:
                 var_sort = _unrefined(scope[arg.name])
                 if isinstance(var_sort, Sort) and var_sort.name == "Int":
                     if not (known.is_nonneg(arg) and known.is_lt(arg, bound)):
@@ -774,13 +781,13 @@ def _collect_comparison_demands(
     scope: Mapping[str, Any],
     known: _KnownFacts,
     add: Any,
-) -> tuple[dict[str, Any], dict[str, tuple[Any, Any]], list[prim.Comparison]]:
+) -> tuple[dict[str, Any], dict[str, tuple[Any, Any]], list[Comparison]]:
     demanded_nonneg: dict[str, Any] = {}
     demanded_upper: dict[str, tuple[Any, Any]] = {}
-    other_comparisons: list[prim.Comparison] = []
+    other_comparisons: list[Comparison] = []
 
     for part in conjuncts(goal):
-        if not isinstance(part, prim.Comparison):
+        if not isinstance(part, Comparison):
             continue
         left, op, right = part.left, part.operator, part.right
         if op == ">":
@@ -838,7 +845,7 @@ def _collect_comparison_demands(
                 if not known.is_lt(left, bound_expr):
                     demanded_upper[render(left)] = (left, bound_expr)
                 continue
-            other_comparisons.append(prim.Comparison(left, op, right))
+            other_comparisons.append(Comparison(left, op, right))
             continue
 
         if op == "!=" and (_is_zero_lit(left) or _is_zero_lit(right)):
@@ -863,7 +870,7 @@ def _collect_comparison_demands(
 def _emit_demanded_bounds(
     demanded_nonneg: Mapping[str, Any],
     demanded_upper: Mapping[str, tuple[Any, Any]],
-    other_comparisons: Sequence[prim.Comparison],
+    other_comparisons: Sequence[Comparison],
     scope: Mapping[str, Any],
     known: _KnownFacts,
     add: Any,
@@ -875,7 +882,7 @@ def _emit_demanded_bounds(
             _emit_unbounded_index_family(fam, expr, bound, scope, add)
             handled_nonneg.add(expr_str)
             continue
-        if isinstance(expr, prim.Variable) and expr.name in scope:
+        if isinstance(expr, Var) and expr.name in scope:
             vsort = _unrefined(scope[expr.name])
             if isinstance(vsort, Sort) and vsort.name == "Int":
                 _emit_unbounded_scalar_index(expr.name, bound, scope, add)
@@ -885,7 +892,7 @@ def _emit_demanded_bounds(
                 _emit_upper_bound(expr, bound, scope, add)
                 handled_nonneg.add(expr_str)
                 continue
-        if isinstance(expr, prim.Variable) and isinstance(bound, prim.Variable):
+        if isinstance(expr, Var) and isinstance(bound, Var):
             _emit_range_ordering(expr, bound, strict=True, add=add)
         else:
             _emit_upper_bound(expr, bound, scope, add)
@@ -912,7 +919,7 @@ def _emit_demanded_bounds(
                     )
                 )
                 continue
-        if isinstance(expr, prim.Variable) and expr.name in scope:
+        if isinstance(expr, Var) and expr.name in scope:
             vsort = _unrefined(scope[expr.name])
             if isinstance(vsort, Sort) and vsort.name == "Int":
                 add(
@@ -1086,7 +1093,7 @@ def _emit_upper_bound(
     expr_str = render(expr)
     bound_str = render(bound)
     vars_involved = tuple(sorted(free_variables(expr) | free_variables(bound)))
-    if isinstance(expr, prim.Variable) and expr.name in scope:
+    if isinstance(expr, Var) and expr.name in scope:
         vsort = _unrefined(scope[expr.name])
         if isinstance(vsort, Sort) and vsort.name == "Nat":
             add(
@@ -1155,9 +1162,9 @@ def _emit_positivity(
     ctx_suffix = f" ({context})" if context else ""
     if min_value == 1:
         expr_str = f"{t_str} > 0"
-        h_name = f"h_{target.name}_pos" if isinstance(target, prim.Variable) else "h_pos"
+        h_name = f"h_{target.name}_pos" if isinstance(target, Var) else "h_pos"
         refine = ""
-        if isinstance(target, prim.Variable) and target.name in scope:
+        if isinstance(target, Var) and target.name in scope:
             sort_str = _format_sort(scope[target.name])
             refine = f" / refine `{target.name}: {sort_str} & ({t_str} > 0)`"
         add(
@@ -1174,7 +1181,7 @@ def _emit_positivity(
         )
     else:
         expr_str = f"{t_str} >= {min_value}"
-        h_name = f"h_{target.name}" if isinstance(target, prim.Variable) else "h_min"
+        h_name = f"h_{target.name}" if isinstance(target, Var) else "h_min"
         add(
             HypothesisSuggestion(
                 kind="positivity",
@@ -1230,7 +1237,7 @@ def _is_zero_lit(expr: Any) -> bool:
 
 def _is_scalar_order_operand(expr: Any) -> bool:
     """Whether ``expr`` is a simple scalar/affine bound (not a family application or sum)."""
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         return True
     name, _offset = _var_plus_const(expr)
     return name is not None
@@ -1238,20 +1245,20 @@ def _is_scalar_order_operand(expr: Any) -> bool:
 
 def _var_plus_const(expr: Any) -> tuple[str | None, int]:
     """Recognize ``v`` or ``v + c`` / ``v - c`` for a variable ``v`` and integer ``c``."""
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         return expr.name, 0
-    if isinstance(expr, prim.Sum) and len(expr.children) == 2:
+    if isinstance(expr, Add) and len(expr.children) == 2:
         a, b = expr.children
-        if isinstance(a, prim.Variable) and (val := _int_literal(b)) is not None:
+        if isinstance(a, Var) and (val := _int_literal(b)) is not None:
             return a.name, val
-        if isinstance(b, prim.Variable) and (val := _int_literal(a)) is not None:
+        if isinstance(b, Var) and (val := _int_literal(a)) is not None:
             return b.name, val
     return None, 0
 
 
 def _difference_pair(expr: Any) -> tuple[Any, Any] | None:
     """Recognize ``b - a`` (pymbolic ``Sum((b, Product((-1, a))))``) -> ``(b, a)``."""
-    if not isinstance(expr, prim.Sum) or len(expr.children) != 2:
+    if not isinstance(expr, Add) or len(expr.children) != 2:
         return None
     c0, c1 = expr.children
     neg0 = _negated(c0)
@@ -1265,7 +1272,7 @@ def _difference_pair(expr: Any) -> tuple[Any, Any] | None:
 
 def _negated(expr: Any) -> Any | None:
     """Return ``x`` if ``expr`` is ``-x`` (``Product((-1, x))``), else ``None``."""
-    if isinstance(expr, prim.Product) and len(expr.children) == 2:
+    if isinstance(expr, Product) and len(expr.children) == 2:
         return negated_product(expr, allow_trailing=True)
     return None
 
@@ -1275,7 +1282,7 @@ def _goal_comparison_texts(goal: Any) -> set[str]:
     flip = {"<": ">", ">": "<", "<=": ">=", ">=": "<=", "==": "==", "!=": "!="}
     texts: set[str] = set()
     for part in conjuncts(goal):
-        if not isinstance(part, prim.Comparison):
+        if not isinstance(part, Comparison):
             continue
         l_str, r_str = render(part.left), render(part.right)
         texts.add(f"{l_str} {part.operator} {r_str}")
@@ -1287,11 +1294,11 @@ def _even_power_base(expr: Any) -> Any | None:
     """Return ``b`` when ``expr`` is ``b * b``, ``b ** (2k)`` (``k >= 1``), or ``abs_(b)``."""
     if isinstance(expr, Abs):
         return expr.operand
-    if isinstance(expr, prim.Product) and len(expr.children) == 2:
+    if isinstance(expr, Product) and len(expr.children) == 2:
         a, b = expr.children
         if structurally_equal(a, b):
             return a
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, Power):
         exp_val = _int_literal(expr.exponent)
         if exp_val is not None and exp_val >= 2 and exp_val % 2 == 0:
             return expr.base
@@ -1305,7 +1312,7 @@ def _emit_nonzero_for_positive_square(
     add: Any,
 ) -> None:
     """For ``b * b > 0`` / ``b**2 > 0`` / ``abs_(b) > 0``, suggest ``b != 0`` (or ``b > 0``)."""
-    if isinstance(base, prim.Variable) and base.name in scope:
+    if isinstance(base, Var) and base.name in scope:
         vsort = _unrefined(scope[base.name])
         if isinstance(vsort, Sort) and vsort.name == "Nat":
             _emit_positivity(base, scope, add, context=f"for `{render(part)}`")
@@ -1313,10 +1320,10 @@ def _emit_nonzero_for_positive_square(
     b_str = render(base)
     vars_involved = tuple(sorted(free_variables(base)))
     refine = ""
-    if isinstance(base, prim.Variable) and base.name in scope:
+    if isinstance(base, Var) and base.name in scope:
         sort_str = _format_sort(scope[base.name])
         refine = f" / refine `{base.name}: {sort_str} & ({b_str} != 0)`"
-    h_name = f"h_{base.name}_nonzero" if isinstance(base, prim.Variable) else "h_nonzero"
+    h_name = f"h_{base.name}_nonzero" if isinstance(base, Var) else "h_nonzero"
     add(
         HypothesisSuggestion(
             kind="nonzero_divisor",

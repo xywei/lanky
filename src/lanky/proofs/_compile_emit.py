@@ -7,8 +7,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky.citations import Citation
 from lanky.induction import substitute
 from lanky.matching import FamilyValue, implied, instantiate
@@ -49,7 +47,17 @@ from lanky.proofs.trace import (
     TracedChain,
     shown,
 )
-from lanky.terms import Add, Comparison, Forall, Var, conjuncts, render
+from lanky.terms import (
+    Add,
+    Comparison,
+    Forall,
+    LogicalAnd,
+    LogicalNot,
+    LogicalOr,
+    Var,
+    conjuncts,
+    render,
+)
 
 _ORIGINAL_COMBINATION = "LANKY_ORIGINAL_COMBINATION"
 
@@ -566,7 +574,7 @@ class _CompilerEmitMixin:
             )
             pieces.append((self._discharge(condition, context), origin))
         body = instantiate(shape.body, at_eff) if at_eff else shape.body
-        parts = conjuncts(body) if isinstance(body, prim.LogicalAnd) else (body,)
+        parts = conjuncts(body) if isinstance(body, LogicalAnd) else (body,)
         names = [self.names.numbered("f") for _ in parts]
         instances = [
             Instance(citation, part, values, _subst(piece, context.pins), name)
@@ -655,7 +663,7 @@ class _CompilerEmitMixin:
     def _is_simple_int_atom(self, term: Any) -> bool:
         if isinstance(term, int) and not isinstance(term, bool):
             return True
-        if isinstance(term, prim.Variable):
+        if isinstance(term, Var):
             sort = self.types.get(term.name)
             return sort is not None and integer_sort(sort)
         return False
@@ -664,7 +672,7 @@ class _CompilerEmitMixin:
         del context
         if condition is not None:
             if (
-                isinstance(condition, prim.Comparison)
+                isinstance(condition, Comparison)
                 and self._is_simple_int_atom(condition.left)
                 and self._is_simple_int_atom(condition.right)
             ):
@@ -718,11 +726,11 @@ class _CompilerEmitMixin:
 
 
     def _integer(self, condition: Any) -> bool:
-        if isinstance(condition, prim.LogicalAnd | prim.LogicalOr):
+        if isinstance(condition, LogicalAnd | LogicalOr):
             return all(self._integer(child) for child in condition.children)
-        if isinstance(condition, prim.LogicalNot):
+        if isinstance(condition, LogicalNot):
             return self._integer(condition.child)
-        if not isinstance(condition, prim.Comparison):
+        if not isinstance(condition, Comparison):
             return False
         try:
             kind = self._number_type(
@@ -880,10 +888,10 @@ class _CompilerEmitMixin:
                 negative = (
                     term.right.name
                     if param.kind == "domain"
-                    and isinstance(term, prim.Comparison)
+                    and isinstance(term, Comparison)
                     and term.operator == "<="
                     and _is_zero(term.left)
-                    and isinstance(term.right, prim.Variable)
+                    and isinstance(term.right, Var)
                     else None
                 )
                 if guards_pinned is None:
@@ -919,12 +927,12 @@ class _CompilerEmitMixin:
     # {{{ the step
 
     def _multipliers(self, claim: Any, instances: Sequence[Instance]) -> tuple[Any, ...] | None:
-        if not (isinstance(claim, prim.Comparison) and claim.operator == "=="):
+        if not (isinstance(claim, Comparison) and claim.operator == "=="):
             return None
         equations = [
             idx
             for idx, inst in enumerate(instances)
-            if isinstance(inst.body, prim.Comparison) and inst.body.operator == "=="
+            if isinstance(inst.body, Comparison) and inst.body.operator == "=="
         ]
         if not equations:
             return None

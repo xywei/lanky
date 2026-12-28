@@ -7,7 +7,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pymbolic.primitives as prim
 import pytest
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "lanky"
@@ -237,7 +236,7 @@ def test_terms_facade_preserves_all_public_and_private_symbols() -> None:
     node_classes = [
         obj
         for obj in vars(terms).values()
-        if isinstance(obj, type) and issubclass(obj, prim.ExpressionNode)
+        if isinstance(obj, type) and issubclass(obj, terms.Term)
     ]
     assert len(node_classes) >= 27
     for cls in node_classes:

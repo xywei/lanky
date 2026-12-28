@@ -8,8 +8,6 @@ from fractions import Fraction
 from numbers import Integral
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import affine_int, application_spine, negated_product, unrefined
 from lanky.diagnose.core import (
     ArithSafetyReport,
@@ -23,12 +21,18 @@ from lanky.diagnose.fuzz import _diagnose_term
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
     Abs,
+    Add,
     Comparison,
     Exists,
     Extremum,
+    FloorDiv,
     Forall,
     LogicalAnd,
     LogicalNot,
+    LogicalOr,
+    Product,
+    Quotient,
+    Remainder,
     Sum,
     Var,
     conjuncts,
@@ -53,8 +57,8 @@ def _is_nonzero_literal(expr: Any) -> bool:
     return False
 
 
-def _split_sum_terms(node: prim.Sum) -> tuple[list[Any], list[Any]]:
-    """Split an ``Add``/``prim.Sum`` node into positive terms and subtracted magnitudes."""
+def _split_sum_terms(node: Add) -> tuple[list[Any], list[Any]]:
+    """Split an ``Add``/``Add`` node into positive terms and subtracted magnitudes."""
     pos: list[Any] = []
     neg: list[Any] = []
     for child in node.children:
@@ -71,7 +75,7 @@ def _split_sum_terms(node: prim.Sum) -> tuple[list[Any], list[Any]]:
             if unneg is not None:
                 neg.append(unneg)
             elif (
-                isinstance(child, prim.Product)
+                isinstance(child, Product)
                 and len(child.children) >= 2
                 and isinstance(child.children[0], Integral)
                 and not isinstance(child.children[0], bool)
@@ -79,8 +83,8 @@ def _split_sum_terms(node: prim.Sum) -> tuple[list[Any], list[Any]]:
             ):
                 coeff = -int(child.children[0])
                 rest = child.children[1:]
-                mag = rest[0] if len(rest) == 1 else prim.Product(rest)
-                neg.append(mag if coeff == 1 else prim.Product((coeff, mag)))
+                mag = rest[0] if len(rest) == 1 else Product(rest)
+                neg.append(mag if coeff == 1 else Product((coeff, mag)))
             else:
                 pos.append(child)
     return pos, neg
@@ -100,7 +104,7 @@ def _is_symmetric_abs_diff(node: Extremum) -> bool:
     if node.function != "max" or len(node.arguments) != 2:
         return False
     left, right = node.arguments
-    if isinstance(left, prim.Sum) and isinstance(right, prim.Sum):
+    if isinstance(left, Add) and isinstance(right, Add):
         lp, ln = _split_sum_terms(left)
         rp, rn = _split_sum_terms(right)
         if lp and ln and rp and rn:
@@ -163,7 +167,7 @@ class _IsNatExprVisitor(TermVisitor[bool]):
     visit_Remainder = _visit_all_children
     visit_Extremum = _visit_all_children
 
-    def visit_Add(self, node: prim.Sum) -> bool:
+    def visit_Add(self, node: Add) -> bool:
         pos, neg = _split_sum_terms(node)
         return all(self.visit(c) for c in pos) and all(self.visit(c) for c in neg)
 
@@ -193,7 +197,7 @@ def _conjoin_terms(props: Sequence[Any]) -> Any:
 
 
 def _disjuncts(expr: Any) -> list[Any]:
-    if isinstance(expr, prim.LogicalOr):
+    if isinstance(expr, LogicalOr):
         out: list[Any] = []
         for child in expr.children:
             out.extend(_disjuncts(child))
@@ -204,7 +208,7 @@ def _disjuncts(expr: Any) -> list[Any]:
 def _contains_divisor(expr: Any, divisor: Any) -> bool:
     """Whether ``expr`` divides/modulos by an expression structurally equal to ``divisor``."""
     return any(
-        isinstance(node, prim.FloorDiv | prim.Remainder | prim.Quotient)
+        isinstance(node, FloorDiv | Remainder | Quotient)
         and structurally_equal(node.denominator, divisor)
         for node in walk_terms(expr)
     )
@@ -361,7 +365,7 @@ def arith_safety_obligations(claim_fn: Claim) -> list[SafetyObligation]:
             return
 
         # Logical disjunction: each branch may assume the negation of sibling branches
-        if isinstance(node, prim.LogicalOr):
+        if isinstance(node, LogicalOr):
             branches = _disjuncts(node)
             for b_idx, branch in enumerate(branches):
                 neg_others = [LogicalNot(other) for k, other in enumerate(branches) if k != b_idx]
@@ -376,7 +380,7 @@ def arith_safety_obligations(claim_fn: Claim) -> list[SafetyObligation]:
             return
 
         # Logical conjunction: inside a disjunction branch, earlier conjuncts guard later ones
-        if isinstance(node, prim.LogicalAnd):
+        if isinstance(node, LogicalAnd):
             parts = list(conjuncts(node))
             branch_guards = list(path_guards)
             for part in parts:
@@ -404,7 +408,7 @@ def arith_safety_obligations(claim_fn: Claim) -> list[SafetyObligation]:
             return
 
         # Division / remainder by zero
-        if isinstance(node, prim.FloorDiv | prim.Remainder | prim.Quotient):
+        if isinstance(node, FloorDiv | Remainder | Quotient):
             den = node.denominator
             if not _is_nonzero_literal(den):
                 filtered_hyps = [h for h in active_hyps if not _contains_divisor(h, den)]
@@ -444,7 +448,7 @@ def arith_safety_obligations(claim_fn: Claim) -> list[SafetyObligation]:
                         )
                 elif isinstance(dom, Sort) and dom.name == "Nat":
                     if not _is_nat_expr(idx_arg, env) or (
-                        isinstance(idx_arg, prim.Sum) and bool(_split_sum_terms(idx_arg)[1])
+                        isinstance(idx_arg, Add) and bool(_split_sum_terms(idx_arg)[1])
                     ):
                         filtered_hyps = [h for h in active_hyps if not _contains_node(h, node)]
                         record(
@@ -461,7 +465,7 @@ def arith_safety_obligations(claim_fn: Claim) -> list[SafetyObligation]:
             return
 
         # Nat subtraction underflow: a - b where both a and b are Nat expressions
-        if isinstance(node, prim.Sum):
+        if isinstance(node, Add):
             pos, neg = _split_sum_terms(node)
             if not skip_top_sub and neg:
                 if all(_is_nat_expr(c, env) for c in pos) and all(

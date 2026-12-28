@@ -14,8 +14,6 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import (
     CONSTANT_KEY as _CONSTANT,
 )
@@ -37,10 +35,16 @@ from lanky._term_ops import (
 from lanky.induction import Lemma, substitute, substitute_domain
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
+    Add,
     Comparison,
     Exists,
     Forall,
+    LogicalAnd,
+    LogicalNot,
+    OpKind,
+    Product,
     Sum,
+    Term,
     Var,
     init_args,
     lift,
@@ -132,7 +136,7 @@ def higher_order_value(
     """Bind a family applied to distinct bound variables ``arguments`` to ``target``."""
     names: list[str] = []
     for argument in arguments:
-        if not isinstance(argument, prim.Variable) or argument.name not in bound:
+        if not isinstance(argument, Var) or argument.name not in bound:
             return None
         names.append(bound[argument.name])
     if len(set(names)) != len(names):
@@ -204,7 +208,7 @@ def solve_index(
         if coefficient != 1:
             return None
         value = target - _term(rest) if not _zero(rest) else target
-        return {**sigma, name: lift(value) if isinstance(value, prim.ExpressionNode) else value}
+        return {**sigma, name: lift(value) if isinstance(value, Term) else value}
     difference = dict(target_form)
     for key, value in rest.items():
         difference[key] = difference.get(key, Fraction(0)) - value
@@ -237,8 +241,8 @@ def same(left: Any, right: Any) -> bool:
         )
     if isinstance(left, Forall | Exists | Sum) or isinstance(right, Forall | Exists | Sum):
         return type(left) is type(right) and _same_binding(left, right)
-    if isinstance(left, prim.ExpressionNode) and isinstance(right, prim.ExpressionNode):
-        if left.mapper_method != right.mapper_method:
+    if isinstance(left, Term) and isinstance(right, Term):
+        if left.op != right.op or (left.op is OpKind.CUSTOM and type(left) is not type(right)):
             return False
         first_args, second_args = init_args(left), init_args(right)
         return _same_parts(first_args, second_args)
@@ -314,7 +318,7 @@ def _same_parts(left: Any, right: Any) -> bool:
         return len(left) == len(right) and all(
             _same_parts(a, b) for a, b in zip(left, right, strict=True)
         )
-    if isinstance(left, prim.ExpressionNode) or isinstance(right, prim.ExpressionNode):
+    if isinstance(left, Term) or isinstance(right, Term):
         return same(left, right)
     return structurally_equal(left, right)
 
@@ -376,7 +380,7 @@ def kind_fits(sort: Any, term: Any, types: Mapping[str, Any]) -> bool:
         if isinstance(term, FamilyValue):
             inner, codomain = family_scope(base, term, types)
             return kind_fits(codomain, term.body, inner)
-        return isinstance(term, prim.Variable)
+        return isinstance(term, Var)
     if isinstance(term, FamilyValue) or isinstance(term, bool):
         return False
     try:
@@ -415,19 +419,19 @@ def match(
 ) -> Iterator[dict[str, Any]]:
     """Yield every assignment extending ``sigma`` that matches ``pattern`` to ``target``."""
     bound = bound or {}
-    if isinstance(pattern, prim.Variable) and pattern.name in bound:
-        if isinstance(target, prim.Variable) and target.name == bound[pattern.name]:
+    if isinstance(pattern, Var) and pattern.name in bound:
+        if isinstance(target, Var) and target.name == bound[pattern.name]:
             yield dict(sigma)
         return
-    if isinstance(pattern, prim.Variable) and pattern.name in unknowns:
+    if isinstance(pattern, Var) and pattern.name in unknowns:
         yield from _bind(pattern.name, target, unknowns, sigma, types, local)
         return
     spine = _spine(pattern)
     if spine is not None:
         yield from _match_application(spine, target, unknowns, sigma, types, bound, local)
         return
-    if isinstance(pattern, prim.Comparison):
-        if not isinstance(target, prim.Comparison):
+    if isinstance(pattern, Comparison):
+        if not isinstance(target, Comparison):
             return
         if pattern.operator == target.operator:
             for found in match(pattern.left, target.left, unknowns, sigma, types, bound, local):
@@ -440,12 +444,12 @@ def match(
     if isinstance(pattern, Forall | Exists | Sum):
         yield from _match_binding(pattern, target, unknowns, sigma, types, bound, local)
         return
-    if isinstance(pattern, prim.Sum | prim.Product):
+    if isinstance(pattern, Add | Product):
         yield from _match_operands(pattern, target, unknowns, sigma, types, bound, local)
         return
-    if isinstance(pattern, prim.ExpressionNode):
-        if not isinstance(target, prim.ExpressionNode) or pattern.mapper_method != (
-            target.mapper_method
+    if isinstance(pattern, Term):
+        if not isinstance(target, Term) or pattern.op != target.op or (
+            pattern.op is OpKind.CUSTOM and type(pattern) is not type(target)
         ):
             return
         yield from _match_sequence(
@@ -516,7 +520,7 @@ def _match_application(
         target_spine = _spine(target)
         if target_spine is not None:
             name, values = target_spine
-            fits_value = value is None or (isinstance(value, prim.Variable) and value.name == name)
+            fits_value = value is None or (isinstance(value, Var) and value.name == name)
             if fits_value and len(values) == len(arguments) and name not in local:
                 extended = {**sigma, head: Var(name)}
                 for found in _match_indices(
@@ -559,7 +563,7 @@ def _match_indices(
                 argument = substitute(argument, {key: Var(item) for key, item in bound.items()})
                 widened: list[dict[str, Any]] = []
                 for each in current:
-                    if isinstance(argument, prim.Variable) and argument.name in unknowns:
+                    if isinstance(argument, Var) and argument.name in unknowns:
                         widened.extend(_bind(argument.name, value, unknowns, each, types, local))
                         continue
                     solved = solve_index(argument, value, unknowns, each)
@@ -637,7 +641,7 @@ def _match_operands(
     local: frozenset[str],
 ) -> Iterator[dict[str, Any]]:
     """A sum or a product against one of the same kind and length, in each order of its operands."""
-    kind = prim.Sum if isinstance(pattern, prim.Sum) else prim.Product
+    kind = Add if isinstance(pattern, Add) else Product
     if not isinstance(target, kind) or len(target.children) != len(pattern.children):
         return
     for count, order in enumerate(itertools.permutations(target.children)):
@@ -717,7 +721,7 @@ def _match_domain(
         if not isinstance(target, FinType):
             return
         argument = substitute(pattern.bound, {key: Var(item) for key, item in bound.items()})
-        if isinstance(argument, prim.Variable) and argument.name in unknowns:
+        if isinstance(argument, Var) and argument.name in unknowns:
             yield from _bind(argument.name, target.bound, unknowns, sigma, types, local)
             return
         solved = solve_index(argument, target.bound, unknowns, sigma)
@@ -819,8 +823,8 @@ def _patterns(lemma: Lemma, types: Mapping[str, Any]) -> list[Any]:
         if _names(application) & unknowns:
             out.append(application)
     for side in _sides(lemma.equation):
-        if isinstance(side, prim.ExpressionNode) and _names(side) & unknowns:
-            if not isinstance(side, prim.Variable):
+        if isinstance(side, Term) and _names(side) & unknowns:
+            if not isinstance(side, Var):
                 out.append(side)
     return out
 
@@ -878,7 +882,7 @@ def _key(value: Any) -> str:
     """A value as text, to sort points by."""
     if isinstance(value, FamilyValue):
         return value.shown()
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, Term):
         return render(value)
     return repr(value)
 
@@ -897,7 +901,7 @@ def fits(
     return any(
         any(same(side, other) for other in present)
         for side in _sides(instance)
-        if isinstance(side, prim.ExpressionNode)
+        if isinstance(side, Term)
     )
 
 
@@ -916,7 +920,7 @@ def touches(
 
 def _sides(comparison: Any) -> tuple[Any, ...]:
     """The two sides of a comparison; none for a fact that is no comparison."""
-    if isinstance(comparison, prim.Comparison):
+    if isinstance(comparison, Comparison):
         return (comparison.left, comparison.right)
     return ()
 
@@ -931,11 +935,11 @@ def _both_sides(
     """
     values = dict(zip((var.name for var, _ in lemma.binders), point, strict=True))
     instance = instantiate(lemma.equation, values)
-    if not isinstance(instance, prim.Comparison):
+    if not isinstance(instance, Comparison):
         return False
     present = [subterm for subterm, _ in _subterms_of(terms)]
     return all(
-        not isinstance(side, prim.ExpressionNode) or any(same(side, other) for other in present)
+        not isinstance(side, Term) or any(same(side, other) for other in present)
         for side in (instance.left, instance.right)
     )
 
@@ -999,7 +1003,7 @@ def _refuted(
     values = dict(zip((var.name for var, _ in lemma.binders), point, strict=True))
     for guard in lemma.guards:
         here = instantiate(guard, values)
-        if isinstance(here, prim.Comparison) and here.operator in _NEGATED:
+        if isinstance(here, Comparison) and here.operator in _NEGATED:
             negation = Comparison(here.left, _NEGATED[here.operator], here.right)
             if implied(negation, facts, types) is True:
                 return True
@@ -1050,14 +1054,14 @@ def _negate(form: Mapping[str, Fraction]) -> dict[str, Fraction]:
 
 def _nonnegative(prop: Any) -> list[dict[str, Fraction]]:
     """Convert an integer comparison or conjunction into affine forms ``>= 0``."""
-    if isinstance(prop, prim.LogicalNot) and isinstance(prop.child, prim.Comparison):
+    if isinstance(prop, LogicalNot) and isinstance(prop.child, Comparison):
         flipped = _NEGATED.get(prop.child.operator)
         if flipped is None:
             return []
         prop = Comparison(prop.child.left, flipped, prop.child.right)
-    if isinstance(prop, prim.LogicalAnd):
+    if isinstance(prop, LogicalAnd):
         return [form for child in prop.children for form in _nonnegative(child)]
-    if not isinstance(prop, prim.Comparison):
+    if not isinstance(prop, Comparison):
         return []
     left, right = _affine(prop.left), _affine(prop.right)
     if left is None or right is None:
@@ -1107,12 +1111,12 @@ def implied(guard: Any, facts: Sequence[Any], types: Mapping[str, Any]) -> bool 
     for fact in facts:
         if structurally_equal(fact, guard):
             return True
-    if isinstance(guard, prim.LogicalAnd):
+    if isinstance(guard, LogicalAnd):
         answers = [implied(child, facts, types) for child in guard.children]
         if any(answer is False for answer in answers):
             return False
         return True if all(answers) else None
-    if not isinstance(guard, prim.Comparison):
+    if not isinstance(guard, Comparison):
         return None
     left, right = _affine(guard.left), _affine(guard.right)
     if left is None or right is None:
@@ -1155,11 +1159,11 @@ def _known(facts: Sequence[Any], types: Mapping[str, Any]) -> list[dict[str, Fra
 
 def _disequality(fact: Any) -> dict[str, Fraction] | None:
     """``left - right`` of a fact that says two integers differ, ``a != b`` or ``not (a == b)``."""
-    if isinstance(fact, prim.LogicalNot) and isinstance(fact.child, prim.Comparison):
+    if isinstance(fact, LogicalNot) and isinstance(fact.child, Comparison):
         if fact.child.operator != "==":
             return None
         fact = fact.child
-    elif not (isinstance(fact, prim.Comparison) and fact.operator == "!="):
+    elif not (isinstance(fact, Comparison) and fact.operator == "!="):
         return None
     left, right = _affine(fact.left), _affine(fact.right)
     if left is None or right is None:

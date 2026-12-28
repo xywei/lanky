@@ -7,27 +7,35 @@ import random
 import sys
 from contextlib import closing
 
-import pymbolic.primitives as prim
 import pytest
 
 import lanky
 from lanky.prelude import Complex, Fin, Fn, Int, Nat, Real, Refined
 from lanky.terms import (
     Abs,
+    Add,
+    BitwiseXor,
     BuiltinName,
     Comparison,
     Exists,
+    FloorDiv,
     Forall,
     LankyEvaluationMapper,
+    LogicalAnd,
+    LogicalNot,
+    LogicalOr,
     MixedDomains,
     OpenPoint,
     Polarity,
     Power,
     Product,
     PropositionMixin,
+    Quotient,
+    Remainder,
     Scope,
     Sum,
     SymbolicBoolError,
+    Term,
     Undecided,
     UndefinedValue,
     Var,
@@ -90,7 +98,7 @@ def test_a_comparison_of_an_xor_or_a_shift_is_a_term_not_a_bool() -> None:
     assert evaluate((n ^ 1) == 0, {"n": 2}) is False
     assert evaluate((n << 2) > 5, {"n": 2}) is True
     assert evaluate((8 >> n) != 2, {"n": 2}) is False
-    assert structurally_equal(n ^ 1, prim.BitwiseXor((Var("n"), 1)))
+    assert structurally_equal(n ^ 1, BitwiseXor((Var("n"), 1)))
 
 
 def test_python_abs_of_a_term_is_lankys_abs() -> None:
@@ -592,11 +600,11 @@ def test_all_and_any_over_a_concrete_domain_join_the_terms_they_are_given() -> N
     """
     f, n, x = Var("f"), Var("n"), Var("x")
     joined = forall(x > k for k in range(3))
-    assert structurally_equal(joined, prim.LogicalAnd((x > 0, x > 1, x > 2)))
+    assert structurally_equal(joined, LogicalAnd((x > 0, x > 1, x > 2)))
     assert evaluate(joined, {"x": 3}) is True
     assert evaluate(joined, {"x": 2}) is False
     some = exists(x > k for k in Fin[3])
-    assert structurally_equal(some, prim.LogicalOr((x > 0, x > 1, x > 2)))
+    assert structurally_equal(some, LogicalOr((x > 0, x > 1, x > 2)))
     assert evaluate(some, {"x": 1}) is True
     assert evaluate(some, {"x": 0}) is False
     # a single term is itself, and a concrete value settles what it can
@@ -608,7 +616,7 @@ def test_all_and_any_over_a_concrete_domain_join_the_terms_they_are_given() -> N
     assert exists(x > k for k in range(0)) is False
     # a term that is a number is held as it is, and has no truth value there
     numbers = forall(f(k) for k in range(2))
-    assert structurally_equal(numbers, prim.LogicalAnd((f(0), f(1))))
+    assert structurally_equal(numbers, LogicalAnd((f(0), f(1))))
     with pytest.raises(TypeError, match="not a truth value"):
         evaluate(numbers, {"f": Table([0, 1], name="f")})
     # the body can carry a condition the guard could not
@@ -830,7 +838,7 @@ def test_a_builtin_name_is_a_variable_that_calls_the_builtin() -> None:
     """
     scope = Scope()
     assert isinstance(scope["min"], BuiltinName)
-    assert isinstance(scope["float"], prim.Variable)
+    assert isinstance(scope["float"], Var)
     assert structurally_equal(scope["float"], Var("float"))
     assert not isinstance(scope["n"], BuiltinName)
     assert scope["min"] is scope["min"]
@@ -1272,16 +1280,16 @@ class _Statements:
             return Var(rng.choice(scope))
         a, b = self.value(scope, depth - 1), self.value(scope, depth - 1)
         if kind == "sum":
-            return prim.Sum((a, b))
+            return Add((a, b))
         if kind == "product":
-            return prim.Product((a, b))
+            return Product((a, b))
         if kind == "quotient":
-            return prim.FloorDiv(a, b)
-        return prim.Remainder(a, b)
+            return FloorDiv(a, b)
+        return Remainder(a, b)
 
     def comparison(self, scope):
         operator = self.rng.choice(["<", "<=", "==", "!=", ">", ">="])
-        return prim.Comparison(self.value(scope, 1), operator, self.value(scope, 1))
+        return Comparison(self.value(scope, 1), operator, self.value(scope, 1))
 
     def domain(self, scope, name):
         rng = self.rng
@@ -1290,7 +1298,7 @@ class _Statements:
         else:
             v = Var(rng.choice(scope))
             bound = rng.choice(
-                [rng.randint(0, 3), prim.Sum((v, 1)), prim.FloorDiv(6, v), prim.Remainder(5, v)]
+                [rng.randint(0, 3), Add((v, 1)), FloorDiv(6, v), Remainder(5, v)]
             )
             domain = Fin[bound]
         if rng.random() < 0.3:
@@ -1319,9 +1327,9 @@ class _Statements:
         if kind == "quantifier":
             return self.quantifier(scope, depth)
         if kind == "not":
-            return prim.LogicalNot(self.proposition(scope, depth - 1))
+            return LogicalNot(self.proposition(scope, depth - 1))
         children = (self.proposition(scope, depth - 1), self.proposition(scope, depth - 1))
-        return prim.LogicalAnd(children) if kind == "and" else prim.LogicalOr(children)
+        return LogicalAnd(children) if kind == "and" else LogicalOr(children)
 
 
 def _sampler_of(rng: random.Random):
@@ -1605,17 +1613,22 @@ def test_a_fraction_literal_is_a_constant() -> None:
     """
     from fractions import Fraction
 
-    import pymbolic.primitives as prim
-
+    from lanky.terms import (
+        Add,
+        Comparison,
+        Power,
+        Product,
+        Var,
+    )
     from lanky.testing import check
 
     n = Var("n")
-    below = prim.Comparison(
-        prim.Sum((1, prim.Product((-1, prim.Power(Fraction(2, 1), n))))), ">=", 0
+    below = Comparison(
+        Add((1, Product((-1, Power(Fraction(2, 1), n))))), ">=", 0
     )
     assert evaluate(below, {"n": 0}) is True
     assert evaluate(below, {"n": 1}) is False
-    assert evaluate(prim.Sum((n, Fraction(1, 2))), {"n": 1}) == Fraction(3, 2)
+    assert evaluate(Add((n, Fraction(1, 2))), {"n": 1}) == Fraction(3, 2)
     report = check([("n", Nat)], [], below)
     assert not report.ok
     assert report.counterexample["n"] >= 1
@@ -1960,20 +1973,20 @@ def test_a_fraction_is_an_operand_as_an_int_is() -> None:
     x = Var("x")
     third = Fraction(1, 3)
     built = {
-        "x + 1/3": (x + third, prim.Sum((x, third))),
-        "1/3 + x": (third + x, prim.Sum((third, x))),
-        "x - 1/3": (x - third, prim.Sum((x, -third))),
-        "1/3 - x": (third - x, prim.Sum((third, prim.Product((-1, x))))),
-        "x * 1/3": (x * third, prim.Product((x, third))),
-        "1/3 * x": (third * x, prim.Product((third, x))),
-        "x / 1/3": (x / third, prim.Quotient(x, third)),
-        "1/3 / x": (third / x, prim.Quotient(third, x)),
-        "x // 1/3": (x // third, prim.FloorDiv(x, third)),
-        "1/3 // x": (third // x, prim.FloorDiv(third, x)),
-        "x % 1/3": (x % third, prim.Remainder(x, third)),
-        "1/3 % x": (third % x, prim.Remainder(third, x)),
-        "x ** 1/3": (x**third, prim.Power(x, third)),
-        "1/3 ** x": (third**x, prim.Power(third, x)),
+        "x + 1/3": (x + third, Add((x, third))),
+        "1/3 + x": (third + x, Add((third, x))),
+        "x - 1/3": (x - third, Add((x, -third))),
+        "1/3 - x": (third - x, Add((third, Product((-1, x))))),
+        "x * 1/3": (x * third, Product((x, third))),
+        "1/3 * x": (third * x, Product((third, x))),
+        "x / 1/3": (x / third, Quotient(x, third)),
+        "1/3 / x": (third / x, Quotient(third, x)),
+        "x // 1/3": (x // third, FloorDiv(x, third)),
+        "1/3 // x": (third // x, FloorDiv(third, x)),
+        "x % 1/3": (x % third, Remainder(x, third)),
+        "1/3 % x": (third % x, Remainder(third, x)),
+        "x ** 1/3": (x**third, Power(x, third)),
+        "1/3 ** x": (third**x, Power(third, x)),
     }
     for written, (term, expected) in built.items():
         assert structurally_equal(term, expected), (written, render(term))
@@ -1983,8 +1996,8 @@ def test_a_fraction_is_an_operand_as_an_int_is() -> None:
     assert render(third * x) == "1/3*x"
     assert render(third**x) == "(1/3)**x"
     assert render(Fraction(2) ** x) == "2**x"
-    assert structurally_equal(0.5**x, prim.Power(0.5, x))
-    assert structurally_equal(float(third) ** x, prim.Power(float(third), x))
+    assert structurally_equal(0.5**x, Power(0.5, x))
+    assert structurally_equal(float(third) ** x, Power(float(third), x))
     assert evaluate(third * x, {"x": 6}) == 2
     # a statement over the reals with a cube root, which the float exponent
     # had the tester refute at x = 2
@@ -2047,7 +2060,7 @@ def _random_arithmetic(rng: random.Random, depth: int) -> object:
     choice = rng.randrange(8)
     if choice == 0:
         # a negated literal is a node only when it is built as one
-        return -left if isinstance(left, prim.ExpressionNode) else Product((-1, left))
+        return -left if isinstance(left, Term) else Product((-1, left))
     if choice == 1:
         return Power(left, rng.randrange(3))
     operators = [
@@ -2058,7 +2071,7 @@ def _random_arithmetic(rng: random.Random, depth: int) -> object:
         lambda p, q: p // q,
         lambda p, q: p % q,
     ]
-    if not any(isinstance(side, prim.ExpressionNode) for side in (left, right)):
+    if not any(isinstance(side, Term) for side in (left, right)):
         left = Var("x")
     operator = operators[choice - 2]
     try:
@@ -2104,7 +2117,7 @@ def test_a_rendered_term_reads_back_as_the_same_number() -> None:
     compared = 0
     for _ in range(600):
         term = _random_arithmetic(rng, 4)
-        if not isinstance(term, prim.ExpressionNode):
+        if not isinstance(term, Term):
             continue
         text = render(term)
         tree = ast.fix_missing_locations(_Exact().visit(ast.parse(text, mode="eval")))

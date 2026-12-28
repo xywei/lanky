@@ -1526,13 +1526,12 @@ def test_an_outer_top_read_through_a_later_binder_starts_at_it(native) -> None:
     """``a <= b`` and ``b <= 10``: ``a`` starts at 10, and the walk is marked partial (Codex)."""
     import itertools
 
-    import pymbolic.primitives as prim
-
     from lanky.prelude import Nat
     from lanky.proofs.native import _Budget, _points
+    from lanky.terms import Comparison, LogicalAnd
 
     a, b = Var("a"), Var("b")
-    guard = prim.LogicalAnd((prim.Comparison(a, "<=", b), prim.Comparison(b, "<=", 10)))
+    guard = LogicalAnd((Comparison(a, "<=", b), Comparison(b, "<=", 10)))
     budget = _Budget()
     first = list(itertools.islice(_points([(a, Nat), (b, Nat)], guard, {}, 5, True, budget), 3))
     assert first == [(10, 10), (9, 10), (9, 9)]
@@ -1540,8 +1539,8 @@ def test_an_outer_top_read_through_a_later_binder_starts_at_it(native) -> None:
     assert budget.partial is True
     # a chain of them, a <= b <= c <= 10, followed to its end (Codex)
     c = Var("c")
-    chain = prim.LogicalAnd(
-        (prim.Comparison(a, "<=", b), prim.Comparison(b, "<=", c), prim.Comparison(c, "<=", 10))
+    chain = LogicalAnd(
+        (Comparison(a, "<=", b), Comparison(b, "<=", c), Comparison(c, "<=", 10))
     )
     walk = _points([(a, Nat), (b, Nat), (c, Nat)], chain, {}, 5, True, _Budget())
     assert next(walk) == (10, 10, 10)

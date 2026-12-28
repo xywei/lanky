@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import pymbolic.primitives as prim
 import pytest
 
 import lanky.terms as terms
@@ -23,6 +22,7 @@ from lanky.terms import (
     Dim,
     Elementary,
     Exists,
+    ExprTerm,
     Extremum,
     FloorDiv,
     Forall,
@@ -35,11 +35,13 @@ from lanky.terms import (
     OpaqueCall,
     Power,
     Product,
+    PropTerm,
     Quotient,
     Remainder,
     RightShift,
     Subscript,
     Sum,
+    Term,
     Var,
     opaque,
     structurally_equal,
@@ -103,23 +105,6 @@ def _sample_nodes() -> list[Any]:
         Extremum("min", (x, y)),
         Elementary("exp", x),
         OpaqueCall(g, (x, y)),
-        # Plain pymbolic counterparts
-        prim.Variable("x"),
-        prim.Sum((x, y)),
-        prim.Product((x, y)),
-        prim.Quotient(x, y),
-        prim.FloorDiv(x, y),
-        prim.Remainder(x, y),
-        prim.Power(x, 2),
-        prim.BitwiseXor((x, y)),
-        prim.LeftShift(x, 1),
-        prim.RightShift(x, 1),
-        prim.Call(f, (x, y)),
-        prim.Subscript(f, x),
-        prim.Comparison(x, "<=", y),
-        prim.LogicalAnd((x < y,)),
-        prim.LogicalOr((x < y,)),
-        prim.LogicalNot(x < y),
     ]
 
 
@@ -130,11 +115,13 @@ def _sample_nodes() -> list[Any]:
 
 
 def test_every_lanky_terms_node_class_has_traits() -> None:
-    """Every ``ExpressionNode`` subclass in ``lanky.terms`` has registered, pure traits."""
+    """Every concrete ``Term`` subclass in ``lanky.terms`` has registered, pure traits."""
     node_classes = [
         obj
         for obj in vars(terms).values()
-        if isinstance(obj, type) and issubclass(obj, prim.ExpressionNode)
+        if isinstance(obj, type)
+        and issubclass(obj, Term)
+        and obj not in (Term, ExprTerm, PropTerm)
     ]
     assert len(node_classes) >= 25
     for cls in node_classes:
@@ -209,11 +196,6 @@ def test_op_trait_algebraic_properties() -> None:
     assert has_trait(Elementary("imag", x), OpTrait.PURE | OpTrait.LINEAR)
     assert not has_trait(Elementary("imag", x), OpTrait.IDEMPOTENT)
     assert has_trait(Elementary("conj", x), OpTrait.PURE | OpTrait.LINEAR)
-
-    # Plain pymbolic counterparts
-    assert op_traits(prim.Sum) == op_traits(Add)
-    assert op_traits(prim.Product) == op_traits(Product)
-    assert op_traits(prim.Variable) == op_traits(Var)
 
     # Non-AST values have NONE
     assert op_traits(42) == OpTrait.NONE
@@ -328,8 +310,8 @@ def test_rebuild_reconstructs_changed_children_preserving_metadata() -> None:
         rebuild(Call(Var("f"), (x,)), ())
 
 
-def test_visitor_single_dispatch_and_pymbolic_sum_disambiguation() -> None:
-    """``prim.Sum`` dispatches to ``visit_Add`` while ``lanky.terms.Sum`` hits ``visit_Sum``."""
+def test_visitor_single_dispatch_and_sum_add_disambiguation() -> None:
+    """``Add`` dispatches to ``visit_Add`` while reduction ``Sum`` hits ``visit_Sum``."""
     x, y, i, n = Var("x"), Var("y"), Var("i"), Var("n")
     events: list[str] = []
 
@@ -349,13 +331,13 @@ def test_visitor_single_dispatch_and_pymbolic_sum_disambiguation() -> None:
             events.append(f"Var:{node.name}")
 
     visitor = RecordingVisitor()
-    visitor.visit(prim.Sum((x, Dim("N"))))
+    visitor.visit(Add((x, Dim("N"))))
     visitor.visit(Sum(((i, Fin[n]),), Add((i, y)), None))
     visitor.visit(BuiltinName("abs"))
-    visitor.visit(prim.Variable("z"))
+    visitor.visit(Var("z"))
 
     assert events == [
-        "Add:pymbolic.primitives.Sum",
+        "Add:lanky.terms.Add",
         "Var:x",
         "Dim:N",
         "Sum",
@@ -471,9 +453,9 @@ def test_free_vars_and_substitute_term_scoping_and_sharing() -> None:
     assert structurally_equal(sub_mp.body, Add((x, k)))
     assert sub_mp.point is n
 
-    # Plain pymbolic variables also substitute cleanly.
-    plain = prim.Sum((prim.Variable("x"), prim.Variable("y")))
-    assert structurally_equal(substitute_term(plain, {"x": 3}), prim.Sum((3, prim.Variable("y"))))
+    # Native Add variables also substitute cleanly.
+    plain = Add((Var("x"), Var("y")))
+    assert structurally_equal(substitute_term(plain, {"x": 3}), Add((3, Var("y"))))
 
     with pytest.raises(TypeError):
         substitute_term(x, {123: y})

@@ -7,12 +7,10 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import CONSTANT_KEY, affine_form, unrefined
 from lanky.induction import domain_conditions, substitute
 from lanky.prelude import FinType, FnType, Sort
-from lanky.terms import Comparison, Forall, LogicalNot, Var, conjuncts, render
+from lanky.terms import Comparison, Forall, LogicalNot, Quotient, Var, conjuncts, render
 
 __all__ = [
     "Shape",
@@ -41,7 +39,7 @@ def affine(term: Any) -> dict[str | None, Fraction] | None:
     raw = affine_form(term, rational=True)
     if raw is not None:
         return {(None if key == CONSTANT_KEY else key): val for key, val in raw.items() if val}
-    if isinstance(term, prim.Quotient):
+    if isinstance(term, Quotient):
         num, den = affine(term.numerator), affine(term.denominator)
         if num is None or den is None or not set(den) <= {None}:
             return None
@@ -52,7 +50,7 @@ def affine(term: Any) -> dict[str | None, Fraction] | None:
 
 def offset_of(value: Any, name: str) -> int | None:
     """Return ``k`` when ``value`` is ``name + k`` for integer ``k``, else ``None``."""
-    if isinstance(value, prim.Variable):
+    if isinstance(value, Var):
         return 0 if value.name == name else None
     form = affine(value)
     if form is None or form.get(name) != 1:
@@ -152,9 +150,9 @@ _NEGATION = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
 
 def negated(prop: Any) -> Any:
     """Negate a proposition, flipping comparisons (``a < 2`` -> ``a >= 2``)."""
-    if isinstance(prop, prim.Comparison) and prop.operator in _NEGATION:
+    if isinstance(prop, Comparison) and prop.operator in _NEGATION:
         return Comparison(prop.left, _NEGATION[prop.operator], prop.right)
-    if isinstance(prop, prim.LogicalNot):
+    if isinstance(prop, LogicalNot):
         return prop.child
     return LogicalNot(prop)
 
@@ -225,7 +223,7 @@ def _sharpened(facts: Sequence[Any], types: Mapping[str, Any]) -> list[Any]:
     out = []
     for fact in facts:
         out.append(fact)
-        if not (isinstance(fact, prim.Comparison) and fact.operator == "!="):
+        if not (isinstance(fact, Comparison) and fact.operator == "!="):
             continue
         form = _diff_affine(fact.left, fact.right)
         if not form or form.get(None):
@@ -259,7 +257,7 @@ def _at_the_bottom(prop: Any, types: Mapping[str, Any]) -> list[tuple[str, Any]]
 
 def pins(prop: Any, types: Mapping[str, Any], local: Sequence[str] = ()) -> list[tuple[str, Any]]:
     """Integer variables fixed by ``prop``, paired with their fixed values."""
-    if not isinstance(prop, prim.Comparison):
+    if not isinstance(prop, Comparison):
         return []
     if prop.operator in ("<", "<=", ">", ">="):
         return _at_the_bottom(prop, types)

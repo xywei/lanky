@@ -10,19 +10,20 @@ from fractions import Fraction
 from numbers import Integral
 from typing import Any, Literal
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import unrefined
 from lanky.intervals import ComplexValue
 from lanky.prelude import FinType, FnType, Refined, Sort
 from lanky.terms import (
+    Comparison,
     Exists,
     Forall,
     LankyEvaluationMapper,
+    LogicalAnd,
     Polarity,
     Sum,
     Undecided,
     UndefinedValue,
+    Var,
     conjuncts,
     count_walk_points,
     evaluate,
@@ -375,10 +376,10 @@ def _extract_scalar_equalities(
     eqs: dict[str, list[Any]] = {}
     for prop in hypotheses:
         for conj in conjuncts(prop):
-            if not isinstance(conj, prim.Comparison) or conj.operator != "==":
+            if not isinstance(conj, Comparison) or conj.operator != "==":
                 continue
             for left, right in ((conj.left, conj.right), (conj.right, conj.left)):
-                if not isinstance(left, prim.Variable) or left.name not in sorts:
+                if not isinstance(left, Var) or left.name not in sorts:
                     continue
                 if left.name in free_names(right):
                     continue
@@ -542,7 +543,7 @@ def _attribute_violation(
             pass
         return ViolatedSubexpr(expr=render(goal), term=goal)
 
-    if isinstance(goal, prim.LogicalAnd):
+    if isinstance(goal, LogicalAnd):
         for child in conjuncts(goal):
             try:
                 holds, _w, _f = _falsify(child, context, sampler)
@@ -552,7 +553,7 @@ def _attribute_violation(
                 return _attribute_violation(child, context, sampler)
         return ViolatedSubexpr(expr=render(goal), term=goal)
 
-    if isinstance(goal, prim.Comparison):
+    if isinstance(goal, Comparison):
         lhs_val: Any = None
         rhs_val: Any = None
         try:

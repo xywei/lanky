@@ -17,7 +17,6 @@ from fractions import Fraction
 from pathlib import Path
 from typing import NoReturn
 
-import pymbolic.primitives as prim
 import pytest
 
 import lanky.oracles._lean_session as lean_session
@@ -47,7 +46,20 @@ from lanky.oracles.lean import (
 )
 from lanky.plugins import registry
 from lanky.prelude import Bool, Complex, Fin, FinType, Fn, Int, Nat, Real
-from lanky.terms import Abs, Elementary, Exists, Forall, Sum, Var
+from lanky.terms import (
+    Abs,
+    Add,
+    Comparison,
+    Elementary,
+    Exists,
+    FloorDiv,
+    Forall,
+    LogicalOr,
+    Power,
+    Product,
+    Sum,
+    Var,
+)
 
 # {{{ terms to print
 
@@ -783,7 +795,7 @@ def test_a_binderless_statement_keeps_its_hypotheses() -> None:
 
     # what the oracle proves has to be closed (#64), so the arranger is shown
     # a closed one, which only a term built node by node can be
-    closed = Forall((), prim.Comparison(2, ">", 0), prim.Comparison(2, ">", 1))
+    closed = Forall((), Comparison(2, ">", 0), Comparison(2, ">", 1))
     statement = statement_of(closed, "binderless")
     assert statement.binders == ()
     assert statement.hypotheses == (("h0", "(2 : Int) > 1"),)
@@ -1132,7 +1144,7 @@ def test_a_free_name_is_shown_and_not_handed_to_lean() -> None:
         (Forall(((n, Nat),), f(n) >= 0), "f"),
         (Forall(((i, FinType(m)),), i >= 0), "m"),
         (Forall(((g, Fn[Fin[m], Nat]),), g(0) >= 0), "m"),
-        (Forall(((n, Nat),), prim.Comparison(prim.Variable("y"), ">=", n)), "y"),
+        (Forall(((n, Nat),), Comparison(Var("y"), ">=", n)), "y"),
     ):
         for mathlib in (False, True):
             with pytest.raises(UnsupportedTerm, match=f"mentions {name}, which no parameter"):
@@ -1365,7 +1377,7 @@ def test_a_literal_base_is_an_integer() -> None:
 #: operators refuse a ``Fraction`` operand, so a plugin is where it comes from.
 _FRACTION_BASE = Forall(
     ((n, Nat),),
-    prim.Comparison(prim.Sum((1, prim.Product((-1, prim.Power(Fraction(2, 1), n))))), ">=", 0),
+    Comparison(Add((1, Product((-1, Power(Fraction(2, 1), n))))), ">=", 0),
 )
 
 
@@ -1381,26 +1393,26 @@ def test_an_integral_fraction_is_the_integer_it_equals() -> None:
     see, and a fraction that is not an integer still needs a field.
     """
     assert print_lean(_FRACTION_BASE) == "∀ n : Int, 0 ≤ n → 1 - (2 : Int) ^ n.toNat ≥ 0"
-    squared = prim.Comparison(prim.Power(n, Fraction(2, 1)), ">=", 0)
+    squared = Comparison(Power(n, Fraction(2, 1)), ">=", 0)
     assert print_lean(Forall(((n, Nat),), squared)) == "∀ n : Int, 0 ≤ n → n ^ 2 ≥ 0"
-    halved = prim.Comparison(prim.FloorDiv(n, Fraction(2, 1)), "<=", n)
+    halved = Comparison(FloorDiv(n, Fraction(2, 1)), "<=", n)
     assert print_lean(Forall(((n, Nat),), halved)) == "∀ n : Int, 0 ≤ n → n / 2 ≤ n"
-    lowered = prim.Comparison(prim.Sum((n, Fraction(-3, 1))), "<", n)
+    lowered = Comparison(Add((n, Fraction(-3, 1))), "<", n)
     assert print_lean(Forall(((n, Nat),), lowered)) == "∀ n : Int, 0 ≤ n → n - 3 < n"
     # a coefficient of -1 is a subtraction too, whichever kind of literal it is
-    negated = prim.Comparison(prim.Sum((n, prim.Product((Fraction(-1, 1), i)))), "<=", n)
+    negated = Comparison(Add((n, Product((Fraction(-1, 1), i)))), "<=", n)
     assert print_lean(Forall(((n, Nat), (i, Nat)), negated)) == (
         "∀ n : Int, 0 ≤ n → ∀ i : Int, 0 ≤ i → n - i ≤ n"
     )
     # and a family applied at one is applied at the integer, in bounds
-    applied = Forall(((f, Fn[Fin[1], Nat]),), prim.Comparison(f(Fraction(0, 1)), ">=", 0))
+    applied = Forall(((f, Fn[Fin[1], Nat]),), Comparison(f(Fraction(0, 1)), ">=", 0))
     assert print_lean(applied) == "∀ f : Int → Nat, (f 0 : Int) ≥ 0"
     with pytest.raises(UnsupportedTerm, match="needs a field"):
-        print_lean(Forall(((n, Nat),), prim.Comparison(n, ">=", Fraction(1, 2))))
+        print_lean(Forall(((n, Nat),), Comparison(n, ">=", Fraction(1, 2))))
 
 
 #: ``1 - 2 >= 0``, built node by node: Python would answer it in an annotation.
-_CLOSED_SUBTRACTION = prim.Comparison(prim.Sum((1, -2)), ">=", 0)
+_CLOSED_SUBTRACTION = Comparison(Add((1, -2)), ">=", 0)
 
 
 def test_a_comparison_with_no_name_in_it_is_integer_arithmetic() -> None:
@@ -1414,24 +1426,24 @@ def test_a_comparison_with_no_name_in_it_is_integer_arithmetic() -> None:
     with a name in it is typed by the name, as before.
     """
     assert print_lean(_CLOSED_SUBTRACTION) == "(1 - 2 : Int) ≥ 0"
-    assert print_lean(prim.Comparison(-1, "!=", 0)) == "(-1 : Int) ≠ 0"
-    assert print_lean(prim.Comparison(Fraction(3, 1), "==", 3)) == "(3 : Int) = 3"
+    assert print_lean(Comparison(-1, "!=", 0)) == "(-1 : Int) ≠ 0"
+    assert print_lean(Comparison(Fraction(3, 1), "==", 3)) == "(3 : Int) = 3"
     nested = Forall(
         ((n, Nat),),
-        prim.LogicalOr((prim.Comparison(prim.Product((2, 3)), "<", 7), prim.Comparison(n, "<", 0))),
+        LogicalOr((Comparison(Product((2, 3)), "<", 7), Comparison(n, "<", 0))),
     )
     assert print_lean(nested) == "∀ n : Int, 0 ≤ n → (2 * 3 : Int) < 7 ∨ n < 0"
-    assert print_lean(Forall(((n, Nat),), prim.Comparison(n, ">=", 0))) == (
+    assert print_lean(Forall(((n, Nat),), Comparison(n, ">=", 0))) == (
         "∀ n : Int, 0 ≤ n → n ≥ 0"
     )
-    assert print_lean(Forall(((f, Fn[Fin[1], Nat]),), prim.Comparison(f(0), ">=", 0))) == (
+    assert print_lean(Forall(((f, Fn[Fin[1], Nat]),), Comparison(f(0), ">=", 0))) == (
         "∀ f : Int → Nat, (f 0 : Int) ≥ 0"
     )
 
 
 #: ``(1 - 2) ** n >= 0`` over ``Nat``, built node by node: Python would compute
 #: ``1 - 2`` in an annotation. False at ``n = 1``.
-_CLOSED_BASE = Forall(((n, Nat),), prim.Comparison(prim.Power(prim.Sum((1, -2)), n), ">=", 0))
+_CLOSED_BASE = Forall(((n, Nat),), Comparison(Power(Add((1, -2)), n), ">=", 0))
 
 
 def test_a_base_with_no_name_in_it_is_an_integer() -> None:
@@ -1443,7 +1455,7 @@ def test_a_base_with_no_name_in_it_is_an_integer() -> None:
     refutes at ``n = 1``, the closed comparison's gap again one level down.
     """
     assert print_lean(_CLOSED_BASE) == "∀ n : Int, 0 ≤ n → (1 - 2 : Int) ^ n.toNat ≥ 0"
-    product = prim.Comparison(prim.Power(prim.Product((2, 3)), n), ">=", 1)
+    product = Comparison(Power(Product((2, 3)), n), ">=", 1)
     assert print_lean(Forall(((n, Nat),), product)) == (
         "∀ n : Int, 0 ≤ n → (2 * 3 : Int) ^ n.toNat ≥ 1"
     )
@@ -2783,7 +2795,7 @@ def test_a_closed_comparison_means_in_lean_what_it_means_in_python(
         id="closed:true",
         kind="coefficient",
         statement="-1 != 0",
-        term=prim.Comparison(-1, "!=", 0),
+        term=Comparison(-1, "!=", 0),
         owner="closed_true",
     )
     proved = lean_oracle.establish(true)

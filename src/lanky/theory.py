@@ -273,11 +273,9 @@ class Claim(Assuming):
         entries = _entries(uses)
         given = fact_ids(entries)
         self.opaque_premises = cited(entries)
-        import pymbolic.primitives as prim
-
         from lanky.conditions import in_force
         from lanky.faithful import capture
-        from lanky.terms import evaluate_annotations
+        from lanky.terms import Term, evaluate_annotations
 
         outer = in_force()
         extra = _under_entries(under)
@@ -334,7 +332,7 @@ class Claim(Assuming):
             # ``h: 1 == 2``, so it is a hypothesis and not a sort: nothing in
             # the prelude is a bool value, and reading it as one used to send
             # the sampler looking for an inhabitant of ``False``.
-            if isinstance(annotation, prim.ExpressionNode | bool):
+            if isinstance(annotation, Term | bool):
                 hypotheses.append((name, annotation))
             else:
                 variables.append((name, annotation))
@@ -517,9 +515,7 @@ class Claim(Assuming):
     @property
     def term(self) -> Any:
         """The statement as one closed term: the goal under its binders and guard."""
-        import pymbolic.primitives as prim
-
-        from lanky.terms import Forall, LogicalAnd, Var
+        from lanky.terms import Forall, LogicalAnd, Term, Var
 
         binders = tuple((Var(name), sort) for name, sort in self.variables)
         guard: Any = None
@@ -528,7 +524,7 @@ class Claim(Assuming):
             guard = props[0]
         elif props:
             guard = LogicalAnd(tuple(props))
-        if not binders and guard is None and not isinstance(self.goal, prim.ExpressionNode):
+        if not binders and guard is None and not isinstance(self.goal, Term):
             return self.goal
         return Forall(binders, self.goal, guard)
 
@@ -697,13 +693,11 @@ class Claim(Assuming):
 
     def _statement_at(self, inputs: Mapping[str, Any]) -> Any:
         """The statement at symbolic inputs: its goal, under its conditions where it has any."""
-        import pymbolic.primitives as prim
-
         from lanky.induction import substitute
-        from lanky.terms import Forall, LogicalAnd
+        from lanky.terms import Forall, LogicalAnd, Term
 
         def put(prop: Any) -> Any:
-            return substitute(prop, inputs) if isinstance(prop, prim.ExpressionNode) else prop
+            return substitute(prop, inputs) if isinstance(prop, Term) else prop
 
         goal = put(self.goal)
         props = [put(prop) for _, prop in self.hypotheses]
@@ -994,9 +988,7 @@ def _refuse_a_builtin_annotation(fn: Any, name: str, annotation: Any) -> None:
     builtin = _builtin_in(annotation)
     if builtin is None:
         return
-    import pymbolic.primitives as prim
-
-    from lanky.terms import BuiltinName, render
+    from lanky.terms import BuiltinName, Term, render
     code = fn.__code__
     where = f"{getattr(fn, '__qualname__', fn.__name__)} at {os.path.basename(code.co_filename)}"
     where = f"{where}:{code.co_firstlineno}"
@@ -1019,7 +1011,7 @@ def _refuse_a_builtin_annotation(fn: Any, name: str, annotation: Any) -> None:
             f"{where}: {what} is annotated with {builtin}, which is Python's {builtin} "
             f"and not a lanky sort or a proposition; {advice}"
         )
-    shown = render(annotation) if isinstance(annotation, prim.ExpressionNode) else annotation
+    shown = render(annotation) if isinstance(annotation, Term) else annotation
     raise TypeError(
         f"{where}: {what} is annotated with {shown}, which names Python's {builtin} "
         f"without calling it, and that is not a lanky sort or a variable of the "
@@ -1029,9 +1021,7 @@ def _refuse_a_builtin_annotation(fn: Any, name: str, annotation: Any) -> None:
 
 def _builtin_in(annotation: Any) -> str | None:
     """The name of a builtin of Python's that ``annotation`` names without calling it."""
-    import pymbolic.primitives as prim
-
-    from lanky.terms import BuiltinName, Exists, Forall, Sum, init_args
+    from lanky.terms import BuiltinName, Exists, Forall, Sum, Term, init_args
 
     stack = [annotation]
     while stack:
@@ -1054,7 +1044,7 @@ def _builtin_in(annotation: Any) -> str | None:
             stack.extend((node.domain, node.codomain))
         elif isinstance(node, SumType):
             stack.extend(node.pieces)
-        elif isinstance(node, prim.ExpressionNode):
+        elif isinstance(node, Term):
             for child in init_args(node):
                 stack.extend(child if isinstance(child, tuple) else (child,))
     return None

@@ -218,14 +218,12 @@ def test_an_integral_fraction_divisor_is_the_literal_it_equals() -> None:
     """
     from fractions import Fraction
 
-    import pymbolic.primitives as prim
-
-    from lanky.terms import Forall, Var
+    from lanky.terms import Comparison, FloorDiv, Forall, Var
 
     n = Var("n")
 
     def halved(divisor):
-        return Forall(((n, Nat),), prim.Comparison(prim.FloorDiv(n, divisor), "<=", n))
+        return Forall(((n, Nat),), Comparison(FloorDiv(n, divisor), "<=", n))
 
     assert semantics.notes(halved(Fraction(2, 1))) == ()
     assert print_lean(halved(Fraction(2, 1))) == "∀ n : Int, 0 ≤ n → n / 2 ≤ n"

@@ -6,14 +6,12 @@ import dataclasses
 import dis
 import functools
 import math
+import numbers
 import sys
 from collections.abc import Callable
 from contextvars import ContextVar
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any
-
-import pymbolic.primitives as prim
-from pymbolic.mapper import UnsupportedExpressionError
 
 from lanky._term_ops import code_instructions as _instructions
 from lanky._term_ops import override
@@ -21,6 +19,8 @@ from lanky.ir.errors import (
     _CLOSED_TRUTH,
     NumbersOnly,
     SymbolicBoolError,
+    UnknownVariableError,
+    UnsupportedExpressionError,
     _terms_hook,
     as_term,
 )
@@ -61,56 +61,125 @@ def _node_cls(name: str) -> Any:
     return cls
 
 
-def _node_lift(expr: Any) -> Any:
-    fn = _NODE_REGISTRY.get("lift")
-    if fn is None:
+def _is_term(value: Any) -> bool:
+    term_cls = _NODE_REGISTRY.get("Term")
+    if term_cls is None:
         import lanky.ir.nodes  # noqa: F401 - populates _NODE_REGISTRY
 
-        fn = _NODE_REGISTRY["lift"]
-    return fn(expr)
+        term_cls = _NODE_REGISTRY["Term"]
+    return isinstance(value, term_cls)
+
+
+def _is_scalar(value: Any) -> bool:
+    """Whether ``value`` is a numeric scalar accepted by symbolic arithmetic (not ``bool``)."""
+    cls = type(value)
+    if cls is int or cls is float or cls is Fraction or cls is complex:
+        return True
+    if cls is bool or isinstance(value, bool):
+        return False
+    return isinstance(value, numbers.Number)
+
+
+def _is_int_scalar(value: Any) -> bool:
+    """Whether ``value`` is an integral scalar accepted by bitwise operators (not ``bool``)."""
+    cls = type(value)
+    if cls is int:
+        return True
+    if cls is bool or isinstance(value, bool):
+        return False
+    return isinstance(value, numbers.Integral)
+
+
+def _is_negation(expr: Any) -> bool:
+    """Whether ``expr`` is a unary negation ``Product((-1, ...))``."""
+    prod_cls = _node_cls("Product")
+    if type(expr) is not prod_cls or len(expr.children) < 2:
+        return False
+    first = expr.children[0]
+    return (type(first) is int and first == -1) or (
+        isinstance(first, numbers.Integral) and not isinstance(first, bool) and int(first) == -1
+    )
+
+
+def _build_add(left: Any, right: Any) -> Any:
+    """Build an ``Add`` node, flattening nested ``Add`` operands."""
+    add_cls = _node_cls("Add")
+    left_parts = left.children if type(left) is add_cls else (left,)
+    right_parts = right.children if type(right) is add_cls else (right,)
+    return add_cls((*left_parts, *right_parts))
+
+
+def _build_product(left: Any, right: Any) -> Any:
+    """Build a ``Product`` node, flattening nested non-negated ``Product`` operands."""
+    prod_cls = _node_cls("Product")
+    left_parts = left.children if type(left) is prod_cls and not _is_negation(left) else (left,)
+    right_parts = (
+        right.children if type(right) is prod_cls and not _is_negation(right) else (right,)
+    )
+    return prod_cls((*left_parts, *right_parts))
+
+
+def _build_neg(operand: Any) -> Any:
+    """Build unary negation ``-operand`` as ``Product((-1, operand))`` (or negated scalar)."""
+    if _is_term(operand):
+        return _node_cls("Product")((-1, operand))
+    return -operand
+
+
+def _build_xor(left: Any, right: Any) -> Any:
+    """Build a ``BitwiseXor`` node, flattening nested ``BitwiseXor`` operands."""
+    xor_cls = _node_cls("BitwiseXor")
+    left_parts = left.children if type(left) is xor_cls else (left,)
+    right_parts = right.children if type(right) is xor_cls else (right,)
+    return xor_cls((*left_parts, *right_parts))
 
 
 # {{{ operator-overloading mixins
 
 
-#: What each arithmetic operator builds, as pymbolic's operators build it, from
-#: the term it is called on and the other operand. It is for an operand
-#: pymbolic's own operators refuse, a ``Fraction`` (see :func:`_make_binary`).
+#: What each arithmetic operator builds from the term it is called on and the other operand.
 _BUILDS: dict[str, Callable[[Any, Any], Any]] = {
-    "add": lambda term, other: prim.Sum((term, other)),
-    "radd": lambda term, other: prim.Sum((other, term)),
-    "sub": lambda term, other: prim.Sum((term, -other)),
-    "rsub": lambda term, other: prim.Sum((other, -term)),
-    "mul": lambda term, other: prim.Product((term, other)),
-    "rmul": lambda term, other: prim.Product((other, term)),
-    "truediv": lambda term, other: prim.Quotient(term, other),
-    "rtruediv": lambda term, other: prim.Quotient(other, term),
-    "floordiv": lambda term, other: prim.FloorDiv(term, other),
-    "rfloordiv": lambda term, other: prim.FloorDiv(other, term),
-    "mod": lambda term, other: prim.Remainder(term, other),
-    "rmod": lambda term, other: prim.Remainder(other, term),
-    "pow": lambda term, other: prim.Power(term, other),
-    "rpow": lambda term, other: prim.Power(other, term),
+    "add": lambda term, other: _build_add(term, other),
+    "radd": lambda term, other: _build_add(other, term),
+    "sub": lambda term, other: _build_add(term, _build_neg(other)),
+    "rsub": lambda term, other: _build_add(other, _build_neg(term)),
+    "mul": lambda term, other: _build_product(term, other),
+    "rmul": lambda term, other: _build_product(other, term),
+    "truediv": lambda term, other: _node_cls("Quotient")(term, other),
+    "rtruediv": lambda term, other: _node_cls("Quotient")(other, term),
+    "floordiv": lambda term, other: _node_cls("FloorDiv")(term, other),
+    "rfloordiv": lambda term, other: _node_cls("FloorDiv")(other, term),
+    "mod": lambda term, other: _node_cls("Remainder")(term, other),
+    "rmod": lambda term, other: _node_cls("Remainder")(other, term),
+    "pow": lambda term, other: _node_cls("Power")(term, other),
+    "rpow": lambda term, other: _node_cls("Power")(other, term),
+}
+
+_BITWISE_BUILDS: dict[str, Callable[[Any, Any], Any]] = {
+    "xor": lambda term, other: _build_xor(term, other),
+    "rxor": lambda term, other: _build_xor(other, term),
+    "lshift": lambda term, other: _node_cls("LeftShift")(term, other),
+    "rlshift": lambda term, other: _node_cls("LeftShift")(other, term),
+    "rshift": lambda term, other: _node_cls("RightShift")(term, other),
+    "rrshift": lambda term, other: _node_cls("RightShift")(other, term),
 }
 
 
 def _make_binary(name: str) -> Callable[..., Any]:
-    """Wrap one pymbolic arithmetic operator so that it answers a lanky node."""
-    base = getattr(prim.ExpressionNode, f"__{name}__")
+    """Build one native arithmetic operator returning a lanky :class:`Term`."""
     build = _BUILDS[name]
 
     def operation(self: Any, other: Any) -> Any:
         if name == "rpow" and isinstance(other, float):
             other = _fraction_base(other, sys._getframe(1))
         other = as_term(other)
-        result = build(self, other) if isinstance(other, Fraction) else base(self, other)
-        if result is NotImplemented:
+        if not (_is_term(other) or _is_scalar(other)):
             return NotImplemented
-        return _node_lift(result)
+        return build(self, other)
 
     operation.__name__ = f"__{name}__"
     operation.__qualname__ = f"SymbolicMixin.__{name}__"
-    operation.__doc__ = f"Build the lanky counterpart of pymbolic's ``__{name}__``."
+    operation.__doc__ = f"Build the native lanky term for ``__{name}__``."
     return operation
 
 
@@ -125,70 +194,72 @@ def _fraction_base(value: float, frame: Any) -> Any:
 
 
 def _make_unary(name: str) -> Callable[..., Any]:
-    """Wrap one pymbolic unary operator so that it answers a lanky node."""
-    base = getattr(prim.ExpressionNode, f"__{name}__")
+    """Build one native unary operator (``-`` or ``+``)."""
 
     def operation(self: Any) -> Any:
-        return _node_lift(base(self))
+        if name == "neg":
+            return _build_neg(self)
+        return self
 
     operation.__name__ = f"__{name}__"
     operation.__qualname__ = f"SymbolicMixin.__{name}__"
-    operation.__doc__ = f"Build the lanky counterpart of pymbolic's ``__{name}__``."
+    operation.__doc__ = f"Build the native lanky term for ``__{name}__``."
     return operation
 
 
 def _make_bitwise(name: str) -> Callable[..., Any]:
-    """Wrap one of pymbolic's ``^``, ``<<`` and ``>>`` so that it answers a lanky node."""
-    base = getattr(prim.ExpressionNode, f"__{name}__")
+    """Build one native bitwise operator (``^``, ``<<`` or ``>>``)."""
+    build = _BITWISE_BUILDS[name]
 
     def operation(self: Any, other: Any) -> Any:
-        result = base(self, other)
-        if result is NotImplemented:
+        other = as_term(other)
+        if not (_is_term(other) or _is_int_scalar(other)):
             return NotImplemented
-        return _node_lift(result)
+        return build(self, other)
 
     operation.__name__ = f"__{name}__"
     operation.__qualname__ = f"SymbolicMixin.__{name}__"
-    operation.__doc__ = f"Build the lanky counterpart of pymbolic's ``__{name}__``."
+    operation.__doc__ = f"Build the native lanky term for ``__{name}__``."
     return operation
 
 
 class SymbolicMixin:
     """Operator overloading shared by every lanky term."""
 
+    __slots__ = ()
+
     def __hash__(self) -> int:
-        """Hash as the underlying pymbolic node does, but not for an annotation's own code."""
+        """Hash structurally via :class:`Term`, but refuse inside an annotation's own code."""
         if _ANNOTATION_CODE.get():
             _terms_hook("_refuse_hashing", _refuse_hashing)(self, sys._getframe(1))
         return super().__hash__()  # type: ignore[misc]
 
     def __format__(self, spec: str) -> str:
-        """Format as any object is, but not for an annotation's own code."""
+        """Format as text, but refuse inside an annotation's own code."""
         if _ANNOTATION_CODE.get():
             _terms_hook("_refuse_text", _refuse_text)(self, sys._getframe(1))
-        return super().__format__(spec)
+        return format(super().__str__(), spec)
 
     def __str__(self) -> str:
-        """Print as the underlying pymbolic node does, but not for an annotation's own code."""
+        """Render as readable source, but refuse inside an annotation's own code."""
         if _ANNOTATION_CODE.get():
             _terms_hook("_refuse_text", _refuse_text)(self, sys._getframe(1))
         return super().__str__()
 
     def __repr__(self) -> str:
-        """Represent as the underlying pymbolic node does, but not for an annotation's own code."""
+        """Represent structurally, but refuse inside an annotation's own code."""
         if _ANNOTATION_CODE.get():
             _terms_hook("_refuse_text", _refuse_text)(self, sys._getframe(1))
         return super().__repr__()
 
     def __bool__(self) -> bool:
-        """Answer as the underlying pymbolic node does, but not for an annotation's own code."""
+        """Answer truth value outside annotations, refusing inside an annotation's own code."""
         if _ANNOTATION_CODE.get():
             _terms_hook("_refuse_truth", _refuse_truth)(self, sys._getframe(1))
         asker = _PROOF_QUESTIONS.get()
         if asker is not None:
             asker.number(self, sys._getframe(1))
-        answer = getattr(super(), "__bool__", None)
-        return True if answer is None else answer()
+        return True
 
     def __float__(self) -> float:
         """Python's float of a term with no variable in it, as ``math.floor(exp(2))`` asks for
@@ -196,15 +267,17 @@ class SymbolicMixin:
         """
         if _ANNOTATION_CODE.get():
             _refuse_a_number(self, sys._getframe(1))
-        try:
-            return super().__float__()  # type: ignore[misc]
-        except UnsupportedExpressionError:
-            from lanky.ir.eval import evaluate
-            from lanky.ir.pretty import free_variables
+        from lanky.ir.eval import evaluate
+        from lanky.ir.pretty import free_variables, render
 
-            if free_variables(self):
-                raise
-            return float(evaluate(self, {}))
+        if free_variables(self):
+            var_cls = _node_cls("Var")
+            if isinstance(self, var_cls):
+                raise UnknownVariableError(self.name)
+            raise UnsupportedExpressionError(
+                f"cannot handle symbolic expression {render(self)!r} as float"
+            )
+        return float(evaluate(self, {}))
 
     def __floor__(self) -> int:
         """``math.floor`` of a term with no variable in it, which is the floor of its float."""
@@ -222,27 +295,27 @@ class SymbolicMixin:
 
     def __eq__(self, other: Any) -> Comparison:  # type: ignore[override]
         """Build the proposition ``self == other``."""
-        return _node_cls('Comparison')(self, "==", as_term(other))
+        return _node_cls("Comparison")(self, "==", as_term(other))
 
     def __ne__(self, other: Any) -> Comparison:  # type: ignore[override]
         """Build the proposition ``self != other``."""
-        return _node_cls('Comparison')(self, "!=", as_term(other))
+        return _node_cls("Comparison")(self, "!=", as_term(other))
 
     def __lt__(self, other: Any) -> Comparison:
         """Build the proposition ``self < other``."""
-        return _node_cls('Comparison')(self, "<", as_term(other))
+        return _node_cls("Comparison")(self, "<", as_term(other))
 
     def __le__(self, other: Any) -> Comparison:
         """Build the proposition ``self <= other``."""
-        return _node_cls('Comparison')(self, "<=", as_term(other))
+        return _node_cls("Comparison")(self, "<=", as_term(other))
 
     def __gt__(self, other: Any) -> Comparison:
         """Build the proposition ``self > other``."""
-        return _node_cls('Comparison')(self, ">", as_term(other))
+        return _node_cls("Comparison")(self, ">", as_term(other))
 
     def __ge__(self, other: Any) -> Comparison:
         """Build the proposition ``self >= other``."""
-        return _node_cls('Comparison')(self, ">=", as_term(other))
+        return _node_cls("Comparison")(self, ">=", as_term(other))
 
     # }}}
 
@@ -250,37 +323,41 @@ class SymbolicMixin:
 
     def __and__(self, other: Any) -> LogicalAnd:
         """Build the conjunction ``self and other``."""
-        return _node_cls('LogicalAnd')((self, other))
+        return _node_cls("LogicalAnd")((self, other))
 
     def __rand__(self, other: Any) -> LogicalAnd:
         """Build the conjunction ``other and self``."""
-        return _node_cls('LogicalAnd')((other, self))
+        return _node_cls("LogicalAnd")((other, self))
 
     def __or__(self, other: Any) -> LogicalOr:
         """Build the disjunction ``self or other``."""
-        return _node_cls('LogicalOr')((self, other))
+        return _node_cls("LogicalOr")((self, other))
 
     def __ror__(self, other: Any) -> LogicalOr:
         """Build the disjunction ``other or self``."""
-        return _node_cls('LogicalOr')((other, self))
+        return _node_cls("LogicalOr")((other, self))
 
     def __invert__(self) -> LogicalNot:
         """Build the negation ``not self``."""
-        return _node_cls('LogicalNot')(self)
+        return _node_cls("LogicalNot")(self)
 
     # }}}
 
     def __abs__(self) -> Abs:
         """Build the absolute value ``abs(self)``, as lanky's :class:`Abs` (#94)."""
-        return _node_cls('Abs')(self)
+        return _node_cls("Abs")(self)
 
     def __call__(self, *args: Any) -> Call:
         """Build an application ``self(...)``, the way a family is indexed."""
-        return _node_cls('Call')(self, tuple(map(as_term, args)))
+        return _node_cls("Call")(self, tuple(map(as_term, args)))
 
     def __getitem__(self, index: Any) -> Subscript:
         """Build a subscript ``self[...]``."""
-        return _node_cls('Subscript')(self, index)
+        return _node_cls("Subscript")(self, index)
+
+    # Disable Python's legacy __getitem__-based sequence iteration protocol so
+    # ``for i in some_term`` raises TypeError immediately instead of looping forever.
+    __iter__: Any = None
 
 
 for _name in (
@@ -404,7 +481,7 @@ def _asking_context(frame: Any, code: Any, prop: Any = None) -> str:
 
 def _compares(instruction: Any, prop: Any) -> bool:
     """Whether ``prop`` is the comparison ``instruction`` makes, not one of its items'."""
-    if not isinstance(prop, prim.Comparison):
+    if not isinstance(prop, _node_cls("Comparison")):
         return False
     operator = instruction.argrepr
     if operator.startswith("bool(") and operator.endswith(")"):
@@ -628,14 +705,14 @@ def _refuse_truth(term: Any, frame: Any) -> None:
 
 def _refuse_a_number(term: Any, frame: Any, call: str | None = None) -> None:
     """Refuse to make a term with a variable a Python number for an annotation's own code (#112)."""
-    from lanky.ir.nodes import Elementary
+    from lanky.ir.nodes import Call, Elementary, Subscript, Var
     from lanky.ir.pretty import free_variables, render
 
     if not _asked_by_annotation(frame) or not free_variables(term):
         return
     shown = render(term)
     operand = (
-        shown if isinstance(term, prim.Variable | prim.Subscript | prim.Call | Elementary)
+        shown if isinstance(term, Var | Subscript | Call | Elementary)
         else f"({shown})"
     )
     instead = {"math.floor": f"{operand} // 1", "math.ceil": f"-(-{operand} // 1)"}
@@ -675,7 +752,7 @@ def _asked_by_annotation(frame: Any) -> bool:
 
 
 def _hashed_unless_annotation(cls: type) -> type:
-    """Give ``cls`` the hash pymbolic generated for it, refused as :func:`_refuse_hashing` says."""
+    """Ensure ``cls.__hash__`` respects :func:`_refuse_hashing` during annotation evaluation."""
     generated = cls.__hash__
 
     def __hash__(self: Any) -> int:
@@ -704,6 +781,8 @@ def asking_proof_questions(asker: Any) -> Any:
 
 class PropositionMixin(SymbolicMixin):
     """A term whose value is a truth value."""
+
+    __slots__ = ()
 
     def __bool__(self) -> bool:
         """Record a guard while tracing binders; answer a proof's case split; otherwise refuse."""

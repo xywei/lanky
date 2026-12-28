@@ -15,8 +15,6 @@ from collections.abc import Callable, Iterable, Sequence
 from contextvars import ContextVar
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import override
 from lanky.ir.errors import (
     _TOTALIZED,
@@ -40,6 +38,7 @@ from lanky.ir.nodes import (
     LogicalOr,
     MixedPartial,
     Sum,
+    Term,
     Var,
     init_args,
 )
@@ -294,8 +293,8 @@ def _refuse_a_dropped_guard(driven: _Driven, word: str) -> None:
 
 def _over_points(values: Sequence[Any], word: str) -> Any:
     """``all`` or ``any`` (``word``) of what a generator over a concrete domain yielded."""
-    terms = tuple(value for value in values if isinstance(value, prim.ExpressionNode))
-    concrete = [value for value in values if not isinstance(value, prim.ExpressionNode)]
+    terms = tuple(value for value in values if isinstance(value, Term))
+    concrete = [value for value in values if not isinstance(value, Term)]
     if word == "all":
         if not terms or not builtins.all(concrete):
             return builtins.all(concrete)
@@ -334,7 +333,7 @@ def sum_(gen: Iterable[Any]) -> Any:
 
 def mixed_partial(function: Any, point: Any, x_order: Any, y_order: Any) -> MixedPartial:
     """Read the real mixed derivative of a scalar field on the plane at a symbolic order."""
-    if not any(isinstance(arg, prim.ExpressionNode) for arg in (point, x_order, y_order)) and not (
+    if not any(isinstance(arg, Term) for arg in (point, x_order, y_order)) and not (
         _ANNOTATION_CODE.get() and _asked_by_annotation(sys._getframe(1))
     ):
         raise Undecided("mixed derivatives require a derivative certificate")
@@ -345,9 +344,9 @@ def mixed_partial(function: Any, point: Any, x_order: Any, y_order: Any) -> Mixe
     body = function(variable)
 
     def shadowed(node: Any) -> bool:
-        if isinstance(node, prim.Variable):
+        if isinstance(node, Var):
             return node is not variable and node.name == variable.name
-        if isinstance(node, prim.ExpressionNode):
+        if isinstance(node, Term):
             return shadowed(init_args(node))
         return isinstance(node, tuple | list) and any(shadowed(item) for item in node)
 
@@ -369,7 +368,7 @@ def has_sum(series: Any, limit: Any) -> HasSum:
 
 def abs_(value: Any) -> Any:
     """Absolute value; the replacement for the builtin ``abs``."""
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, Term):
         return Abs(value)
     return builtins.abs(value)
 
@@ -379,7 +378,7 @@ def _extremum(function: str, values: tuple[Any, ...], given: dict[str, Any]) -> 
     if reading_annotation():
         values = tuple(map(as_term, values))
     if len(values) >= 2 and not given and any(
-        isinstance(value, prim.ExpressionNode) for value in values
+        isinstance(value, Term) for value in values
     ):
         return Extremum(function, tuple(values))
     from lanky.ir.scope import BuiltinName
@@ -434,7 +433,7 @@ def _elementary(function: str) -> Callable[[Any], Any]:
     def apply(value: Any) -> Any:
         if isinstance(value, NamedNumber):
             value = value.term if reading_annotation() else float(value)  # type: ignore[arg-type]
-        if isinstance(value, prim.ExpressionNode):
+        if isinstance(value, Term):
             return Elementary(function, value)
         if (
             _ANNOTATION_CODE.get()

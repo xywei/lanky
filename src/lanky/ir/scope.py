@@ -14,9 +14,6 @@ from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from typing import Any
 
-import pymbolic.primitives as prim
-from pymbolic.mapper.evaluator import UnknownVariableError
-
 from lanky._term_ops import override, shown_value
 from lanky.ir.errors import (
     MixedDomains,
@@ -25,9 +22,10 @@ from lanky.ir.errors import (
     ReadTooEarly,
     SymbolicBoolError,
     UnknownName,
+    UnknownVariableError,
     _prelude_types,
 )
-from lanky.ir.nodes import Dim, Exists, Forall, Sum, Var, init_args, opaque
+from lanky.ir.nodes import Dim, Exists, Forall, Sum, Term, Var, init_args, opaque
 from lanky.ir.ops import SymbolicMixin, _reading, code_reads
 from lanky.ir.pretty import free_variables
 from lanky.ir.trace import _READING, BUILTIN_OVERRIDES, _binding_literals
@@ -58,7 +56,7 @@ EVALUATED_BUILTINS = frozenset(
 
 def _holds_symbolic(value: Any) -> bool:
     """Whether ``value`` is a term, or a container that holds one."""
-    if isinstance(value, prim.ExpressionNode):
+    if isinstance(value, Term):
         return True
     if isinstance(value, tuple | list | set | frozenset):
         return any(_holds_symbolic(item) for item in value)
@@ -76,6 +74,8 @@ def _untraced() -> Iterator[None]:
 
 class BuiltinName(Var):
     """A builtin of Python's that an annotation names and nothing in it binds."""
+
+    __slots__ = ()
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
         """The builtin at concrete arguments; refused at symbolic ones."""
@@ -216,7 +216,7 @@ def _kept_by_name(fn: Any, namespace: Any) -> Any:
     @functools.wraps(fn)
     def call(*arguments: Any) -> Any:
         if len(arguments) != len(parameters) or not any(
-            isinstance(argument, prim.ExpressionNode) for argument in arguments
+            isinstance(argument, Term) for argument in arguments
         ):
             return fn(*arguments)
         try:
@@ -404,14 +404,14 @@ def _substitute_eager(node: Any, subst: dict[str, Any], *, concrete: bool) -> An
         return sum_type.of(
             *(_substitute_eager(piece, subst, concrete=concrete) for piece in node.pieces)
         )
-    if isinstance(node, prim.ExpressionNode):
+    if isinstance(node, Term):
         if concrete:
             free = free_variables(node)
             if free and all(name in subst and not _holds_symbolic(subst[name]) for name in free):
                 from lanky.ir.eval import evaluate
 
                 return evaluate(node, subst)
-        if isinstance(node, prim.Variable):
+        if isinstance(node, Var):
             return subst.get(node.name, node)
         if isinstance(node, Forall | Exists | Sum):
             inner = dict(subst)

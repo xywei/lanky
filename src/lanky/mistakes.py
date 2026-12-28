@@ -11,8 +11,7 @@ import traceback
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-import pymbolic.primitives as prim
-
+from lanky.terms import Call, Term, Var
 from lanky.visitor import walk_terms
 
 __all__ = [
@@ -112,7 +111,7 @@ def _called(term: Any) -> set[str]:
     return {
         node.function.name
         for node in walk_terms(term)
-        if isinstance(node, prim.Call) and isinstance(node.function, prim.Variable)
+        if isinstance(node, Call) and isinstance(node.function, Var)
     }
 
 
@@ -141,7 +140,7 @@ def read_too_early(fn: Any, raw: Mapping[str, Any]) -> str | None:
         kept = {
             getattr(part, "name", None)
             for part in walk_terms(value)
-            if isinstance(part, prim.Variable)
+            if isinstance(part, Var)
         }
         for read in _reads(annotation) & set(_parameters(node)):
             if read not in kept and not _symbolic(fn.__globals__.get(read)):
@@ -152,7 +151,7 @@ def read_too_early(fn: Any, raw: Mapping[str, Any]) -> str | None:
 def _symbolic(value: Any) -> bool:
     from lanky.terms import Dim
 
-    return isinstance(value, prim.ExpressionNode | Dim)
+    return isinstance(value, Term | Dim)
 
 
 def _too_early(path: str, line: int) -> str:

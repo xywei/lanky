@@ -1,7 +1,7 @@
 """Declarative algebraic and semantic traits for Lanky IR expression nodes.
 
 This module intentionally has zero dependencies on ``sympy``, ``numpy``,
-``pymbolic``, or ``lanky.lean`` so core passes can query operator properties
+or ``lanky.lean`` so core passes can query operator properties
 without pulling in heavy numeric or solver backends.
 """
 
@@ -75,9 +75,8 @@ _EXTREMUM_TRAITS = (
 )
 
 #: Built-in operator traits keyed by ``(module, class_name)`` so querying traits
-#: never forces an eager import of ``lanky.terms`` or ``pymbolic``.
+#: never forces an eager import of ``lanky.terms``.
 _BUILTIN_TRAITS: dict[tuple[str, str], OpTrait] = {
-    # lanky.terms nodes
     ("lanky.terms", "Var"): OpTrait.PURE,
     ("lanky.terms", "Dim"): OpTrait.PURE,
     ("lanky.terms", "BuiltinName"): OpTrait.PURE,
@@ -105,23 +104,6 @@ _BUILTIN_TRAITS: dict[tuple[str, str], OpTrait] = {
     ("lanky.terms", "Extremum"): _EXTREMUM_TRAITS,
     ("lanky.terms", "Elementary"): OpTrait.PURE,
     ("lanky.terms", "OpaqueCall"): OpTrait.PURE,
-    # Plain pymbolic.primitives counterparts
-    ("pymbolic.primitives", "Variable"): OpTrait.PURE,
-    ("pymbolic.primitives", "Sum"): _ADD_TRAITS,
-    ("pymbolic.primitives", "Product"): _PRODUCT_TRAITS,
-    ("pymbolic.primitives", "Quotient"): OpTrait.PURE,
-    ("pymbolic.primitives", "FloorDiv"): _EXACT_INT_OP,
-    ("pymbolic.primitives", "Remainder"): _EXACT_INT_OP,
-    ("pymbolic.primitives", "Power"): OpTrait.PURE,
-    ("pymbolic.primitives", "BitwiseXor"): _BITWISE_XOR_TRAITS,
-    ("pymbolic.primitives", "LeftShift"): _EXACT_INT_OP,
-    ("pymbolic.primitives", "RightShift"): _EXACT_INT_OP,
-    ("pymbolic.primitives", "Call"): OpTrait.PURE,
-    ("pymbolic.primitives", "Subscript"): OpTrait.PURE,
-    ("pymbolic.primitives", "Comparison"): _COMPARISON_TRAITS,
-    ("pymbolic.primitives", "LogicalAnd"): _LOGIC_LATTICE_TRAITS,
-    ("pymbolic.primitives", "LogicalOr"): _LOGIC_LATTICE_TRAITS,
-    ("pymbolic.primitives", "LogicalNot"): _LOGIC_UNARY_TRAITS,
 }
 
 #: Explicit user/extension registrations taking precedence over built-in defaults.
@@ -164,6 +146,10 @@ def _class_traits(cls: type[Any]) -> OpTrait:
         if base in _REGISTRY:
             resolved = _REGISTRY[base]
             break
+        declared = base.__dict__.get("op_trait")
+        if isinstance(declared, OpTrait):
+            resolved = declared
+            break
         builtin = _BUILTIN_TRAITS.get((base.__module__, base.__name__))
         if builtin is not None:
             resolved = builtin
@@ -187,7 +173,7 @@ def op_traits(node: Any) -> OpTrait:
     traits = _class_traits(cls)
     if cls not in _REGISTRY:
         key = (cls.__module__, cls.__name__)
-        if key in (("lanky.terms", "Comparison"), ("pymbolic.primitives", "Comparison")):
+        if key == ("lanky.terms", "Comparison"):
             if getattr(node, "operator", None) in ("==", "!="):
                 traits |= OpTrait.COMMUTATIVE
         elif key == ("lanky.terms", "Elementary"):

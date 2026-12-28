@@ -14,8 +14,6 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import (
     affine_int as _affine,
 )
@@ -35,10 +33,22 @@ from lanky.induction import substitute
 from lanky.prelude import FinType, Refined, Sort
 from lanky.terms import (
     Abs,
+    Add,
+    Call,
+    Comparison,
     Elementary,
     Exists,
+    FloorDiv,
     Forall,
+    LogicalAnd,
+    LogicalNot,
+    LogicalOr,
     OpaqueCall,
+    Power,
+    Product,
+    Quotient,
+    Remainder,
+    Subscript,
     Sum,
     Var,
     conjuncts,
@@ -178,7 +188,7 @@ def hypothesis_names(fact: Any, statement: Any) -> dict[str, str]:
     names = [str(entry[0]) for entry in entries]
     if len(names) == 1:
         props = [guard]
-    elif isinstance(guard, prim.LogicalAnd) and len(guard.children) == len(names):
+    elif isinstance(guard, LogicalAnd) and len(guard.children) == len(names):
         props = list(guard.children)
     else:
         return {}
@@ -322,7 +332,7 @@ def _user(plan: FamilyPlan, term: Any) -> Any:
     }
     if plan.order != plan.target.name:
         values[plan.order] = plan.target
-    values[plan.successor] = prim.Sum((plan.target, -plan.step))
+    values[plan.successor] = Add((plan.target, -plan.step))
     return _tidy(substitute(term, values))
 
 
@@ -426,9 +436,9 @@ def _solve(
         name = present[0]
         rest = _from_affine({key: value for key, value in form.items() if key != name})
         # written = sign * name + rest, so name = sign * (wanted - rest)
-        value = prim.Sum((wanted, prim.Product((-1, rest))))
+        value = Add((wanted, Product((-1, rest))))
         if form[name] < 0:
-            value = prim.Product((-1, value))
+            value = Product((-1, value))
         value = _tidy(value)
         if name in values and _key((values[name],)) != _key((value,)):
             return None
@@ -451,12 +461,12 @@ def _chain_order(case: Any, uses: tuple[Any, ...], lemmas: Mapping[str, Any]) ->
     for use in uses:
         lemma = lemmas.get(use.lemma)
         applied = _applications(_instance(lemma, use.arguments)) if lemma is not None else []
-        atoms.append({_key((prim.Variable(name), *arguments)) for name, arguments in applied})
+        atoms.append({_key((Var(name), *arguments)) for name, arguments in applied})
     goal = case.goal
-    start = _applications(goal.left) if isinstance(goal, prim.Comparison) else []
+    start = _applications(goal.left) if isinstance(goal, Comparison) else []
     if not start:
         start = _applications(goal)
-    seen = {_key((prim.Variable(name), *arguments)) for name, arguments in start}
+    seen = {_key((Var(name), *arguments)) for name, arguments in start}
     latest = set(seen)
     remaining = list(range(len(uses)))
     ordered = []
@@ -606,7 +616,7 @@ def _from_cas(expr: Any) -> Any:
         for index, application in enumerate(applications)
     }
     variables = {
-        mark.name: prim.Subscript(
+        mark.name: Subscript(
             Var(application.func.__name__),
             tuple(_tidy(_from_cas(argument)) for argument in application.args),
         )
@@ -768,13 +778,13 @@ def _from_affine(form: Mapping[str, int], order: list[str] | None = None) -> Any
         if coefficient == 1:
             children.append(var)
         elif coefficient == -1:
-            children.append(prim.Product((-1, var)))
+            children.append(Product((-1, var)))
         else:
-            children.append(prim.Product((coefficient, var)))
+            children.append(Product((coefficient, var)))
     constant = form.get("", 0)
     if constant or not children:
         children.append(constant)
-    return children[0] if len(children) == 1 else prim.Sum(tuple(children))
+    return children[0] if len(children) == 1 else Add(tuple(children))
 
 
 class _TidyRewriter(TermRewriter):
@@ -821,7 +831,7 @@ def _first_seen(expr: Any) -> list[str]:
     """The variables of ``expr`` in the order they first appear."""
     seen: list[str] = []
     for node in walk_terms(expr):
-        if isinstance(node, prim.Variable) and node.name not in seen:
+        if isinstance(node, Var) and node.name not in seen:
             seen.append(node.name)
     return seen
 
@@ -852,7 +862,7 @@ def python_source(expr: Any, outer: int = 0) -> str:
     """
     if isinstance(expr, bool):
         return str(expr)
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         return expr.name
     if isinstance(expr, Fraction):
         if expr.denominator == 1:
@@ -882,19 +892,19 @@ def python_source(expr: Any, outer: int = 0) -> str:
     if spine is not None:
         name, arguments = spine
         return f"{name}[{', '.join(python_source(argument) for argument in arguments)}]"
-    if isinstance(expr, prim.Comparison):
+    if isinstance(expr, Comparison):
         text = (
             f"{python_source(expr.left, _CMP + 1)} {expr.operator} "
             f"{python_source(expr.right, _CMP + 1)}"
         )
         return _wrap(text, _CMP, outer)
-    if isinstance(expr, prim.LogicalAnd | prim.LogicalOr):
-        joiner, level = (" and ", _AND) if isinstance(expr, prim.LogicalAnd) else (" or ", _OR)
+    if isinstance(expr, LogicalAnd | LogicalOr):
+        joiner, level = (" and ", _AND) if isinstance(expr, LogicalAnd) else (" or ", _OR)
         text = joiner.join(python_source(child, level + 1) for child in expr.children)
         return _wrap(text, level, outer)
-    if isinstance(expr, prim.LogicalNot):
+    if isinstance(expr, LogicalNot):
         return _wrap(f"not {python_source(expr.child, _NOT)}", _NOT, outer)
-    if isinstance(expr, prim.Sum):
+    if isinstance(expr, Add):
         parts = []
         for position, child in enumerate(expr.children):
             negated = _negated(child)
@@ -907,9 +917,9 @@ def python_source(expr: Any, outer: int = 0) -> str:
             else:
                 parts.append(python_source(child, _ADD))
         return _wrap("".join(parts), _ADD, outer)
-    if isinstance(expr, prim.Product):
+    if isinstance(expr, Product):
         negated = _negated(expr)
-        if isinstance(negated, prim.Product) and _negated(negated) is None:
+        if isinstance(negated, Product) and _negated(negated) is None:
             # -x * y is (-x) * y, a product whose first factor stands behind the minus
             factors = [f"-{python_source(negated.children[0], _NEG)}"]
             factors += [python_source(child, _MUL + 1) for child in negated.children[1:]]
@@ -919,23 +929,23 @@ def python_source(expr: Any, outer: int = 0) -> str:
         factors = [python_source(expr.children[0], _MUL)]
         factors += [python_source(child, _MUL + 1) for child in expr.children[1:]]
         return _wrap(" * ".join(factors), _MUL, outer)
-    if isinstance(expr, prim.QuotientBase):
+    if isinstance(expr, Quotient | FloorDiv | Remainder):
         symbol = "/"
-        if isinstance(expr, prim.FloorDiv):
+        if isinstance(expr, FloorDiv):
             symbol = "//"
-        elif isinstance(expr, prim.Remainder):
+        elif isinstance(expr, Remainder):
             symbol = "%"
         text = (
             f"{python_source(expr.numerator, _MUL)} {symbol} "
             f"{python_source(expr.denominator, _MUL + 1)}"
         )
         return _wrap(text, _MUL, outer)
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, Power):
         base = python_source(expr.base, _POW + 1)
         exponent = python_source(expr.exponent, _NEG)
         joiner = "**" if _simple(expr.base) and _simple(expr.exponent) else " ** "
         return _wrap(f"{base}{joiner}{exponent}", _POW, outer)
-    if isinstance(expr, prim.Call):
+    if isinstance(expr, Call):
         arguments = ", ".join(python_source(argument) for argument in expr.parameters)
         return f"{python_source(expr.function, _ATOM)}({arguments})"
     return str(expr)
@@ -949,7 +959,7 @@ def _negative_number(value: Any) -> bool:
 
 def _simple(expr: Any) -> bool:
     """Whether ``ruff format`` hugs ``**`` around an operand: a name or a plain number."""
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         return True
     return (
         isinstance(expr, numbers.Number)

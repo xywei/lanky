@@ -577,7 +577,7 @@ def test_an_elementary_function_of_a_number_in_an_annotation_stays_exact() -> No
     assert floored.goal is True
     assert floored.faithful_fact().status is Status.TESTED
     # and a term with a variable has no float until it is evaluated
-    from pymbolic.mapper import UnsupportedExpressionError
+    from lanky.terms import UnsupportedExpressionError
 
     with pytest.raises(UnsupportedExpressionError):
         math.floor(exp(Var("x")))

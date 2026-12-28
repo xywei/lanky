@@ -18,25 +18,31 @@ from importlib.util import find_spec
 from numbers import Number
 from typing import Any
 
-import pymbolic.primitives as prim
-
 from lanky._term_ops import unrefined as _unrefined
 from lanky.definitions import named
 from lanky.prelude import FinType, Sort
 from lanky.terms import (
     Abs,
     Add,
+    Call,
     Comparison,
     Elementary,
     Exists,
     Extremum,
+    FloorDiv,
     Forall,
+    LogicalAnd,
+    LogicalNot,
+    LogicalOr,
     OpaqueCall,
     OpaqueFunction,
     Power,
     Product,
     Quotient,
+    Remainder,
+    Subscript,
     Sum,
+    Term,
     Var,
     evaluate,
     render,
@@ -180,28 +186,28 @@ def to_sympy(expr: Any, symbols: Mapping[str, Any]) -> Any:
 
 def _translate(expr: Any, symbols: Mapping[str, Any], sympy: Any) -> Any:
     """Translate ``expr`` to SymPy, or validate its shape when ``sympy`` is ``None``."""
-    if isinstance(expr, prim.Variable):
+    if isinstance(expr, Var):
         if expr.name not in symbols:
             raise Untranslatable(
                 f"{expr.name} is not bound by a quantifier of the statement, so its "
                 "sort is not known"
             )
         return symbols[expr.name]
-    if not isinstance(expr, prim.ExpressionNode):
+    if not isinstance(expr, Term):
         return _number(expr, sympy)
-    if isinstance(expr, prim.Sum | prim.Product):
+    if isinstance(expr, Add | Product):
         children = [_translate(child, symbols, sympy) for child in expr.children]
         if sympy is None:
             return None
-        return (sympy.Add if isinstance(expr, prim.Sum) else sympy.Mul)(*children)
-    if isinstance(expr, prim.FloorDiv | prim.Remainder):
-        kind = "floor division" if isinstance(expr, prim.FloorDiv) else "remainder"
+        return (sympy.Add if isinstance(expr, Add) else sympy.Mul)(*children)
+    if isinstance(expr, FloorDiv | Remainder):
+        kind = "floor division" if isinstance(expr, FloorDiv) else "remainder"
         raise Untranslatable(f"{render(expr)} is a {kind}, which the bridge does not take")
-    if isinstance(expr, prim.Quotient):
+    if isinstance(expr, Quotient):
         numerator = _translate(expr.numerator, symbols, sympy)
         denominator = _translate(expr.denominator, symbols, sympy)
         return None if sympy is None else numerator / denominator
-    if isinstance(expr, prim.Power):
+    if isinstance(expr, Power):
         base = _translate(expr.base, symbols, sympy)
         exponent = _translate(expr.exponent, symbols, sympy)
         return None if sympy is None else sympy.Pow(base, exponent)
@@ -239,14 +245,14 @@ def _translate(expr: Any, symbols: Mapping[str, Any], sympy: Any) -> Any:
         if sympy is None:
             return None
         return (sympy.Max if expr.function == "max" else sympy.Min)(*arguments)
-    if isinstance(expr, prim.Call):
+    if isinstance(expr, Call):
         what = "a family applied to an argument"
-    elif isinstance(expr, prim.Subscript):
+    elif isinstance(expr, Subscript):
         what = "a subscript"
     elif isinstance(expr, Sum):
         what = "a reduction"
     elif isinstance(
-        expr, Forall | Exists | prim.Comparison | prim.LogicalAnd | prim.LogicalOr | prim.LogicalNot
+        expr, Forall | Exists | Comparison | LogicalAnd | LogicalOr | LogicalNot
     ):
         what = "a proposition used as a number"
     else:
@@ -311,11 +317,11 @@ def _comparisons(term: Any, binders: tuple) -> Iterator[tuple[Any, tuple]]:
     if isinstance(term, Forall):
         yield from _comparisons(term.body, (*binders, *term.binders))
         return
-    if isinstance(term, prim.LogicalAnd):
+    if isinstance(term, LogicalAnd):
         for child in term.children:
             yield from _comparisons(child, binders)
         return
-    if isinstance(term, prim.Comparison) and term.operator == "==":
+    if isinstance(term, Comparison) and term.operator == "==":
         yield term, binders
         return
     if isinstance(term, bool):
@@ -424,8 +430,8 @@ def is_finite_expr(expr: Any) -> bool:
 def lower_expr(
     expr: Any,
     *,
-    resolve_var: Callable[[prim.Variable], Any] | None = None,
-    resolve_app: Callable[[prim.Call | prim.Subscript], Any] | None = None,
+    resolve_var: Callable[[Var], Any] | None = None,
+    resolve_app: Callable[[Call | Subscript], Any] | None = None,
     resolve_other: Callable[[Any], Any] | None = None,
 ) -> Any:
     """Lower a lanky arithmetic term to a CAS expression with pluggable var/app/other hooks."""
@@ -434,23 +440,23 @@ def lower_expr(
     def _convert(node: Any) -> Any:
         if isinstance(node, bool):
             raise Untranslatable(f"{node} is a truth value")
-        if isinstance(node, prim.Variable):
+        if isinstance(node, Var):
             if resolve_var is not None:
                 return resolve_var(node)
             return sympy.Symbol(node.name)
         if isinstance(node, numbers.Number):
             return _number(node, sympy)
-        if isinstance(node, prim.Call | prim.Subscript):
+        if isinstance(node, Call | Subscript):
             if resolve_app is not None:
                 return resolve_app(node)
             raise Untranslatable("an application of something that is not a family")
-        if isinstance(node, prim.Sum):
+        if isinstance(node, Add):
             return sympy.Add(*(_convert(child) for child in node.children))
-        if isinstance(node, prim.Product):
+        if isinstance(node, Product):
             return sympy.Mul(*(_convert(child) for child in node.children))
-        if isinstance(node, prim.Quotient):
+        if isinstance(node, Quotient):
             return _convert(node.numerator) / _convert(node.denominator)
-        if isinstance(node, prim.Power):
+        if isinstance(node, Power):
             return sympy.Pow(_convert(node.base), _convert(node.exponent))
         if isinstance(node, Elementary):
             attr = _ELEMENTARY_NAMES.get(node.function)
