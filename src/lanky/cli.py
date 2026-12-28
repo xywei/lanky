@@ -43,6 +43,7 @@ from lanky.plugins import registry
 __all__ = [
     "CheckVerb",
     "ExplainVerb",
+    "ExportLeanVerb",
     "build_parser",
     "decline_lines",
     "main",
@@ -613,6 +614,86 @@ class ExplainVerb:
         return code
 
 
+class ExportLeanVerb:
+    """``lanky export-lean``: export a ProofIR certificate JSON pair to standalone Lean 4."""
+
+    name = "export-lean"
+    help = "export an E-graph, interval, or Lean ProofIR certificate as a standalone .lean file"
+
+    def add_arguments(self, parser: argparse.ArgumentParser, /) -> None:
+        """Declare the arguments of ``export-lean``."""
+        parser.add_argument(
+            "certificate",
+            metavar="CERT_JSON",
+            help=(
+                "JSON file holding a serialized Certificate "
+                "(or {'certificate': ..., 'obligation': ...})"
+            ),
+        )
+        parser.add_argument(
+            "--obligation",
+            default=None,
+            metavar="OB_JSON",
+            help="JSON file holding the serialized Obligation (if not bundled in CERT_JSON)",
+        )
+        parser.add_argument(
+            "-o",
+            "--output",
+            default=None,
+            metavar="OUT_LEAN",
+            help="write the standalone .lean file to OUT_LEAN (defaults to stdout)",
+        )
+        parser.add_argument(
+            "--name",
+            default=None,
+            metavar="THEOREM",
+            help="override the emitted Lean theorem name",
+        )
+        parser.add_argument(
+            "--check",
+            action="store_true",
+            help="verify the exported theorem in the Lean 4 kernel before writing",
+        )
+
+    def run(self, args: argparse.Namespace, /) -> int:
+        """Load JSON inputs, render (and optionally kernel-check) standalone Lean 4 source."""
+        from lanky.backends.lean.replay import export_lean_certificate
+        from lanky.proof_ir import Certificate, Obligation
+
+        cert_path = Path(args.certificate)
+        if not cert_path.is_file():
+            print(f"lanky export-lean: no such file: {args.certificate}")
+            return 2
+        payload = json.loads(cert_path.read_text(encoding="utf-8"))
+        if isinstance(payload, dict) and "certificate" in payload and "obligation" in payload:
+            cert = Certificate.from_dict(payload["certificate"])
+            obligation = Obligation.from_dict(payload["obligation"])
+        else:
+            if not args.obligation:
+                print("lanky export-lean: provide --obligation OB_JSON or a bundled JSON file")
+                return 2
+            ob_path = Path(args.obligation)
+            if not ob_path.is_file():
+                print(f"lanky export-lean: no such file: {args.obligation}")
+                return 2
+            cert = Certificate.from_dict(payload)
+            obligation = Obligation.from_dict(json.loads(ob_path.read_text(encoding="utf-8")))
+        try:
+            source = export_lean_certificate(
+                cert,
+                obligation,
+                args.output,
+                check_in_lean=bool(args.check),
+                theorem_name=args.name,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"lanky export-lean: {exc}")
+            return 1
+        if args.output is None:
+            print(source, end="")
+        return 0
+
+
 def _failed(ledger: Ledger) -> bool:
     """Whether a check of this ledger fails, whatever it was asked to print."""
     return bool(ledger.vacuous() or ledger.duplicated()) or any(
@@ -752,7 +833,7 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Any]]:
     parser.add_argument("--version", action="version", version=f"lanky {__version__}")
     subparsers = parser.add_subparsers(dest="verb")
     verbs: dict[str, Any] = {}
-    for verb in [CheckVerb(), ExplainVerb(), *registry.verbs]:
+    for verb in [CheckVerb(), ExplainVerb(), ExportLeanVerb(), *registry.verbs]:
         if verb.name in verbs:
             continue
         verbs[verb.name] = verb
