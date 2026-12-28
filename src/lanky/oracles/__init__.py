@@ -21,6 +21,8 @@ from lanky.algebra import AlgebraOracle
 from lanky.oracles import hpc as _hpc  # noqa: F401 - registers the lanky.hpc lemma library
 from lanky.oracles.cas import CasOracle
 from lanky.oracles.egraph import EGraphOracle
+from lanky.oracles.intervals import IntervalOracle
+from lanky.oracles.known import KnownOracle
 from lanky.oracles.lean import LeanOracle
 from lanky.oracles.polynomials import PolynomialOracle
 from lanky.oracles.release import ReleaseOracle
@@ -32,6 +34,8 @@ __all__ = [
     "AlgebraOracle",
     "CasOracle",
     "EGraphOracle",
+    "IntervalOracle",
+    "KnownOracle",
     "LeanOracle",
     "PolynomialOracle",
     "ReleaseOracle",

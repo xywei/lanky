@@ -11,6 +11,8 @@ from typing import Any
 
 _SUBMODULES: dict[str, str] = {
     "cache": "lanky.backends.lean.cache",
+    "lower": "lanky.backends.lean.lower",
+    "lower_emit": "lanky.backends.lean.lower_emit",
     "oracle": "lanky.backends.lean.oracle",
     "printer": "lanky.backends.lean.printer",
     "session": "lanky.backends.lean.session",
@@ -24,9 +26,11 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "ProofCache": ("lanky.backends.lean.cache", "ProofCache"),
     "UnsupportedTerm": ("lanky.backends.lean.printer", "UnsupportedTerm"),
     "claim_statement": ("lanky.backends.lean.printer", "claim_statement"),
+    "compile_proof": ("lanky.backends.lean.lower", "compile_proof"),
     "decline": ("lanky.backends.lean.oracle", "decline"),
     "dialect": ("lanky.backends.lean.printer", "dialect"),
     "kill_servers": ("lanky.backends.lean.session", "kill_servers"),
+    "lower_proof_node_to_lean": ("lanky.backends.lean.lower", "lower_proof_node_to_lean"),
     "print_lean": ("lanky.backends.lean.printer", "print_lean"),
     "statement_of": ("lanky.backends.lean.printer", "statement_of"),
     "tactic_ladder": ("lanky.backends.lean.tactics", "tactic_ladder"),

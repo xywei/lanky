@@ -42,6 +42,8 @@ def test_split_facades_stay_thin_and_replaced_monoliths_are_removed() -> None:
         "egraph/__init__.py": 150,
         "diagnose/__init__.py": 150,
         "intervals/__init__.py": 220,
+        "proof_ir/__init__.py": 150,
+        "proofs/compile.py": 150,
     }
     for rel, limit in thin_limits.items():
         loc = len((SRC_ROOT / rel).read_text(encoding="utf-8").splitlines())
@@ -64,6 +66,13 @@ def test_split_facades_stay_thin_and_replaced_monoliths_are_removed() -> None:
         "lanky.backends.lean.printer",
         "lanky.backends.lean._oracle_obligations",
         "lanky.backends.lean.oracle",
+        "lanky.backends.lean.lower_emit",
+        "lanky.backends.lean.lower",
+        "lanky.proof_ir.types",
+        "lanky.proof_ir.serde",
+        "lanky.proof_ir.lower",
+        "lanky.proof_ir",
+        "lanky.oracles.intervals",
         "lanky.proofs._trace_ir",
         "lanky.proofs._trace_inspect",
         "lanky.proofs._trace_finalize",

@@ -93,6 +93,7 @@ _EXPORTS: dict[str, tuple[str, str | None]] = {
     "CitedClaim": ("lanky.theory", "CitedClaim"),
     "Claim": ("lanky.theory", "Claim"),
     "claim": ("lanky.theory", "claim"),
+    "proof_ir": ("lanky.proof_ir", None),
     "traits": ("lanky.traits", None),
     "visitor": ("lanky.visitor", None),
 }
