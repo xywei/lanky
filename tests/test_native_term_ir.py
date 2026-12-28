@@ -460,7 +460,7 @@ assert all(entry.status in (Status.DECIDED, Status.TESTED, Status.PROVED) for en
 # 8. lanky.interop stays strictly lazy and never imports pymbolic on import
 import lanky.interop
 assert "lanky.interop.pymbolic" not in sys.modules
-assert lanky.interop.list_bridges() == ("pymbolic",)
+assert lanky.interop.list_bridges() == ("maxima", "pymbolic")
 assert sys.modules["pymbolic"] is None
 
 import lanky.interop.pymbolic as pymbolic_bridge

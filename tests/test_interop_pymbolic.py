@@ -75,7 +75,7 @@ def test_lanky_interop_namespace_is_strictly_lazy() -> None:
         "assert 'lanky.interop' not in sys.modules\n"
         "assert 'pymbolic' not in sys.modules\n"
         "interop_mod = lanky.interop\n"
-        "assert interop_mod.list_bridges() == ('pymbolic',)\n"
+        "assert interop_mod.list_bridges() == ('maxima', 'pymbolic')\n"
         "assert 'lanky.interop.pymbolic' not in sys.modules\n"
         "assert 'pymbolic' not in sys.modules\n"
         "pym_bridge = interop_mod.pymbolic\n"
