@@ -773,21 +773,6 @@ def _asked_by_annotation(frame: Any) -> bool:
     return any(id(code) in reading for reading in _ANNOTATION_CODE.get())
 
 
-def _hashed_unless_annotation(cls: type) -> type:
-    """Ensure ``cls.__hash__`` respects :func:`_refuse_hashing` during annotation evaluation."""
-    generated = cls.__hash__
-
-    def __hash__(self: Any) -> int:
-        if _ANNOTATION_CODE.get():
-            _terms_hook("_refuse_hashing", _refuse_hashing)(self, sys._getframe(1))
-        return generated(self)
-
-    __hash__.__qualname__ = f"{cls.__qualname__}.__hash__"
-    __hash__.__doc__ = SymbolicMixin.__hash__.__doc__
-    cls.__hash__ = __hash__  # type: ignore[method-assign]
-    return cls
-
-
 # }}}
 
 

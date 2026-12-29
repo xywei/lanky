@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping
 from fractions import Fraction
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from lanky.egraph.types import EquivalenceProof, Expr, ProofStep
+if TYPE_CHECKING:
+    from lanky.egraph.types import EquivalenceProof, Expr
 from lanky.ir.nodes import (
     Abs,
     Add,
@@ -96,9 +99,10 @@ def _encode_value(value: Any) -> Any:
         return serialize_term(value)
     if isinstance(value, (Sort, FinType, FnType, Refined, SumType)):
         return serialize_domain(value)
-    if isinstance(value, EquivalenceProof):
+    cls_name = type(value).__name__
+    if cls_name == "EquivalenceProof" and type(value).__module__.startswith("lanky.egraph"):
         return _encode_equiv_proof(value)
-    if isinstance(value, Expr):
+    if cls_name == "Expr" and type(value).__module__.startswith("lanky.egraph"):
         return _encode_egraph_expr(value)
     if isinstance(value, Origin):
         return origin_to_dict(value)
@@ -515,6 +519,8 @@ def _encode_egraph_expr(expr: Expr) -> dict[str, Any]:
 
 
 def _decode_egraph_expr(data: Mapping[str, Any]) -> Expr:
+    from lanky.egraph.types import Expr
+
     return Expr(
         str(data["op"]),
         tuple(_decode_egraph_expr(c) for c in data["children"]),
@@ -544,6 +550,8 @@ def _encode_equiv_proof(proof: EquivalenceProof) -> dict[str, Any]:
 
 
 def _decode_equiv_proof(data: Mapping[str, Any]) -> EquivalenceProof:
+    from lanky.egraph.types import EquivalenceProof, ProofStep
+
     steps = tuple(
         ProofStep(
             before=_decode_egraph_expr(s["before"]),
@@ -593,14 +601,26 @@ def origin_from_dict(data: Mapping[str, Any]) -> Origin:
 
 
 def obligation_to_dict(obligation: Obligation) -> dict[str, Any]:
+    params_d = [[name, serialize_domain(dom)] for name, dom in obligation.params]
+    hyps_d = [serialize_term(h) for h in obligation.hypotheses]
+    goal_d = serialize_term(obligation.goal)
+    digest: str | None = obligation.__dict__.get("_cached_digest")
+    if digest is None:
+        canonical = json.dumps(
+            {"params": params_d, "hypotheses": hyps_d, "goal": goal_d},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        object.__setattr__(obligation, "_cached_digest", digest)
     return {
         "__type__": "obligation",
         "schema_version": SCHEMA_VERSION,
         "id": obligation.id,
-        "digest": obligation.digest(),
-        "params": [[name, serialize_domain(dom)] for name, dom in obligation.params],
-        "hypotheses": [serialize_term(h) for h in obligation.hypotheses],
-        "goal": serialize_term(obligation.goal),
+        "digest": digest,
+        "params": params_d,
+        "hypotheses": hyps_d,
+        "goal": goal_d,
         "origin": None if obligation.origin is None else origin_to_dict(obligation.origin),
         "tags": list(obligation.tags),
     }

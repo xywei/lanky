@@ -19,12 +19,12 @@ core Lean where it is installed, and skip where it is not.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
 
 from conftest import claims
+from conftest import lean_or_skip as _lean_or_skip
 from lanky.check import check_path, import_path
 from lanky.citations import CitedText, Premise, proved_texts
 from lanky.ledger import Status
@@ -404,24 +404,6 @@ def test_without_lean_a_link_over_a_family_that_cannot_be_drawn_says_so(cases, m
 
 
 # {{{ with core Lean
-
-
-def _lean_or_skip() -> None:
-    """Skip a test that needs Lean, or fail it where Lean was promised."""
-    from lanky.oracles.lean import LeanOracle
-
-    reason = None
-    if os.environ.get("LANKY_LEAN_DISABLE"):
-        reason = "the Lean oracle is disabled by LANKY_LEAN_DISABLE"
-    else:
-        available, why = LeanOracle().availability()
-        if not available:
-            reason = f"no Lean oracle here: {why}"
-    if reason is None:
-        return
-    if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
-        pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
-    pytest.skip(reason)
 
 
 @pytest.fixture(scope="module")

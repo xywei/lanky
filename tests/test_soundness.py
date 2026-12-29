@@ -24,12 +24,12 @@ for refused only because nothing could be proved.
 
 from __future__ import annotations
 
-import os
 import textwrap
 
 import pytest
 
 from conftest import claims
+from conftest import lean_or_skip as _lean_or_skip
 from lanky.check import check_path
 from lanky.cli import main as lanky_main
 from lanky.ledger import Status
@@ -134,24 +134,6 @@ with starts_at_zero as (f, zero):
 def any_table_starts_at_zero(g: Fn[Nat, Int]) -> g[0] == 0:
     return by(first_is_zero(g))
 '''
-
-
-def _lean_or_skip() -> None:
-    """Skip a test that needs Lean, or fail it where Lean was promised."""
-    from lanky.oracles.lean import LeanOracle
-
-    reason = None
-    if os.environ.get("LANKY_LEAN_DISABLE"):
-        reason = "the Lean oracle is disabled by LANKY_LEAN_DISABLE"
-    else:
-        available, why = LeanOracle().availability()
-        if not available:
-            reason = f"no Lean oracle here: {why}"
-    if reason is None:
-        return
-    if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
-        pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
-    pytest.skip(reason)
 
 
 def _lean_side_only(monkeypatch) -> None:

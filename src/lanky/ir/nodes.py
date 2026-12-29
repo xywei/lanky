@@ -115,6 +115,18 @@ def _check_arity(node: Any, new_children: Sequence[Any], expected: int) -> None:
         )
 
 
+def _structural_value_hash(value: Any) -> int:
+    """Compute a memoized structural hash for ``value`` in O(1) per shared DAG node."""
+    if isinstance(value, Term):
+        return value._structural_hash()
+    cls = type(value)
+    if cls is tuple or cls is _ChildTuple:
+        return hash(tuple(_structural_value_hash(item) for item in value))
+    if cls is list:
+        return hash(("__list__", tuple(_structural_value_hash(item) for item in value)))
+    return hash(value)
+
+
 def _structural_value_key(value: Any) -> Any:
     """Convert ``value`` into a deterministic, hashable, ``==``-safe structural key."""
     if isinstance(value, Term):
@@ -163,7 +175,11 @@ class Term:
         cached = getattr(self, "_cached_hash", None)
         if cached is not None:
             return cached
-        computed = hash(self.structural_key())
+        if type(self).structural_key is not Term.structural_key:
+            computed = hash(self.structural_key())
+        else:
+            tag: Any = self.op if self.op is not OpKind.CUSTOM else (OpKind.CUSTOM, type(self))
+            computed = hash((tag, *(_structural_value_hash(arg) for arg in init_args(self))))
         object.__setattr__(self, "_cached_hash", computed)
         return computed
 
@@ -210,6 +226,17 @@ class PropTerm(PropositionMixin, Term):
 
 
 _UNSET_KEY = object()
+_STRUCTURALLY_EQUAL: Callable[[Any, Any], bool] | None = None
+
+
+def _get_structurally_equal() -> Callable[[Any, Any], bool]:
+    global _STRUCTURALLY_EQUAL
+    fn = _STRUCTURALLY_EQUAL
+    if fn is None:
+        from lanky.ir.pretty import structurally_equal
+
+        _STRUCTURALLY_EQUAL = fn = structurally_equal
+    return fn
 
 
 class TermKey:
@@ -252,9 +279,13 @@ class TermKey:
             return True
         if self._hash is not None and other._hash is not None and self._hash != other._hash:
             return False
-        from lanky.ir.pretty import structurally_equal
-
-        return structurally_equal(a, b)
+        if isinstance(a, Term) and isinstance(b, Term):
+            if a._structural_hash() != b._structural_hash():
+                return False
+        fn = _STRUCTURALLY_EQUAL
+        if fn is None:
+            fn = _get_structurally_equal()
+        return fn(a, b)
 
     def __repr__(self) -> str:
         return f"TermKey({self.term!r})"
@@ -343,61 +374,49 @@ class Product(_NaryChildrenMixin, ExprTerm):
     children: tuple[Any, ...]
 
 
+class _BinaryNumDenMixin:
+    """Shared ``children``/``with_children`` for ``(numerator, denominator)`` binary nodes."""
+
+    __slots__ = ()
+    numerator: Any
+    denominator: Any
+
+    def children(self) -> tuple[Any, ...]:
+        return (self.numerator, self.denominator)
+
+    def with_children(self, new_children: Sequence[Any]) -> Self:
+        _check_arity(self, new_children, 2)
+        c0, c1 = new_children[0], new_children[1]
+        if c0 is self.numerator and c1 is self.denominator:
+            return self
+        return type(self)(c0, c1)  # type: ignore[call-arg]
+
+
 @dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
-class Quotient(ExprTerm):
+class Quotient(_BinaryNumDenMixin, ExprTerm):
     """True division."""
 
     op: ClassVar[OpKind] = OpKind.QUOTIENT
     numerator: Any
     denominator: Any
 
-    def children(self) -> tuple[Any, ...]:
-        return (self.numerator, self.denominator)
-
-    def with_children(self, new_children: Sequence[Any]) -> Self:
-        _check_arity(self, new_children, 2)
-        c0, c1 = new_children[0], new_children[1]
-        if c0 is self.numerator and c1 is self.denominator:
-            return self
-        return type(self)(c0, c1)
-
 
 @dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
-class FloorDiv(ExprTerm):
+class FloorDiv(_BinaryNumDenMixin, ExprTerm):
     """Floor division."""
 
     op: ClassVar[OpKind] = OpKind.FLOOR_DIV
     numerator: Any
     denominator: Any
 
-    def children(self) -> tuple[Any, ...]:
-        return (self.numerator, self.denominator)
-
-    def with_children(self, new_children: Sequence[Any]) -> Self:
-        _check_arity(self, new_children, 2)
-        c0, c1 = new_children[0], new_children[1]
-        if c0 is self.numerator and c1 is self.denominator:
-            return self
-        return type(self)(c0, c1)
-
 
 @dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
-class Remainder(ExprTerm):
+class Remainder(_BinaryNumDenMixin, ExprTerm):
     """Remainder."""
 
     op: ClassVar[OpKind] = OpKind.REMAINDER
     numerator: Any
     denominator: Any
-
-    def children(self) -> tuple[Any, ...]:
-        return (self.numerator, self.denominator)
-
-    def with_children(self, new_children: Sequence[Any]) -> Self:
-        _check_arity(self, new_children, 2)
-        c0, c1 = new_children[0], new_children[1]
-        if c0 is self.numerator and c1 is self.denominator:
-            return self
-        return type(self)(c0, c1)
 
 
 @dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
@@ -427,42 +446,40 @@ class BitwiseXor(_NaryChildrenMixin, ExprTerm):
     children: tuple[Any, ...]
 
 
+class _BinaryShiftMixin:
+    """Shared ``children``/``with_children`` for ``(shiftee, shift)`` binary nodes."""
+
+    __slots__ = ()
+    shiftee: Any
+    shift: Any
+
+    def children(self) -> tuple[Any, ...]:
+        return (self.shiftee, self.shift)
+
+    def with_children(self, new_children: Sequence[Any]) -> Self:
+        _check_arity(self, new_children, 2)
+        c0, c1 = new_children[0], new_children[1]
+        if c0 is self.shiftee and c1 is self.shift:
+            return self
+        return type(self)(c0, c1)  # type: ignore[call-arg]
+
+
 @dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
-class LeftShift(ExprTerm):
+class LeftShift(_BinaryShiftMixin, ExprTerm):
     """Left shift of an integer, as in ``k << 2``."""
 
     op: ClassVar[OpKind] = OpKind.LEFT_SHIFT
     shiftee: Any
     shift: Any
 
-    def children(self) -> tuple[Any, ...]:
-        return (self.shiftee, self.shift)
-
-    def with_children(self, new_children: Sequence[Any]) -> Self:
-        _check_arity(self, new_children, 2)
-        c0, c1 = new_children[0], new_children[1]
-        if c0 is self.shiftee and c1 is self.shift:
-            return self
-        return type(self)(c0, c1)
-
 
 @dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)
-class RightShift(ExprTerm):
+class RightShift(_BinaryShiftMixin, ExprTerm):
     """Right shift of an integer, as in ``k >> 1``."""
 
     op: ClassVar[OpKind] = OpKind.RIGHT_SHIFT
     shiftee: Any
     shift: Any
-
-    def children(self) -> tuple[Any, ...]:
-        return (self.shiftee, self.shift)
-
-    def with_children(self, new_children: Sequence[Any]) -> Self:
-        _check_arity(self, new_children, 2)
-        c0, c1 = new_children[0], new_children[1]
-        if c0 is self.shiftee and c1 is self.shift:
-            return self
-        return type(self)(c0, c1)
 
 
 @dataclasses.dataclass(frozen=True, eq=False, repr=False, slots=True)

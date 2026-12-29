@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -56,59 +57,66 @@ def test_split_facades_stay_thin_and_replaced_monoliths_are_removed() -> None:
 # {{{ 2. Acyclic isolated importability for all split submodules
 
 
-@pytest.mark.parametrize(
-    "module_name",
-    [
-        "lanky.backends.lean.printer_core",
-        "lanky.backends.lean.printer_checks",
-        "lanky.backends.lean.printer_expr",
-        "lanky.backends.lean.printer_statements",
-        "lanky.backends.lean.printer",
-        "lanky.backends.lean._oracle_obligations",
-        "lanky.backends.lean.oracle",
-        "lanky.backends.lean.lower_emit",
-        "lanky.backends.lean.lower",
-        "lanky.proof_ir.types",
-        "lanky.proof_ir.serde",
-        "lanky.proof_ir.lower",
-        "lanky.proof_ir",
-        "lanky.oracles.intervals",
-        "lanky.proofs._trace_ir",
-        "lanky.proofs._trace_inspect",
-        "lanky.proofs._trace_finalize",
-        "lanky.proofs.trace",
-        "lanky.proofs._compile_ir",
-        "lanky.proofs._compile_emit",
-        "lanky.proofs.compile",
-        "lanky.egraph.types",
-        "lanky.egraph.interop",
-        "lanky.egraph.engine",
-        "lanky.egraph.rules",
-        "lanky.egraph",
-        "lanky.diagnose.core",
-        "lanky.diagnose.shrink",
-        "lanky.diagnose.fuzz",
-        "lanky.diagnose.safety",
-        "lanky.diagnose",
-        "lanky.intervals.core",
-        "lanky.intervals.elem",
-        "lanky.intervals.rounding",
-        "lanky.intervals",
-        "lanky._testing_sampling",
-        "lanky.testing",
-    ],
+SPLIT_SUBMODULES: tuple[str, ...] = (
+    "lanky.backends.lean.printer_core",
+    "lanky.backends.lean.printer_checks",
+    "lanky.backends.lean.printer_expr",
+    "lanky.backends.lean.printer_statements",
+    "lanky.backends.lean.printer",
+    "lanky.backends.lean._oracle_obligations",
+    "lanky.backends.lean.oracle",
+    "lanky.backends.lean.lower_emit",
+    "lanky.backends.lean.lower",
+    "lanky.proof_ir.types",
+    "lanky.proof_ir.serde",
+    "lanky.proof_ir.lower",
+    "lanky.proof_ir",
+    "lanky.oracles.intervals",
+    "lanky.proofs._trace_ir",
+    "lanky.proofs._trace_inspect",
+    "lanky.proofs._trace_finalize",
+    "lanky.proofs.trace",
+    "lanky.proofs._compile_ir",
+    "lanky.proofs._compile_emit",
+    "lanky.proofs.compile",
+    "lanky.egraph.types",
+    "lanky.egraph.interop",
+    "lanky.egraph.engine",
+    "lanky.egraph.rules",
+    "lanky.egraph",
+    "lanky.diagnose.core",
+    "lanky.diagnose.shrink",
+    "lanky.diagnose.fuzz",
+    "lanky.diagnose.safety",
+    "lanky.diagnose",
+    "lanky.intervals.core",
+    "lanky.intervals.elem",
+    "lanky.intervals.rounding",
+    "lanky.intervals",
+    "lanky._testing_sampling",
+    "lanky.testing",
 )
-def test_split_submodules_import_cleanly_in_isolation(module_name: str) -> None:
+
+
+def test_split_submodules_import_cleanly_in_isolation() -> None:
     """Every split submodule imports cleanly in a fresh interpreter with zero circular imports."""
     env = {**os.environ, "PYTHONPATH": str(SRC_DIR)}
-    proc = subprocess.run(
-        [sys.executable, "-c", f"import {module_name}"],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, f"failed importing {module_name}:\n{proc.stderr or proc.stdout}"
+
+    def _check_one(module_name: str) -> tuple[str, str | None]:
+        proc = subprocess.run(
+            [sys.executable, "-c", f"import {module_name}"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return module_name, None if proc.returncode == 0 else (proc.stderr or proc.stdout)
+
+    workers = min(8, os.cpu_count() or 4)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(_check_one, SPLIT_SUBMODULES))
+    failures = [f"{mod}:\n{err}" for mod, err in results if err is not None]
+    assert not failures, "failed importing split submodules in isolation:\n" + "\n".join(failures)
 
 
 # }}}

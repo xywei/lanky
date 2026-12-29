@@ -27,6 +27,8 @@ from __future__ import annotations
 import importlib.metadata
 import os
 import time
+from collections.abc import Iterator
+from typing import NoReturn
 
 import pytest
 
@@ -83,6 +85,41 @@ def cas(monkeypatch):
     sympy = pytest.importorskip("sympy")
     monkeypatch.delenv("LANKY_CAS_DISABLE", raising=False)
     return sympy
+
+
+def without_lean(reason: str) -> NoReturn:
+    """Skip a test that needs Lean, or fail it where ``LANKY_LEAN_TEST_REQUIRED`` is set."""
+    if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
+        pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
+    pytest.skip(reason)
+
+
+def lean_or_skip() -> None:
+    """Skip a test that needs Lean, or fail it where Lean was promised."""
+    from lanky.oracles.lean import LeanOracle
+
+    if os.environ.get("LANKY_LEAN_DISABLE"):
+        without_lean("the Lean oracle is disabled by LANKY_LEAN_DISABLE")
+    available, why = LeanOracle().availability()
+    if not available:
+        without_lean(f"no Lean oracle here: {why}")
+
+
+@pytest.fixture(scope="module")
+def lean_session() -> Iterator[object]:
+    """Live core Lean 4 session, skipping only when Lean is genuinely absent (unless required)."""
+    from lanky.oracles.lean import LeanOracle
+
+    if os.environ.get("LANKY_LEAN_DISABLE"):
+        without_lean("the Lean oracle is disabled by LANKY_LEAN_DISABLE")
+    oracle = LeanOracle(timeout=float(os.environ.get("LANKY_LEAN_TEST_TIMEOUT", "120")))
+    available, reason = oracle.availability()
+    if not available:
+        without_lean(f"no Lean oracle here: {reason}")
+    if not oracle.session.start():
+        without_lean(f"the Lean REPL could not be built: {oracle.session.error}")
+    yield oracle.session
+    oracle.close()
 
 
 def claims(ledger) -> list:

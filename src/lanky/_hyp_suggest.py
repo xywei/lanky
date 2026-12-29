@@ -1257,7 +1257,7 @@ def _var_plus_const(expr: Any) -> tuple[str | None, int]:
 
 
 def _difference_pair(expr: Any) -> tuple[Any, Any] | None:
-    """Recognize ``b - a`` (pymbolic ``Sum((b, Product((-1, a))))``) -> ``(b, a)``."""
+    """Recognize ``b - a`` (native ``Add((b, Product((-1, a))))``) -> ``(b, a)``."""
     if not isinstance(expr, Add) or len(expr.children) != 2:
         return None
     c0, c1 = expr.children

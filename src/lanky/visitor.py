@@ -41,232 +41,14 @@ def _rebuild_leaf(node: Any, new_children: Sequence[Any]) -> Any:
     return node
 
 
-def _check_arity(node: Any, new_children: Sequence[Any], expected: int) -> None:
-    if len(new_children) != expected:
-        raise ValueError(
-            f"{type(node).__name__} expects {expected} child(ren), got {len(new_children)}"
-        )
-
-
 def _children_nary(node: Any) -> tuple[Any, ...]:
-    return tuple(node.children)
-
-
-def _rebuild_nary(node: Any, new_children: Sequence[Any]) -> Any:
-    old = node.children
-    if len(old) == len(new_children) and all(
-        a is b for a, b in zip(old, new_children, strict=True)
-    ):
-        return node
-    return type(node)(tuple(new_children))
-
-
-def _children_quotient(node: Any) -> tuple[Any, ...]:
-    return (node.numerator, node.denominator)
-
-
-def _rebuild_binary(node: Any, new_children: Sequence[Any], old: tuple[Any, Any]) -> Any:
-    _check_arity(node, new_children, 2)
-    c0, c1 = new_children[0], new_children[1]
-    if c0 is old[0] and c1 is old[1]:
-        return node
-    return type(node)(c0, c1)
-
-
-def _rebuild_quotient(node: Any, new_children: Sequence[Any]) -> Any:
-    return _rebuild_binary(node, new_children, (node.numerator, node.denominator))
-
-
-def _children_power(node: Any) -> tuple[Any, ...]:
-    return (node.base, node.exponent)
-
-
-def _rebuild_power(node: Any, new_children: Sequence[Any]) -> Any:
-    return _rebuild_binary(node, new_children, (node.base, node.exponent))
-
-
-def _children_shift(node: Any) -> tuple[Any, ...]:
-    return (node.shiftee, node.shift)
-
-
-def _rebuild_shift(node: Any, new_children: Sequence[Any]) -> Any:
-    return _rebuild_binary(node, new_children, (node.shiftee, node.shift))
-
-
-def _children_call(node: Any) -> tuple[Any, ...]:
-    return (node.function, *node.parameters)
-
-
-def _rebuild_call(node: Any, new_children: Sequence[Any]) -> Any:
-    if not new_children:
-        raise ValueError(f"{type(node).__name__} expects at least 1 child (function), got 0")
-    fn = new_children[0]
-    params = tuple(new_children[1:])
-    if (
-        fn is node.function
-        and len(params) == len(node.parameters)
-        and all(a is b for a, b in zip(node.parameters, params, strict=True))
-    ):
-        return node
-    return type(node)(fn, params)
-
-
-def _children_subscript(node: Any) -> tuple[Any, ...]:
-    idx = node.index
-    if isinstance(idx, tuple):
-        return (node.aggregate, *idx)
-    return (node.aggregate, idx)
-
-
-def _rebuild_subscript(node: Any, new_children: Sequence[Any]) -> Any:
-    if isinstance(node.index, tuple):
-        if len(new_children) < 1:
-            raise ValueError(f"{type(node).__name__} expects at least 1 child (aggregate), got 0")
-        agg = new_children[0]
-        idx = tuple(new_children[1:])
-        if (
-            agg is node.aggregate
-            and len(idx) == len(node.index)
-            and all(a is b for a, b in zip(node.index, idx, strict=True))
-        ):
-            return node
-        return type(node)(agg, idx)
-    _check_arity(node, new_children, 2)
-    agg, idx_single = new_children[0], new_children[1]
-    if agg is node.aggregate and idx_single is node.index:
-        return node
-    return type(node)(agg, idx_single)
-
-
-def _children_comparison(node: Any) -> tuple[Any, ...]:
-    return (node.left, node.right)
-
-
-def _rebuild_comparison(node: Any, new_children: Sequence[Any]) -> Any:
-    _check_arity(node, new_children, 2)
-    left, right = new_children[0], new_children[1]
-    if left is node.left and right is node.right:
-        return node
-    return type(node)(left, node.operator, right)
-
-
-def _children_logical_not(node: Any) -> tuple[Any, ...]:
-    return (node.child,)
-
-
-def _rebuild_logical_not(node: Any, new_children: Sequence[Any]) -> Any:
-    _check_arity(node, new_children, 1)
-    child = new_children[0]
-    return node if child is node.child else type(node)(child)
-
-
-def _children_binder(node: Any) -> tuple[Any, ...]:
-    return (node.body,) if node.guard is None else (node.body, node.guard)
-
-
-def _rebuild_binder(node: Any, new_children: Sequence[Any]) -> Any:
-    expected = 1 if node.guard is None else 2
-    _check_arity(node, new_children, expected)
-    body = new_children[0]
-    guard = None if expected == 1 else new_children[1]
-    if body is node.body and guard is node.guard:
-        return node
-    return type(node)(node.binders, body, guard)
-
-
-def _children_mixed_partial(node: Any) -> tuple[Any, ...]:
-    return (node.body, node.point, node.x_order, node.y_order)
-
-
-def _rebuild_mixed_partial(node: Any, new_children: Sequence[Any]) -> Any:
-    _check_arity(node, new_children, 4)
-    body, point, x_order, y_order = new_children
-    if (
-        body is node.body
-        and point is node.point
-        and x_order is node.x_order
-        and y_order is node.y_order
-    ):
-        return node
-    return type(node)(node.variable, body, point, x_order, y_order)
-
-
-def _children_has_sum(node: Any) -> tuple[Any, ...]:
-    return (node.series, node.limit)
-
-
-def _rebuild_has_sum(node: Any, new_children: Sequence[Any]) -> Any:
-    return _rebuild_binary(node, new_children, (node.series, node.limit))
-
-
-def _children_abs(node: Any) -> tuple[Any, ...]:
-    return (node.operand,)
-
-
-def _rebuild_abs(node: Any, new_children: Sequence[Any]) -> Any:
-    _check_arity(node, new_children, 1)
-    operand = new_children[0]
-    return node if operand is node.operand else type(node)(operand)
-
-
-def _children_extremum(node: Any) -> tuple[Any, ...]:
-    return tuple(node.arguments)
-
-
-def _rebuild_extremum(node: Any, new_children: Sequence[Any]) -> Any:
-    old = node.arguments
-    if len(old) == len(new_children) and all(
-        a is b for a, b in zip(old, new_children, strict=True)
-    ):
-        return node
-    return type(node)(node.function, tuple(new_children))
-
-
-def _children_elementary(node: Any) -> tuple[Any, ...]:
-    return (node.argument,)
-
-
-def _rebuild_elementary(node: Any, new_children: Sequence[Any]) -> Any:
-    _check_arity(node, new_children, 1)
-    arg = new_children[0]
-    return node if arg is node.argument else type(node)(node.function, arg)
-
-
-def _children_opaque_call(node: Any) -> tuple[Any, ...]:
-    return tuple(node.arguments)
-
-
-def _rebuild_opaque_call(node: Any, new_children: Sequence[Any]) -> Any:
-    old = node.arguments
-    if len(old) == len(new_children) and all(
-        a is b for a, b in zip(old, new_children, strict=True)
-    ):
-        return node
-    return type(node)(node.symbol, tuple(new_children))
-
-
-def _children_custom_expr(node: Any) -> tuple[Any, ...]:
-    cls = type(node)
-    if getattr(cls, "__dataclass_fields__", None) is not None:
-        from dataclasses import fields
-
-        return tuple(getattr(node, field.name) for field in fields(cls))
-    getinitargs = getattr(node, "__getinitargs__", None)
-    if callable(getinitargs):
-        return tuple(getinitargs())
-    return ()
-
-
-def _rebuild_custom_expr(node: Any, new_children: Sequence[Any]) -> Any:
-    old = _children_custom_expr(node)
-    _check_arity(node, new_children, len(old))
-    if all(a is b for a, b in zip(old, new_children, strict=True)):
-        return node
-    return type(node)(*new_children)
+    kids = node.children
+    return kids if type(kids) is tuple else tuple(kids)
 
 
 def _children_term_protocol(node: Any) -> tuple[Any, ...]:
-    return tuple(node.children())
+    kids = node.children()
+    return kids if type(kids) is tuple else tuple(kids)
 
 
 def _rebuild_term_protocol(node: Any, new_children: Sequence[Any]) -> Any:
@@ -274,37 +56,6 @@ def _rebuild_term_protocol(node: Any, new_children: Sequence[Any]) -> Any:
 
 
 _NodeSpec = tuple[_ChildrenFn, _RebuildFn]
-
-_BUILTIN_SPECS: dict[tuple[str, str], _NodeSpec] = {
-    ("lanky.terms", "Var"): (_no_children, _rebuild_leaf),
-    ("lanky.terms", "Dim"): (_no_children, _rebuild_leaf),
-    ("lanky.terms", "BuiltinName"): (_no_children, _rebuild_leaf),
-    ("lanky.terms", "Add"): (_children_nary, _rebuild_nary),
-    ("lanky.terms", "Product"): (_children_nary, _rebuild_nary),
-    ("lanky.terms", "Quotient"): (_children_quotient, _rebuild_quotient),
-    ("lanky.terms", "FloorDiv"): (_children_quotient, _rebuild_quotient),
-    ("lanky.terms", "Remainder"): (_children_quotient, _rebuild_quotient),
-    ("lanky.terms", "Power"): (_children_power, _rebuild_power),
-    ("lanky.terms", "BitwiseXor"): (_children_nary, _rebuild_nary),
-    ("lanky.terms", "LeftShift"): (_children_shift, _rebuild_shift),
-    ("lanky.terms", "RightShift"): (_children_shift, _rebuild_shift),
-    ("lanky.terms", "Call"): (_children_call, _rebuild_call),
-    ("lanky.terms", "Subscript"): (_children_subscript, _rebuild_subscript),
-    ("lanky.terms", "Comparison"): (_children_comparison, _rebuild_comparison),
-    ("lanky.terms", "LogicalAnd"): (_children_nary, _rebuild_nary),
-    ("lanky.terms", "LogicalOr"): (_children_nary, _rebuild_nary),
-    ("lanky.terms", "LogicalNot"): (_children_logical_not, _rebuild_logical_not),
-    ("lanky.terms", "Forall"): (_children_binder, _rebuild_binder),
-    ("lanky.terms", "Exists"): (_children_binder, _rebuild_binder),
-    ("lanky.terms", "Sum"): (_children_binder, _rebuild_binder),
-    ("lanky.terms", "MixedPartial"): (_children_mixed_partial, _rebuild_mixed_partial),
-    ("lanky.terms", "HasSum"): (_children_has_sum, _rebuild_has_sum),
-    ("lanky.terms", "Abs"): (_children_abs, _rebuild_abs),
-    ("lanky.terms", "Extremum"): (_children_extremum, _rebuild_extremum),
-    ("lanky.terms", "Elementary"): (_children_elementary, _rebuild_elementary),
-    ("lanky.terms", "OpaqueCall"): (_children_opaque_call, _rebuild_opaque_call),
-}
-
 _SPEC_CACHE: dict[type[Any], _NodeSpec] = {}
 
 
@@ -312,17 +63,19 @@ def _spec_for(cls: type[Any]) -> _NodeSpec:
     spec = _SPEC_CACHE.get(cls)
     if spec is not None:
         return spec
-    for base in cls.__mro__:
-        found = _BUILTIN_SPECS.get((base.__module__, base.__name__))
-        if found is not None:
-            _SPEC_CACHE[cls] = found
-            return found
-    if callable(getattr(cls, "with_children", None)) and callable(getattr(cls, "children", None)):
-        fallback: _NodeSpec = (_children_term_protocol, _rebuild_term_protocol)
+    if callable(getattr(cls, "with_children", None)):
+        children_attr = getattr(cls, "children", None)
+        if callable(children_attr):
+            spec = (_children_term_protocol, _rebuild_term_protocol)
+        elif children_attr is not None:
+            # N-ary Term nodes expose a ``_ChildTuple`` slot descriptor on the class.
+            spec = (_children_nary, _rebuild_term_protocol)
+        else:
+            spec = (_no_children, _rebuild_leaf)
     else:
-        fallback = (_no_children, _rebuild_leaf)
-    _SPEC_CACHE[cls] = fallback
-    return fallback
+        spec = (_no_children, _rebuild_leaf)
+    _SPEC_CACHE[cls] = spec
+    return spec
 
 
 def children(node: Any) -> tuple[Any, ...]:

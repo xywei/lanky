@@ -474,10 +474,6 @@ def no_sampler(sort: Any) -> str | None:
     return f"no sampler for {sort!r}"
 
 
-def _fraction(rng: random.Random) -> Fraction:
-    return _FRAC_TABLE[rng.randrange(-8, 9) + 8][rng.randrange(1, 5) - 1]
-
-
 def _entry_sort(codomain: Any, context: dict[str, Any], rng: random.Random) -> Any:
     """The sort a family's entries are drawn from, with its refinement settled."""
     if not isinstance(codomain, Refined):

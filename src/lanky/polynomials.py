@@ -291,7 +291,7 @@ class Poly:
         return Poly(tuple((m, Gauss(c.im)) for m, c in self.terms if c.im))
 
     def to_expr(self, variables: Mapping[str, Any] | None = None) -> Any:
-        """Convert back to a pymbolic/lanky expression (or exact numeric value)."""
+        """Convert back to a native lanky :class:`~lanky.ir.nodes.Term` or numeric value."""
         if not self.terms:
             return 0
         lookup = variables or {}
@@ -630,13 +630,13 @@ def reduce_modulo(
 
 
 def scalar(value: Any, leaf: Callable[[Any], Poly | None] | None = None) -> Poly:
-    """A Python number or a pymbolic expression as a :class:`Poly`.
+    """A Python number or a lanky :class:`~lanky.ir.nodes.Term` expression as a :class:`Poly`.
 
-    A pymbolic variable, a lanky ``Var`` among them, is an unknown. Sums,
-    products, powers with a literal natural exponent, and quotients by a
-    nonzero constant are what a polynomial is made of; anything else, a
-    function call or a division by a parameter, is outside the fragment.
-    ``leaf`` is asked first about every node and may answer for it.
+    A symbolic variable (``Var``) is an unknown. Sums, products, powers with
+    a literal natural exponent, and quotients by a nonzero constant are what a
+    polynomial is made of; anything else, a function call or a division by a
+    parameter, is outside the fragment. ``leaf`` is asked first about every
+    node and may answer for it.
 
     Raises:
         OutsideFragment: For anything that is not such a polynomial.

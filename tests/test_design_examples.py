@@ -32,6 +32,7 @@ from fractions import Fraction
 import pytest
 
 from conftest import claims
+from conftest import lean_or_skip as _lean_or_skip
 from lanky.check import check_path, import_path
 from lanky.ledger import Status
 from lanky.proofs import compile_proof, trace_proof
@@ -627,24 +628,6 @@ def test_lean_proves_the_calculation_form_of_a_recurrence_step(tmp_path) -> None
     account = fact.provenance["proof"]
     assert fact.status is Status.PROVED and fact.decided_by == "lean", account
     assert account["closed"] is True and account["summary"].startswith("induction on a"), account
-
-
-def _lean_or_skip() -> None:
-    """Skip a test that needs Lean, or fail it where Lean was promised."""
-    from lanky.oracles.lean import LeanOracle
-
-    reason = None
-    if os.environ.get("LANKY_LEAN_DISABLE"):
-        reason = "the Lean oracle is disabled by LANKY_LEAN_DISABLE"
-    else:
-        available, why = LeanOracle().availability()
-        if not available:
-            reason = f"no Lean oracle here: {why}"
-    if reason is None:
-        return
-    if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
-        pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
-    pytest.skip(reason)
 
 
 def test_a_family_its_hypotheses_do_not_reach_is_not_filled(tmp_path) -> None:

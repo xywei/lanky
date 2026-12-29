@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from conftest import claims
+from conftest import lean_or_skip as _lean_or_skip
 from lanky import Condition, ConditionNotMet, Conditions, claim, condition
 from lanky.check import check_path, import_path
 from lanky.ledger import Status, statement_lines
@@ -794,24 +795,6 @@ def test_the_line_taylor_theorems_under_segment_trace_and_read_faithfully(segmen
         proof = trace_proof(stated)
         assert proof.claim is not None and proof.claim.params == ("n",)
         assert stated.faithful_fact().status is Status.TESTED
-
-
-def _lean_or_skip() -> None:
-    """Skip a test that needs Lean, or fail it where Lean was promised."""
-    from lanky.oracles.lean import LeanOracle
-
-    reason = None
-    if os.environ.get("LANKY_LEAN_DISABLE"):
-        reason = "the Lean oracle is disabled by LANKY_LEAN_DISABLE"
-    else:
-        available, why = LeanOracle().availability()
-        if not available:
-            reason = f"no Lean oracle here: {why}"
-    if reason is None:
-        return
-    if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
-        pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
-    pytest.skip(reason)
 
 
 def test_lean_checks_a_written_proof_under_a_condition(tmp_path) -> None:

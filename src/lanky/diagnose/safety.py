@@ -261,17 +261,6 @@ def _comparison_ne(lhs: Any, rhs: Any) -> Any:
     return Comparison(lhs, "!=", rhs)
 
 
-def _comparison_lt(lhs: Any, rhs: Any) -> Any:
-    if (
-        isinstance(lhs, Integral)
-        and not isinstance(lhs, bool)
-        and isinstance(rhs, Integral)
-        and not isinstance(rhs, bool)
-    ):
-        return int(lhs) < int(rhs)
-    return Comparison(lhs, "<", rhs)
-
-
 def _bounds_condition(idx: Any, bound: Any) -> Any | None:
     """Build ``(0 <= idx) & (idx < bound)``, returning ``None`` if statically satisfied."""
     if isinstance(idx, Integral) and not isinstance(idx, bool):

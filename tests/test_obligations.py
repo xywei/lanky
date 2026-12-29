@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from conftest import without_lean as _without_lean
 from lanky.check import establish
 from lanky.cli import CheckVerb, refutation_lines
 from lanky.ledger import Fact, Ledger, Status
@@ -1751,12 +1752,6 @@ def test_a_polynomial_identity_needs_only_the_arithmetic_multiplied_out() -> Non
 
 
 # {{{ with Lean
-
-
-def _without_lean(reason: str) -> None:
-    if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
-        pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
-    pytest.skip(reason)
 
 
 @pytest.fixture(scope="module")

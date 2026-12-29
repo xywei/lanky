@@ -7,7 +7,17 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-from lanky.intervals.core import _F0, _F1, PRECISION, _product, _rational, _round
+from lanky.intervals.core import (
+    _F0,
+    _F1,
+    PRECISION,
+    _add_round,
+    _mul_round,
+    _product,
+    _rational,
+    _round,
+    _sub_round,
+)
 
 # }}}
 
@@ -92,16 +102,32 @@ def _box_round_out(
 
 def _box_square(box: tuple[Fraction, Fraction]) -> tuple[Fraction, Fraction]:
     lo, hi = box
-    if lo >= 0:
-        return _box_round_out((lo * lo, hi * hi))
-    if hi <= 0:
-        return _box_round_out((hi * hi, lo * lo))
-    m = max(-lo, hi)
-    return _F0, _round(m * m, True)
+    if lo._numerator >= 0:
+        return _mul_round(lo, lo, False), _mul_round(hi, hi, True)
+    if hi._numerator <= 0:
+        return _mul_round(hi, hi, False), _mul_round(lo, lo, True)
+    m = -lo if -lo > hi else hi
+    return _F0, _mul_round(m, m, True)
 
 
 def _box_inflate(box: tuple[Fraction, Fraction], radius: Fraction) -> tuple[Fraction, Fraction]:
-    return _box_round_out((box[0] - radius, box[1] + radius))
+    return _sub_round(box[0], radius, False), _add_round(box[1], radius, True)
+
+
+def _box_mul_out(
+    a: tuple[Fraction, Fraction], b: tuple[Fraction, Fraction]
+) -> tuple[Fraction, Fraction]:
+    a0, a1 = a
+    b0, b1 = b
+    if a0._numerator >= 0 and b0._numerator >= 0:
+        return _mul_round(a0, b0, False), _mul_round(a1, b1, True)
+    if a1._numerator <= 0 and b1._numerator <= 0:
+        return _mul_round(a1, b1, False), _mul_round(a0, b0, True)
+    if a0._numerator >= 0 and b1._numerator <= 0:
+        return _mul_round(a1, b0, False), _mul_round(a0, b1, True)
+    if a1._numerator <= 0 and b0._numerator >= 0:
+        return _mul_round(a0, b1, False), _mul_round(a1, b0, True)
+    return _box_round_out(_product(a, b))
 
 
 def _subintervals(lo: Fraction, hi: Fraction, pieces: int) -> list[tuple[Fraction, Fraction]]:
@@ -127,20 +153,23 @@ def _horner_piece_bound(
     h_box = (coeffs[n], coeffs[n])
     sizes: list[Fraction] = [_F0] * n
     for k in range(n - 1, -1, -1):
-        prod_box = _box_round_out(_product(box, h_box))
-        size_k = _round(abs(coeffs[k]) + _box_abs_max(prod_box), True)
+        ck = coeffs[k]
+        prod_box = _box_mul_out(box, h_box)
+        abs_ck = -ck if ck._numerator < 0 else ck
+        size_k = _add_round(abs_ck, _box_abs_max(prod_box), True)
         sizes[k] = size_k
-        rad_k = _round(eps * size_k, True)
-        sum_box = (coeffs[k] + prod_box[0], coeffs[k] + prod_box[1])
-        h_box = _box_inflate(sum_box, rad_k)
+        rad_k = _mul_round(eps, size_k, True)
+        sum_lo = _add_round(ck, prod_box[0], False)
+        sum_hi = _add_round(ck, prod_box[1], True)
+        h_box = (_sub_round(sum_lo, rad_k, False), _add_round(sum_hi, rad_k, True))
     x_max = _box_abs_max(box)
     x_pow = _F1
     total = _F0
     for k in range(n):
-        total = _round(total + _round(x_pow * sizes[k], True), True)
+        total = _add_round(total, _mul_round(x_pow, sizes[k], True), True)
         if k + 1 < n:
-            x_pow = _round(x_pow * x_max, True)
-    return _round(eps * total, True)
+            x_pow = _mul_round(x_pow, x_max, True)
+    return _mul_round(eps, total, True)
 
 
 def horner_rounding_bound(
@@ -200,11 +229,12 @@ def _estrin_piece_bound(
         xh_sq = _box_square(xh_prev)
         xh_max = _box_abs_max(xh_prev)
         x_max = _box_abs_max(x_prev)
-        sq_rad = _round(ulp * _round(xh_max * xh_max, True), True)
+        sq_rad = _mul_round(ulp, _mul_round(xh_max, xh_max, True), True)
         xh_next = _box_inflate(xh_sq, sq_rad)
         # |fl(xh^2) - x^2| <= u * |xh|^2 + |xh - x| * (|xh| + |x|)
-        eta_next = _round(
-            sq_rad + _round(eta[level] * _round(xh_max + x_max, True), True),
+        eta_next = _add_round(
+            sq_rad,
+            _mul_round(eta[level], _add_round(xh_max, x_max, True), True),
             True,
         )
         exact_pows.append(x_next)
@@ -234,18 +264,21 @@ def _estrin_piece_bound(
                 continue
             q_left = q_boxes[left_idx]
             q_right = q_boxes[right_idx]
-            prod_box = _box_round_out(_product(xh_box, q_right))
-            size_lj = _round(_box_abs_max(q_left) + _box_abs_max(prod_box), True)
-            step_err = _round(eps * size_lj, True)
-            sum_box = (q_left[0] + prod_box[0], q_left[1] + prod_box[1])
-            next_q.append(_box_inflate(sum_box, step_err))
+            prod_box = _box_mul_out(xh_box, q_right)
+            size_lj = _add_round(_box_abs_max(q_left), _box_abs_max(prod_box), True)
+            step_err = _mul_round(eps, size_lj, True)
+            sum_lo = _add_round(q_left[0], prod_box[0], False)
+            sum_hi = _add_round(q_left[1], prod_box[1], True)
+            next_q.append((_sub_round(sum_lo, step_err, False), _add_round(sum_hi, step_err, True)))
             # Matches lanky.known.estrin_rounding_bound:
             # E[l+1, j] = eps*S[l,j] + E[l,2j] + |X[l]|*E[l,2j+1] + eta[l]*|Q[l,2j+1]|
-            e_next = _round(
-                step_err
-                + e_bounds[left_idx]
-                + _round(x_abs * e_bounds[right_idx], True)
-                + _round(eta_l * _box_abs_max(q_right), True),
+            e_next = _add_round(
+                _add_round(step_err, e_bounds[left_idx], True),
+                _add_round(
+                    _mul_round(x_abs, e_bounds[right_idx], True),
+                    _mul_round(eta_l, _box_abs_max(q_right), True),
+                    True,
+                ),
                 True,
             )
             next_e.append(e_next)
