@@ -10,21 +10,13 @@ from typing import Any
 
 from lanky.ir.errors import Undecided, UnorderedComplex
 
-#: The significant bits an enclosure's endpoints are rounded to. Far more than a
-#: comparison of the values the tester draws needs, and few enough to be cheap.
+#: Significant bits for outward endpoint rounding (cheap yet far above draw needs).
 PRECISION = 128
-
-#: The bits two enclosures have to agree to for an equality between them to be
-#: evidence (:func:`agree`).
+#: Agreement bits required for overlapping enclosures to count as evidence (:func:`agree`).
 AGREEMENT = 64
-
-#: The largest magnitude of an argument that ``exp``, and the cosine and sine
-#: of a complex exponential, are enclosed at. ``exp(16384)`` has some twenty
-#: thousand bits; past this, an argument is undecided rather than enclosed.
+#: Max argument magnitude enclosed for ``exp`` / trig; larger arguments stay undecided.
 EXP_LIMIT = 2**14
-
-#: The bits a series is summed with beyond :data:`PRECISION`, which absorb its
-#: rounding before the result is rounded outward.
+#: Extra series guard bits beyond :data:`PRECISION` absorbed before outward rounding.
 _GUARD = 20
 
 
@@ -498,7 +490,19 @@ def _floor(value: Any) -> int:
 
 
 class Interval:
-    """An enclosure of one real number: the closed interval ``[lo, hi]``, with ``lo < hi``."""
+    """Outward-rounded closed rational enclosure ``[lo, hi]`` (``lo < hi``) of a real number.
+
+    When to use / Gotchas:
+        Exact ``Fraction`` endpoints rounded outward to :data:`PRECISION` bits; requires
+        strict ``lo < hi`` (use a plain ``Fraction`` for a point). Dividing across ``0`` or
+        ordering overlapping intervals raises :class:`Undecided` (use :func:`compare`).
+    Example:
+        >>> from fractions import Fraction; from lanky.intervals import Interval
+        >>> x = Interval(Fraction(1, 2), Fraction(3, 2)); (x + 1).lo, (x + 1).hi
+        (Fraction(3, 2), Fraction(5, 2))
+
+    Trust / Evidence: ``interval-proved``; upgrade to ``lean-proved`` via ``replay_proof_ir``.
+    """
 
     __slots__ = ("hi", "lo")
 
@@ -510,12 +514,8 @@ class Interval:
 
     # {{{ arithmetic
 
-    # Each operation is computed once for the same operands (:func:`_once`). An
-    # infinity or a NaN as the other operand is undecided (:func:`_operand`).
-    # The identities an operation with 0, 1 or -1 has keep the object, since
-    # TermIR evaluates an Add from 0 and a Product from 1, and a difference as
-    # a sum with -1 times the subtrahend: exp(x) - exp(x) is exp(x) + (-1) *
-    # exp(x), which is exp(x) plus its own negation, 0.
+    # Memoized per operand (:func:`_once`); non-finite operands stay undecided.
+    # Identities with 0, 1, -1 preserve object identity so x - x = x + (-1)*x -> 0.
 
     def __add__(self, other: Any) -> Any:
         """Enclose ``self + other``: ``self`` plus ``0`` is itself, and plus ``-self`` is ``0``."""

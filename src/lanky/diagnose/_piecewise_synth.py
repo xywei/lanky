@@ -1,20 +1,11 @@
 """Certified piecewise cancellation-free synthesis (``synthesize_safe_piecewise``).
 
-Closes the diagnosis-to-synthesis loop for catastrophic floating-point cancellation:
-
-1. Audits ``term`` over exact rational ``domain`` boxes via :class:`CancellationAudit`.
-2. Returns a trivial 1-branch :class:`PiecewiseSynthesisResult` (``status="already-safe"``)
-   when ``sup kappa <= max_cond``.
-3. Otherwise isolates ill-conditioned sub-region(s) via adaptive axis-aligned bisection,
-   saturates ``term`` in :mod:`lanky.egraph` with cancellation-avoiding rules (plus any
-   user-supplied ``extra_rules``), ranks equivalent rewrites by Sterbenz-aware condition
-   number on each ill-conditioned sub-box, and coalesces adjacent branches sharing the
-   same expression into a minimal guarded decision tree.
-4. Emits a :class:`PiecewiseSafeTerm` with a unified backend-agnostic
-   :class:`PiecewiseProofBundle` ready for direct lowering to guarded ``LIRIf`` and
-   direct Lean 4 replay via ``lanky.backends.lean.replay_proof_ir``.
-
-This module never imports any Lean backend.
+Audits ``term`` over exact rational ``domain`` boxes via :class:`CancellationAudit`,
+returns ``status="already-safe"`` when ``sup kappa <= max_cond``, or bisects
+ill-conditioned regions, saturates :mod:`lanky.egraph` with cancellation rules
+(plus ``extra_rules``), and emits a coalesced :class:`PiecewiseSafeTerm` +
+:class:`PiecewiseProofBundle` for guarded lowering and ``replay_proof_ir``.
+Never imports any Lean backend.
 """
 
 from __future__ import annotations
@@ -433,7 +424,24 @@ def synthesize_safe_piecewise(
     obligation_id: str | None = None,
     origin: Origin | None = None,
 ) -> PiecewiseSynthesisResult:
-    """Synthesize a certified cancellation-free guarded piecewise expression over ``domain``."""
+    """Synthesize a certified cancellation-free guarded piecewise expression over ``domain``.
+
+    When to use / Gotchas:
+        Use when :class:`CancellationAudit` flags hotspots on ``term``. Pass
+        ``extra_rules`` (``RewriteRule`` with ``lemma_ref``) for custom near-node
+        rewrites; ``result.status`` is ``"already-safe"``, ``"synthesized"``, or
+        ``"unrepaired"`` (never silently fabricates a rewrite on invalid domains).
+    Example:
+        >>> from fractions import Fraction; from lanky import synthesize_safe_piecewise
+        >>> from lanky.ir import Var; a, b = Var("a"), Var("b")
+        >>> r = synthesize_safe_piecewise(a**2 - b**2, {"a": (1, 3), "b": Fraction(1)})
+        >>> r.status, r.evidence_tier
+        ('synthesized', 'egraph-proved')
+
+    Trust / Evidence:
+        ``interval-proved`` (``already-safe``), ``egraph-proved`` (``synthesized``),
+        or ``None`` (``unrepaired``); replay into ``lean-proved`` via ``replay_proof_ir``.
+    """
     thresh = _to_fraction(max_cond, "max_cond")
     if thresh < 1:
         raise ValueError(f"max_cond must be >= 1, got {thresh}")

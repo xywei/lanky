@@ -462,9 +462,30 @@ def _compose_risk_kind(
 
 @dataclass(frozen=True)
 class FloatFormatCert:
-    """Structured IEEE-754 float-format safety certificate wrapping a ProofIR ``Certificate``.
+    """IEEE-754 float-format range, overflow, underflow, and subnormal safety certificate.
 
-    Consumed directly by downstream auto-precision passes and FTZ scheduling.
+    When to use / Gotchas:
+        * Built by :func:`certify_float_format` for ``"f16"``, ``"bf16"``,
+          ``"f32"``, or ``"f64"`` over exact rational input boxes.
+        * Check ``overflow_free``, ``underflow_free``, ``subnormal_free``,
+          ``risk_kind``, and ``recommended_format``; call :meth:`ftz_safe_for_tol`
+          to decide whether flush-to-zero (FTZ) stays within your error budget
+          (e.g. avoiding x86-64 FP32 subnormal traps at ``|x| < 1.175e-38``).
+        * Pass exact ``Fraction`` bounds (not raw floats) when testing near
+          format thresholds like ``2**-126``.
+
+    Example:
+        >>> from fractions import Fraction
+        >>> from lanky import certify_float_format
+        >>> from lanky.ir import Var
+        >>> cert = certify_float_format(Var("x") * Var("y"), {"x": (1, 2), "y": (3, 4)}, "f32")
+        >>> cert.overflow_free, cert.subnormal_free, cert.evidence_tier
+        (True, True, 'interval-proved')
+
+    Trust / Evidence:
+        ``interval-proved`` when normal-safe; ``refuted`` with a witness when an
+        overflow/underflow/subnormal violation is found; upgradeable to
+        ``lean-proved`` via ``replay_proof_ir(cert, expr=...)``.
     """
 
     format_name: str
@@ -518,7 +539,17 @@ class FloatFormatCert:
         return self.certificate.counterexample
 
     def ftz_safe_for_tol(self, tol: Any) -> bool:
-        """Return ``True`` iff overflow-free and flushing subnormals stays within ``tol``."""
+        """Return ``True`` iff overflow-free and flushing subnormals to zero stays ``<= tol``.
+
+        When to use / Gotchas:
+            Use to gate FTZ/DAZ kernel flags: compares exact rational
+            ``ftz_error_bound <= Fraction(tol)`` and still requires
+            ``overflow_free=True`` (never returns ``True`` if overflow is possible).
+
+        Trust / Evidence:
+            Exact rational check against the ``interval-proved`` ``ftz_error_bound``
+            (upgradeable to ``lean-proved`` via ``replay_ftz_bound_in_lean``).
+        """
         tol_q = _to_fraction(tol, "tol")
         if tol_q < 0:
             raise ValueError(f"tol must be >= 0, got {tol_q}")

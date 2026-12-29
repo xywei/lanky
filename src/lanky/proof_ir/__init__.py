@@ -1,12 +1,28 @@
-"""Public, backend-agnostic unified ProofIR & ObligationIR package.
+"""Backend-agnostic ProofIR & ObligationIR: content-addressed obligations and certificates.
 
-Unifies written proofs (:mod:`lanky.proofs`), proof obligations, E-graph
-:class:`~lanky.egraph.types.EquivalenceProof` certificates, interval enclosures,
-and external oracle verdicts into one immutable, content-addressed,
-JSON-serializable IR with exact evidence-tier labels.
+When to use / Gotchas:
+    * Use :class:`Obligation` to package typed parameters, hypotheses, and a
+      goal, and :class:`Certificate` to record verdicts with exact
+      :class:`EvidenceTier` labels (blanket ``"verified"`` raises ``ValueError``).
+    * Every node round-trips cleanly via ``to_dict()`` / ``from_dict()`` and
+      exposes a deterministic SHA-256 ``digest()``.
+    * Exports load lazily (PEP 562) in ``< 5 ms`` with zero Lean/SymPy/NumPy
+      imports.
 
-Exports are loaded lazily (PEP 562) so ``import lanky.proof_ir`` avoids pulling
-in serialization or lowering dependencies until accessed.
+Example:
+    >>> from lanky.ir import Comparison, Var
+    >>> from lanky.prelude import Int
+    >>> from lanky.proof_ir import Obligation
+    >>> x = Var("x")
+    >>> ob = Obligation(id="sq", params=(("x", Int),), goal=Comparison(x * x, ">=", 0))
+    >>> len(ob.digest()) == 64
+    True
+
+Trust / Evidence:
+    Untrusted proof-exchange format (outside the Lean TCB). Individual
+    :class:`Certificate` objects declare ``lean-proved``, ``egraph-proved``,
+    ``interval-proved``, ``isl-decided``, ``cas-checked``,
+    ``numerically-tested``, or ``refuted``.
 """
 
 from __future__ import annotations

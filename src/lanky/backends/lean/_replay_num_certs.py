@@ -715,7 +715,35 @@ def replay_proof_ir(
     session: LeanSession | None = None,
     timeout: float = 60.0,
 ) -> Certificate:
-    """Unified Lean 4 replay dispatcher for ProofIR ``Certificate`` & v0.16 cert wrappers."""
+    """Replay any ProofIR ``Certificate`` or numerical-safety wrapper into the Lean 4 kernel.
+
+    When to use / Gotchas:
+        * Accepts ``Certificate`` (requires ``obligation=``), ``ErrorBudgetCert``,
+          ``CondBoundCert`` (requires ``expr=``), ``FloatFormatCert`` (requires
+          ``expr=``), or ``PiecewiseSynthesisResult`` / ``PiecewiseSafeTerm`` /
+          ``PiecewiseProofBundle``.
+        * ``check_in_lean=False`` renders and audits standalone ``.lean`` source
+          in ``metadata["lean_source"]`` but **never** upgrades ``evidence_tier``
+          to ``"lean-proved"``.
+        * Pass ``mathlib=False`` for zero-Mathlib ``core-int``/``core-rat``
+          replay; transcendentals (``exp``, ``log``, ``sqrt``, ``sin``, ``cos``)
+          require ``mathlib=True`` and ``LANKY_LEAN_MATHLIB``.
+
+    Example:
+        >>> from fractions import Fraction
+        >>> from lanky.backends.lean import replay_proof_ir
+        >>> from lanky.proof_ir import multipole_truncation_bound
+        >>> eb = multipole_truncation_bound(Fraction(1, 2), order=8, M_bound=1)
+        >>> preview = replay_proof_ir(eb, check_in_lean=False, mathlib=False)
+        >>> preview.evidence_tier, "lean_source" in preview.metadata
+        ('interval-proved', True)
+
+    Trust / Evidence:
+        Upgrades to ``lean-proved`` **only** when ``check_in_lean=True``, Lean 4
+        accepts the theorem with zero ``sorry``/custom axioms, and
+        ``#print axioms`` passes; otherwise stays at the source tier or returns
+        ``status="declined"``/``"unproved"`` with ``evidence_tier=None``.
+    """
     from lanky.backends.lean.replay import replay_certificate_in_lean
 
     if isinstance(cert_or_obj, ErrorBudgetCert):

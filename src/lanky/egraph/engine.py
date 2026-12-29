@@ -36,13 +36,26 @@ from lanky.egraph.types import (
 
 
 class EGraph:
-    """Hash-consed flat-arena E-graph with congruence closure and proof extraction.
+    """Hash-consed flat-arena equality saturation engine with step-by-step proof extraction.
 
-    Each concrete node added to the E-graph is assigned a dense integer
-    identifier (serving as both its concrete term ID and initial :data:`EClassId`).
-    A fast path-compressing union-find maintains equivalence classes, while a
-    separate acyclic proof forest (merged by size without path compression)
-    records the exact rewrite or congruence edge for every merge.
+    When to use / Gotchas:
+        * Use for algebraic/cancellation/Horner/FMA rewrites where you want a
+          replayable :class:`EquivalenceProof` citing every ``lemma_ref``.
+        * Always bound :meth:`saturate` with ``max_iters`` and ``max_nodes``
+          (associative/commutative rules can grow fast otherwise).
+        * Every :class:`RewriteRule` requires a non-empty ``lemma_ref``; pure
+          Python stdlib at import (zero ``sympy``/``numpy``/Lean imports).
+
+    Example:
+        >>> from lanky.egraph import EGraph, RING_RULES, AstSizeCost, var
+        >>> x, y = var("x"), var("y"); eg = EGraph()
+        >>> root = eg.add_expr((x + y) * 1)
+        >>> _ = eg.saturate(RING_RULES, max_iters=4, max_nodes=200)
+        >>> best, _, proof = eg.extract(root, AstSizeCost())
+
+    Trust / Evidence:
+        ``egraph-proved`` (pure-Python saturation + proof-forest replay);
+        upgradeable to ``lean-proved`` via :func:`lanky.backends.lean.replay_proof_ir`.
     """
 
     def __init__(self) -> None:

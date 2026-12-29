@@ -154,15 +154,28 @@ def _power_enclosure(base: Fraction, exp: int) -> tuple[Fraction, Fraction]:
 
 @dataclass(frozen=True, eq=False)
 class ErrorBudgetCert(Justification):
-    """Backend-agnostic ProofIR certificate for classical numerical truncation error bounds.
+    """Exact outward-rounded ProofIR certificate for analytical truncation error envelopes.
 
-    Attributes:
-        model: One of :data:`ERROR_BUDGET_MODELS` (``"trapezoidal_strip"``,
-            ``"bernstein_ellipse"``, or ``"multipole_truncation"``).
-        params: Exact rational/integer model parameters.
-        bound: Certified exact-rational upper bound on truncation error (``>= 0``).
-        bound_lo: Optional certified lower enclosure of the analytical bound expression.
-        detail: Human-readable summary of the certified bound.
+    When to use / Gotchas:
+        * Construct via :func:`trapezoidal_strip_bound`,
+          :func:`bernstein_ellipse_bound`, or :func:`multipole_truncation_bound`
+          (never hand-roll floats — inputs convert to exact ``Fraction``s).
+        * Call :meth:`meets_tolerance` for an exact ``bound <= tol`` check or
+          :meth:`to_certificate` to wrap in a ProofIR :class:`Certificate`.
+        * Exceeding ``tol`` emits an honest ``status="unproved"`` (not
+          ``"refuted"``), since an upper bound above ``tol`` does not refute the
+          true error.
+
+    Example:
+        >>> from fractions import Fraction
+        >>> from lanky.proof_ir import multipole_truncation_bound
+        >>> eb = multipole_truncation_bound(Fraction(1, 2), order=12, M_bound=1)
+        >>> eb.meets_tolerance(Fraction(1, 1000))
+        True
+
+    Trust / Evidence:
+        ``interval-proved`` (exact outward-rounded rational enclosure);
+        upgradeable to ``lean-proved`` via :func:`lanky.backends.lean.replay_proof_ir`.
     """
 
     model: str

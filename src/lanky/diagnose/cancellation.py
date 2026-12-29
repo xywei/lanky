@@ -90,7 +90,28 @@ class CancellationHotspot:
 
 @dataclass(frozen=True, eq=False)
 class CondBoundCert:
-    """Structured cancellation condition-number certificate wrapping a ProofIR ``Certificate``."""
+    """Interval-certified cancellation condition-number verdict wrapping a ProofIR ``Certificate``.
+
+    When to use / Gotchas:
+        * Returned by :meth:`CancellationAudit.audit` and :func:`audit_cancellation`.
+        * Inspect ``cancellation_free``, ``max_cond_upper`` (``None`` when a pole
+          or zero-crossing makes cancellation unbounded), ``max_digits_lost``, and
+          ``hotspots`` (each with concrete witness points).
+        * Call :func:`~lanky.diagnose.synthesize_safe_piecewise` when
+          ``cancellation_free`` is ``False`` to synthesize guarded safe branches.
+
+    Example:
+        >>> from lanky import audit_cancellation
+        >>> from lanky.ir import Var
+        >>> cert = audit_cancellation(Var("a") - Var("b"), {"a": (10, 12), "b": (1, 2)})
+        >>> cert.cancellation_free, cert.evidence_tier
+        (True, 'interval-proved')
+
+    Trust / Evidence:
+        ``interval-proved`` when ``cancellation_free`` is ``True``; ``refuted``
+        with a concrete witness when ``max_cond`` is exceeded or a pole is hit;
+        upgradeable to ``lean-proved`` via :func:`lanky.backends.lean.replay_proof_ir`.
+    """
 
     expr_str: str
     bounds: Mapping[str, tuple[Fraction, Fraction]]
@@ -889,7 +910,33 @@ def audit_cancellation(
 
 
 class CancellationAudit:
-    """Reusable static auditor for catastrophic cancellation over :mod:`lanky.ir` expressions."""
+    """Static catastrophic-cancellation auditor over :mod:`lanky.ir` expressions and exact boxes.
+
+    When to use / Gotchas:
+        * Bounds ``cond_sub = sum(|t_i|) / |sum(t_i)|`` (and near-pole division
+          amplification) via outward-rounded interval arithmetic + adaptive
+          subdivision (``max_subdivisions``).
+        * Pass exact ``Fraction``, ``(lo, hi)`` tuples, or :class:`Interval` in
+          ``boxes``; ``max_cond`` defaults to ``10_000`` (~4 lost decimal digits)
+          and must be ``>= 1``.
+        * Set ``suggest_rewrites=False`` in hot inner loops when you only need
+          the bound; use :func:`synthesize_safe_piecewise` to repair hotspots.
+
+    Example:
+        >>> from fractions import Fraction
+        >>> from lanky import CancellationAudit
+        >>> from lanky.ir import Var
+        >>> cert = CancellationAudit(max_cond=Fraction(100)).audit(
+        ...     Var("a") - Var("b"), {"a": (10, 12), "b": (1, 2)}
+        ... )
+        >>> cert.cancellation_free
+        True
+
+    Trust / Evidence:
+        Emits a :class:`CondBoundCert` labeled ``interval-proved`` (safe),
+        ``refuted`` (witness exceeds ``max_cond`` or hits pole), or ``None``
+        (``unproved``); upgradeable to ``lean-proved`` via ``replay_proof_ir``.
+    """
 
     def __init__(
         self,

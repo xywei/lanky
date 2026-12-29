@@ -144,13 +144,26 @@ def _structural_value_key(value: Any) -> Any:
 
 
 class Term:
-    """Abstract immutable base class for every native Lanky IR term node.
+    """Abstract immutable base class for lossless native Lanky TermIR AST nodes.
 
-    External plugins (such as domain-specific reductions, casts, or selects)
-    subclass :class:`ExprTerm` or :class:`PropTerm` with
-    ``@dataclass(frozen=True, eq=False)`` and implement :meth:`children`,
-    :meth:`with_children`, and optionally :meth:`structural_key` and
-    :meth:`render_term`.
+    When to use / Gotchas:
+        Build expressions from :class:`Var`, arithmetic operators, and
+        :class:`Quotient`/:class:`Elementary` — never folded silently (``x - x``
+        and ``0 * (1 / x)`` stay intact). ``==`` builds a :class:`Comparison`,
+        not a ``bool``; use :meth:`same` or :class:`TermKey` for structural
+        equality and hashing. Plugin nodes subclass :class:`ExprTerm` or
+        :class:`PropTerm` with ``@dataclass(frozen=True, eq=False)``.
+
+    Example:
+        >>> from lanky.ir import Var
+        >>> x = Var("x")
+        >>> (x - x).same(0)
+        False
+
+    Trust / Evidence:
+        Untrusted syntax tree (outside the Lean TCB); proof strength is carried
+        by :class:`~lanky.proof_ir.Certificate` (``lean-proved``,
+        ``egraph-proved``, ``interval-proved``, or ``numerically-tested``).
     """
 
     __slots__ = ("__weakref__", "_cached_hash")

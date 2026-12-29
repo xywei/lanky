@@ -1,7 +1,27 @@
-"""Core symbolic IR package: errors, operators, AST nodes, tracing, scope, evaluation, printing.
+"""Native lossless TermIR package: immutable AST nodes, operators, tracing, and evaluation.
 
-Exports are loaded lazily (PEP 562) so ``import lanky.ir`` stays fast and avoids
-pulling in tracing, evaluation, or bytecode-inspection submodules until accessed.
+When to use / Gotchas:
+    * **Zero silent simplification**: ``0 * (1 / x)``, ``x - x``, ``x / x``,
+      ``x + 0``, ``1 * x``, and ``float`` literals are preserved verbatim so
+      poles and domain guards are never hidden.
+    * ``==`` on :class:`Term` builds a :class:`Comparison` node; use
+      :func:`structurally_equal` or :class:`TermKey` for Python ``bool``
+      equality and dict/set keys.
+    * Exports load lazily (PEP 562) in ``< 5 ms`` with zero ``sympy``,
+      ``pymbolic``, ``numpy``, or Lean imports.
+
+Example:
+    >>> from fractions import Fraction
+    >>> from lanky.ir import Quotient, Var, structurally_equal
+    >>> x = Var("x")
+    >>> expr = 0 * Quotient(1, x) + Fraction(1, 3)
+    >>> structurally_equal(expr, Fraction(1, 3))
+    False
+
+Trust / Evidence:
+    Untrusted lossless AST (outside the Lean TCB). Downstream certificates built
+    from TermIR carry explicit tiers: ``lean-proved``, ``egraph-proved``,
+    ``interval-proved``, or ``numerically-tested``.
 """
 
 from __future__ import annotations

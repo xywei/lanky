@@ -100,7 +100,28 @@ Prop = Sort("Prop", "exact")
 
 @dataclass(frozen=True, eq=False)
 class FinType(LankyType):
-    """``Fin[n]``: the index type with points ``0 <= i < n``."""
+    """Finite index domain ``Fin[n]`` representing integers ``0 <= i < n``.
+
+    When to use / Gotchas:
+        * **Concrete bound** (e.g. ``Fin[4]``): ``is_concrete`` is ``True``;
+          iterable like ``range(4)`` and supports ``len()`` and ``reversed()``.
+        * **Symbolic bound** (e.g. ``Fin[n]`` where ``n: Nat``): ``is_concrete``
+          is ``False``; yields one fresh bound variable inside ``all(...)``,
+          ``any(...)``, or ``lanky.sum(...)``. Calling ``len()``, ``reversed()``,
+          or bare ``list(Fin[n])`` outside a trace raises ``TypeError``.
+        * Emits explicit ``0 <= i < n`` domain guards into :class:`Obligation`
+          and Lean theorem headers (never silently dropped).
+
+    Example:
+        >>> from lanky.prelude import Fin
+        >>> list(Fin[4]), len(Fin[4])
+        ([0, 1, 2, 3], 4)
+
+    Trust / Evidence:
+        Type/domain annotation only; claims over ``Fin[n]`` are labeled
+        ``lean-proved`` when Lean discharges them or ``numerically-tested``
+        under property testing.
+    """
 
     bound: Any
 
@@ -205,7 +226,24 @@ class _GenericPoint:
 
 
 class _FinFamily:
-    """The ``Fin`` name itself: ``Fin[n]`` builds a :class:`FinType`."""
+    """Subscriptable factory ``Fin[n]`` producing a :class:`FinType` for ``0 <= i < n``.
+
+    When to use / Gotchas:
+        Pass an ``int`` (``Fin[4]``) for a walkable concrete domain or a
+        symbolic ``Nat`` parameter (``Fin[n]``) inside ``@claim`` annotations,
+        ``all(...)``, ``any(...)``, or ``lanky.sum(...)``. Symbolic ``Fin[n]``
+        has no ``len()`` or concrete iteration outside binder tracing.
+
+    Example:
+        >>> from lanky.prelude import Fin
+        >>> Fin[3].is_concrete, list(Fin[3])
+        (True, [0, 1, 2])
+
+    Trust / Evidence:
+        Domain constructor only (no runtime simplification); domain guards
+        ``0 <= i < n`` flow intact into ``lean-proved`` or ``numerically-tested``
+        checks.
+    """
 
     def __getitem__(self, bound: Any) -> FinType:
         """Build the index type with this bound."""
