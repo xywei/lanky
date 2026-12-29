@@ -19,6 +19,13 @@ Given any :class:`~lanky.theory.Claim`:
 
 from __future__ import annotations
 
+from lanky.diagnose.cancellation import (  # noqa: F401
+    DEFAULT_MAX_COND,
+    CancellationAudit,
+    CancellationHotspot,
+    CondBoundCert,
+    audit_cancellation,
+)
 from lanky.diagnose.core import (  # noqa: F401
     _COMPLEX_BOUNDARIES,
     _EXP_INT_BOUNDARIES,
@@ -100,10 +107,15 @@ from lanky.diagnose.shrink import (  # noqa: F401
 
 __all__ = [
     "ArithSafetyReport",
+    "CancellationAudit",
+    "CancellationHotspot",
     "ClaimDiagnosis",
+    "CondBoundCert",
+    "DEFAULT_MAX_COND",
     "SafetyObligation",
     "ViolatedSubexpr",
     "arith_safety_obligations",
+    "audit_cancellation",
     "check_arith_safety",
     "diagnose_claim",
     "shrink_counterexample",
