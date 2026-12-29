@@ -14,6 +14,13 @@ proof-producing congruence closure), enabling :meth:`EGraph.explain` and
 
 from __future__ import annotations
 
+from lanky.egraph.cancellation import (  # noqa: F401
+    CANCELLATION_RULES,
+    CancellationCostModel,
+    CancellationRewriteResult,
+    rewrite_cancellation_free,
+    verify_cancellation_rewrite,
+)
 from lanky.egraph.engine import EGraph
 from lanky.egraph.interop import fma, from_term, to_term, verify_proof_with_lanky
 from lanky.egraph.rules import (  # noqa: F401
@@ -67,6 +74,9 @@ from lanky.egraph.types import (  # noqa: F401
 
 __all__ = [
     "AstSizeCost",
+    "CANCELLATION_RULES",
+    "CancellationCostModel",
+    "CancellationRewriteResult",
     "CostModel",
     "DEFAULT_RULES",
     "EClassId",
@@ -94,8 +104,10 @@ __all__ = [
     "from_term",
     "render_expr",
     "replay_proof",
+    "rewrite_cancellation_free",
     "simplify_with_proof",
     "to_term",
     "var",
+    "verify_cancellation_rewrite",
     "verify_proof_with_lanky",
 ]

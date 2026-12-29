@@ -685,6 +685,23 @@ def justification_to_dict(just: Justification) -> dict[str, Any]:
             "precision": just.precision,
             "detail": just.detail,
         }
+    if type(just).__name__ == "ErrorBudgetCert" and type(just).__module__.startswith(
+        "lanky.proof_ir"
+    ):
+        return {
+            "just_kind": "ErrorBudgetCert",
+            "model": just.model,  # type: ignore[attr-defined]
+            "params": {
+                str(k): _encode_value(v) for k, v in just.params.items()  # type: ignore[attr-defined]
+            },
+            "bound": _encode_value(just.bound),  # type: ignore[attr-defined]
+            "bound_lo": (
+                None
+                if just.bound_lo is None  # type: ignore[attr-defined]
+                else _encode_value(just.bound_lo)  # type: ignore[attr-defined]
+            ),
+            "detail": just.detail,  # type: ignore[attr-defined]
+        }
     if isinstance(just, LemmaRef):
         return {
             "just_kind": "LemmaRef",
@@ -760,6 +777,18 @@ def justification_from_dict(data: Mapping[str, Any]) -> Justification:
             degree=None if raw_deg is None else int(raw_deg),
             fma=bool(data.get("fma", False)),
             precision=str(data.get("precision", "")),
+            detail=str(data.get("detail", "")),
+        )
+    if kind == "ErrorBudgetCert":
+        from lanky.proof_ir.error_budget import ErrorBudgetCert
+
+        raw_params = data.get("params") or {}
+        raw_lo = data.get("bound_lo")
+        return ErrorBudgetCert(
+            model=str(data["model"]),
+            params={str(k): _decode_value(v) for k, v in raw_params.items()},
+            bound=_decode_value(data["bound"]),
+            bound_lo=None if raw_lo is None else _decode_value(raw_lo),
             detail=str(data.get("detail", "")),
         )
     if kind == "LemmaRef":

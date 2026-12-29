@@ -64,6 +64,34 @@ have htail := mono (b + 1) (by omega) (nb - (b + 1)).toNat (by omega)
 have heq : b + 1 + ((nb - (b + 1)).toNat : Int) = nb := by omega
 rw [heq] at htail
 omega""",
+    "csr_monotone_disjoint_writes": """\
+have mono : ∀ a : Int, 0 ≤ a → ∀ d : Nat, a + (d : Int) ≤ nb →
+    (rowptr a : Int) ≤ (rowptr (a + (d : Int)) : Int) := by
+  intro a ha d
+  induction d with
+  | zero =>
+    intro _
+    simp
+  | succ k ih =>
+    intro hle
+    have hstep := h_scan (a + (k : Int)) (by omega) (by omega)
+    have hih := ih (by omega)
+    have hassoc : a + ((k + 1 : Nat) : Int) = a + (k : Int) + 1 := by omega
+    rw [hassoc]
+    omega
+have mono_le : ∀ a b : Int, 0 ≤ a → a ≤ b → b ≤ nb →
+    (rowptr a : Int) ≤ (rowptr b : Int) := by
+  intro a b ha hab hbn
+  have h1 := mono a ha (b - a).toNat (by omega)
+  have heq : a + ((b - a).toNat : Int) = b := by omega
+  rw [heq] at h1
+  exact h1
+intro i hi hin j hj hjn hne
+by_cases hlt : i < j
+· left
+  exact mono_le (i + 1) j (by omega) (by omega) (by omega)
+· right
+  exact mono_le (j + 1) i (by omega) (by omega) (by omega)""",
     "csr_partition_bijection": """\
 have mono : ∀ a : Int, 0 ≤ a → ∀ d : Nat, a + (d : Int) ≤ nb →
     (starts a : Int) ≤ (starts (a + (d : Int)) : Int) := by

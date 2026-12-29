@@ -7,12 +7,19 @@ executable as a Python predicate and property test.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
 from lanky.prelude import Fin, Fn, Int, Nat
 from lanky.theory import claim
+
+if TYPE_CHECKING:
+    from lanky.proof_ir.types import Certificate, Origin
 
 __all__ = [
     "colleague_symmetry_1d",
     "colleague_symmetry_3d",
+    "csr_monotone_disjoint_writes",
     "csr_partition_bijection",
     "csr_range_in_bounds",
     "exclusive_scan_matches_total",
@@ -82,6 +89,189 @@ def csr_range_in_bounds(
     h_ends: all(ends(b) == starts(b + 1) for b in Fin[nb]),
 ) -> all((0 <= starts(b)) & (starts(b) <= ends(b)) & (ends(b) <= starts(nb)) for b in Fin[nb]):
     """Every CSR range [starts(b), ends(b)) is well-ordered and stays inside [0, starts(nb)]."""
+
+
+@claim
+def csr_monotone_disjoint_writes(
+    nb: Nat,
+    cnt: Fn[Fin[nb], Nat],
+    rowptr: Fn[Fin[nb + 1], Nat],
+    h_zero: rowptr(0) == 0,
+    h_scan: all(rowptr(r + 1) == rowptr(r) + cnt(r) for r in Fin[nb]),
+) -> all(
+    (rowptr(i + 1) <= rowptr(j)) | (rowptr(j + 1) <= rowptr(i))
+    for i in Fin[nb]
+    for j in Fin[nb]
+    if i != j
+):
+    """Monotonic CSR row pointers give strictly non-overlapping write ranges
+    [rowptr(i), rowptr(i+1)) and [rowptr(j), rowptr(j+1)) for distinct rows i != j."""
+
+
+def certify_csr_disjoint_writes(
+    rowptr_var: Any,
+    i_var: Any,
+    j_var: Any,
+    *,
+    n_var: Any = "n",
+    ki_var: Any = "ki",
+    kj_var: Any = "kj",
+    buffers: Sequence[str] = (),
+    obligation_id: str | None = None,
+    origin: Origin | None = None,
+) -> Certificate:
+    """One-call helper certifying pairwise write disjointness for a monotonic CSR ``rowptr``.
+
+    Combines monotonicity of ``rowptr`` (``rowptr[r] <= rowptr[r + 1]``) with the
+    CSR segment bounds ``rowptr[i] <= ki < rowptr[i + 1]`` and
+    ``rowptr[j] <= kj < rowptr[j + 1]`` for ``i != j`` to emit a backend-agnostic
+    :class:`lanky.proof_ir.Certificate` citing the core-Lean-proved lemma
+    :func:`csr_monotone_disjoint_writes`.
+
+    Ready to be consumed directly as a ``DisjointWriteContract`` witness by
+    downstream ragged-CSR parallelizers (e.g. ``LIRSchedule.parallelize_disjoint``).
+    """
+    from lanky.ir.nodes import Comparison, Forall, LogicalAnd, LogicalOr, Subscript, Var
+    from lanky.proof_ir.types import (
+        AlgebraicIdentity,
+        AssertStep,
+        CaseSplit,
+        Certificate,
+        Discharge,
+        EvidenceTier,
+        LemmaRef,
+        Obligation,
+    )
+
+    def _as_var(v: Any, label: str) -> Var:
+        if isinstance(v, Var):
+            return v
+        if isinstance(v, str) and v.strip():
+            return Var(v.strip())
+        raise ValueError(f"{label} must be a non-empty variable name or Var, got {v!r}")
+
+    rp = _as_var(rowptr_var, "rowptr_var")
+    iv = _as_var(i_var, "i_var")
+    jv = _as_var(j_var, "j_var")
+    nv = _as_var(n_var, "n_var")
+    ki = _as_var(ki_var, "ki_var")
+    kj = _as_var(kj_var, "kj_var")
+
+    if iv.name == jv.name:
+        raise ValueError(f"i_var and j_var must be distinct loop variables, both got {iv.name!r}")
+    if ki.name == kj.name:
+        raise ValueError(
+            f"ki_var and kj_var must be distinct index variables, both got {ki.name!r}"
+        )
+
+    r_idx = Var("r")
+    h_mono = Forall(
+        ((r_idx, Fin[nv]),),
+        Comparison(Subscript(rp, r_idx), "<=", Subscript(rp, r_idx + 1)),
+    )
+    h_distinct = Comparison(iv, "!=", jv)
+    h_ki = LogicalAnd(
+        (
+            Comparison(Subscript(rp, iv), "<=", ki),
+            Comparison(ki, "<", Subscript(rp, iv + 1)),
+        )
+    )
+    h_kj = LogicalAnd(
+        (
+            Comparison(Subscript(rp, jv), "<=", kj),
+            Comparison(kj, "<", Subscript(rp, jv + 1)),
+        )
+    )
+    goal = Comparison(ki, "!=", kj)
+
+    ob_id = obligation_id or f"hpc:csr_disjoint_writes:{rp.name}:{iv.name}:{jv.name}"
+    ob = Obligation(
+        id=ob_id,
+        params=(
+            (nv.name, Nat),
+            (rp.name, Fn[Fin[nv + 1], Nat]),
+            (iv.name, Fin[nv]),
+            (jv.name, Fin[nv]),
+            (ki.name, Nat),
+            (kj.name, Nat),
+        ),
+        hypotheses=(h_mono, h_distinct, h_ki, h_kj),
+        goal=goal,
+        origin=origin,
+        tags=("hpc", "csr", "disjoint_writes"),
+    )
+
+    sep_prop = LogicalOr(
+        (
+            Comparison(Subscript(rp, iv + 1), "<=", Subscript(rp, jv)),
+            Comparison(Subscript(rp, jv + 1), "<=", Subscript(rp, iv)),
+        )
+    )
+    lemma_just = LemmaRef(
+        citation="csr_monotone_disjoint_writes",
+        bindings={"nb": nv, "rowptr": rp, "i": iv, "j": jv},
+        module="lanky.hpc",
+        fact_id=csr_monotone_disjoint_writes.fact_id,
+    )
+    proof_tree = AssertStep(
+        prop=sep_prop,
+        justification=lemma_just,
+        label="csr_range_separation",
+        origin=origin,
+        rest=CaseSplit(
+            condition=Comparison(iv, "<", jv),
+            then_branch=Discharge(
+                justification=AlgebraicIdentity(
+                    method="linear_arithmetic",
+                    detail=(
+                        f"{ki.name} < {rp.name}[{iv.name}+1] <= {rp.name}[{jv.name}] <= {kj.name}"
+                    ),
+                    witnesses=(lemma_just,),
+                ),
+                goal=goal,
+                origin=origin,
+            ),
+            else_branch=Discharge(
+                justification=AlgebraicIdentity(
+                    method="linear_arithmetic",
+                    detail=(
+                        f"{kj.name} < {rp.name}[{jv.name}+1] <= {rp.name}[{iv.name}] <= {ki.name}"
+                    ),
+                    witnesses=(lemma_just,),
+                ),
+                goal=goal,
+                origin=origin,
+            ),
+            origin=origin,
+        ),
+    )
+
+    statement = (
+        f"monotonic({rp.name}) & ({iv.name} != {jv.name}) & "
+        f"({rp.name}[{iv.name}] <= {ki.name} < {rp.name}[{iv.name} + 1]) & "
+        f"({rp.name}[{jv.name}] <= {kj.name} < {rp.name}[{jv.name} + 1]) => "
+        f"{ki.name} != {kj.name}"
+    )
+    return Certificate(
+        obligation_id=ob.id,
+        status="proved",
+        evidence_tier=EvidenceTier.LEAN_PROVED,
+        proof=proof_tree,
+        counterexample=None,
+        backend="hpc",
+        metadata={
+            "obligation_digest": ob.digest(),
+            "contract_kind": "disjoint_writes",
+            "loop_var": iv.name,
+            "other_loop_var": jv.name,
+            "rowptr_var": rp.name,
+            "index_vars": (ki.name, kj.name),
+            "buffers": tuple(str(b) for b in buffers),
+            "claim": "csr_monotone_disjoint_writes",
+            "fact_id": csr_monotone_disjoint_writes.fact_id,
+            "statement": statement,
+        },
+    )
 
 
 @claim

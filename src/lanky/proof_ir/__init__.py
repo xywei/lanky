@@ -14,6 +14,13 @@ from __future__ import annotations
 import importlib
 
 _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
+    "lanky.proof_ir.error_budget": (
+        "ERROR_BUDGET_MODELS",
+        "ErrorBudgetCert",
+        "bernstein_ellipse_bound",
+        "multipole_truncation_bound",
+        "trapezoidal_strip_bound",
+    ),
     "lanky.proof_ir.lower": (
         "domain_guard_obligations",
         "lower_proof_to_ir",
