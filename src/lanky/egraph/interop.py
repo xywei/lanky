@@ -91,6 +91,7 @@ def from_term(term: Any) -> Expr:
         Extremum,
         FloorDiv,
         LeftShift,
+        OpaqueCall,
         OpKind,
         Power,
         Product,
@@ -161,6 +162,10 @@ def from_term(term: Any) -> Expr:
             return Expr("fma", args)
         return Expr("call", args, fn_name)
 
+    if op is OpKind.OPAQUE_CALL or isinstance(term, OpaqueCall):
+        args = tuple(from_term(a) for a in term.arguments)
+        return Expr("call", args, term.symbol.name)
+
     if op is OpKind.SUBSCRIPT or isinstance(term, Subscript):
         idx = term.index_tuple
         return Expr("subscript", (from_term(term.aggregate), *(from_term(i) for i in idx)))
@@ -197,6 +202,7 @@ def to_term(expr: Expr, *, expand_fma: bool = False) -> Any:
         Extremum,
         FloorDiv,
         LeftShift,
+        OpaqueCall,
         Power,
         Product,
         Quotient,
@@ -270,6 +276,10 @@ def to_term(expr: Expr, *, expand_fma: bool = False) -> Any:
         return RightShift(a, b)
     if expr.op == "call":
         args = tuple(to_term(c, expand_fma=expand_fma) for c in expr.children)
+        if expr.value in ("sin", "cos", "tan") and len(args) == 1:
+            from lanky import functions as _fns
+
+            return OpaqueCall(getattr(_fns, str(expr.value)), args)
         return Call(Var(str(expr.value)), args)
     if expr.op == "subscript":
         agg = to_term(expr.children[0], expand_fma=expand_fma)

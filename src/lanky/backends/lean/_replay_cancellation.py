@@ -82,18 +82,52 @@ def _prune_split_tree(
     tree: _SplitLeaf | _SplitNode,
     box_sufficient: Callable[[Mapping[str, tuple[Fraction, Fraction]]], bool],
 ) -> _SplitLeaf | _SplitNode:
-    """Collapse any subtree whose bounding box already discharges the goal."""
+    """Collapse any subtree or adjacent same-axis leaves whose bounding box discharges the goal."""
     if isinstance(tree, _SplitLeaf):
         return tree
     bbox = _subtree_bbox(tree)
     if box_sufficient(bbox):
         return _SplitLeaf(bbox)
-    return _SplitNode(
-        var=tree.var,
-        mid=tree.mid,
-        left=_prune_split_tree(tree.left, box_sufficient),
-        right=_prune_split_tree(tree.right, box_sufficient),
-    )
+    left = _prune_split_tree(tree.left, box_sufficient)
+    right = _prune_split_tree(tree.right, box_sufficient)
+    # Coalesce adjacent same-axis leaves across nested splits (e.g. [a,b] | ([b,c] | [c,d])).
+    if (
+        isinstance(left, _SplitNode)
+        and left.var == tree.var
+        and isinstance(left.right, _SplitLeaf)
+        and isinstance(right, _SplitLeaf)
+    ):
+        merged = {
+            k: (
+                min(left.right.box[k][0], right.box[k][0]),
+                max(left.right.box[k][1], right.box[k][1]),
+            )
+            for k in right.box
+        }
+        if box_sufficient(merged):
+            return _prune_split_tree(
+                _SplitNode(var=tree.var, mid=left.mid, left=left.left, right=_SplitLeaf(merged)),
+                box_sufficient,
+            )
+    if (
+        isinstance(right, _SplitNode)
+        and right.var == tree.var
+        and isinstance(right.left, _SplitLeaf)
+        and isinstance(left, _SplitLeaf)
+    ):
+        merged = {
+            k: (
+                min(left.box[k][0], right.left.box[k][0]),
+                max(left.box[k][1], right.left.box[k][1]),
+            )
+            for k in left.box
+        }
+        if box_sufficient(merged):
+            return _prune_split_tree(
+                _SplitNode(var=tree.var, mid=right.mid, left=_SplitLeaf(merged), right=right.right),
+                box_sufficient,
+            )
+    return _SplitNode(var=tree.var, mid=tree.mid, left=left, right=right)
 
 
 # }}}
@@ -278,10 +312,25 @@ def _emit_cond_leaf_proof(
                     f"have {ha} : {fmt_fraction(a_lo, dialect)} ≤ {a_s} ∧ "
                     f"{a_s} ≤ {fmt_fraction(a_hi, dialect)} := by"
                 )
-                emitter.lines.append(
-                    f"  by_cases hc : {zero} ≤ {t_s} <;> simp only [hc, ↓reduceIte] <;> "
-                    f"constructor <;> {_G0}"
-                )
+                if t_lo >= 0:
+                    emitter.lines.append(
+                        f"  have hsg : {zero} ≤ {t_s} := by {_G0}"
+                    )
+                    emitter.lines.append(
+                        f"  simp only [hsg, ↓reduceIte]; constructor <;> {_G0}"
+                    )
+                elif t_hi < 0:
+                    emitter.lines.append(
+                        f"  have hsg : ¬({zero} ≤ {t_s}) := by {_G0}"
+                    )
+                    emitter.lines.append(
+                        f"  simp only [hsg, ↓reduceIte]; constructor <;> {_G0}"
+                    )
+                else:
+                    emitter.lines.append(
+                        f"  by_cases hc : {zero} ≤ {t_s} <;> simp only [hc, ↓reduceIte] <;> "
+                        f"constructor <;> {_G0}"
+                    )
 
         if den_lo > 0:
             v_lo, v_hi = den_lo, den_hi
@@ -307,10 +356,12 @@ def _emit_cond_leaf_proof(
                 f"have {hden_abs} : {fmt_fraction(v_lo, dialect)} ≤ {den_s} ∧ "
                 f"{den_s} ≤ {fmt_fraction(v_hi, dialect)} := by"
             )
-            emitter.lines.append(
-                f"  by_cases hc : {zero} ≤ {den_inner_s} <;> simp only [hc, ↓reduceIte] <;> "
-                f"constructor <;> {_G0}"
-            )
+            if den_lo > 0:
+                emitter.lines.append(f"  have hsg : {zero} ≤ {den_inner_s} := by {_G0}")
+                emitter.lines.append(f"  simp only [hsg, ↓reduceIte]; constructor <;> {_G0}")
+            else:
+                emitter.lines.append(f"  have hsg : ¬({zero} ≤ {den_inner_s}) := by {_G0}")
+                emitter.lines.append(f"  simp only [hsg, ↓reduceIte]; constructor <;> {_G0}")
 
         u_hi = num_hi
         hp = f"hcond_part_{idx}"
@@ -646,9 +697,14 @@ def _emit_cancellation_rewrite_tactic(
         if isinstance(goal.right, Quotient):
             den_s = render_term(goal.right.denominator, dialect)
             lhs_s = render_term(goal.left, dialect)
+            pos_tries = " | ".join(
+                f"(have hpos_{idx} : (0 : ℝ) < {render_term(a, dialect)} := by linarith; "
+                "positivity)"
+                for idx, a in enumerate(sqrt_args)
+            )
             lines.append(
                 f"have hden_ne : {den_s} ≠ (0 : ℝ) := by "
-                "first | positivity | (exact ne_of_gt (by linarith)) | linarith"
+                f"first | positivity | {pos_tries} | (exact ne_of_gt (by linarith)) | linarith"
             )
             lines.append("rw [eq_div_iff hden_ne]")
             lines.append(

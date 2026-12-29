@@ -7,6 +7,11 @@ cancellation:
 * ``log(1 + x) -> log1p(x)`` (and ``log(x + 1) -> log1p(x)``)
 * ``a**2 - b**2 -> (a - b) * (a + b)`` and ``a * a - b * b -> (a - b) * (a + b)``
   (selected when tighter or when avoiding pre-subtraction squaring cancellation)
+* ``sqrt(a + b) - sqrt(a) -> b / (sqrt(a + b) + sqrt(a))`` and
+  ``sqrt(a) - sqrt(b) -> (a - b) / (sqrt(a) + sqrt(b))``
+* ``1 - cos(x) -> 2 * sin(x / 2)**2`` (and ``cos(x) - 1 -> -(2 * sin(x / 2)**2)``)
+* ``1/a - 1/b -> (b - a) / (a * b)``, ``1/a - 1/(a + b) -> b / (a * (a + b))``,
+  and ``1/(1 + x) - 1 -> (-x) / (1 + x)``
 
 Every rule carries an explicit ``lemma_ref``, and :func:`verify_cancellation_rewrite`
 confirms equivalence and tightness over exact rational interval boxes.
@@ -53,6 +58,12 @@ _expm1_x = PatNode("call", (_x,), "expm1")
 _log_1px = PatNode("elementary", (_as_pattern(1) + _x,), "log")
 _log_xp1 = PatNode("elementary", (_x + _as_pattern(1),), "log")
 _log1p_x = PatNode("call", (_x,), "log1p")
+_sqrt_a = PatNode("elementary", (_a,), "sqrt")
+_sqrt_b = PatNode("elementary", (_b,), "sqrt")
+_sqrt_apb = PatNode("elementary", (_a + _b,), "sqrt")
+_sqrt_bpa = PatNode("elementary", (_b + _a,), "sqrt")
+_cos_x = PatNode("call", (_x,), "cos")
+_sin_half_x = PatNode("call", (_x / _as_pattern(2),), "sin")
 
 #: Sound cancellation-avoiding rewrite rules carrying explicit mathematical ``lemma_ref``s.
 CANCELLATION_RULES: tuple[RewriteRule, ...] = (
@@ -118,6 +129,99 @@ CANCELLATION_RULES: tuple[RewriteRule, ...] = (
         (_a * _a) + (-(_b * _b)),
         (_a - _b) * (_a + _b),
         lemma_ref="ring.diff_of_squares",
+    ),
+    # Square-root rationalization: sqrt(a + b) - sqrt(a) -> b / (sqrt(a + b) + sqrt(a))
+    RewriteRule(
+        "sqrt_add_rationalize_sub",
+        _sqrt_apb - _sqrt_a,
+        _b / (_sqrt_apb + _sqrt_a),
+        lemma_ref="real.sqrt_add_rationalize",
+    ),
+    RewriteRule(
+        "sqrt_add_rationalize_add_neg",
+        _sqrt_apb + (-_sqrt_a),
+        _b / (_sqrt_apb + _sqrt_a),
+        lemma_ref="real.sqrt_add_rationalize",
+    ),
+    RewriteRule(
+        "sqrt_add_comm_rationalize_sub",
+        _sqrt_bpa - _sqrt_a,
+        _b / (_sqrt_bpa + _sqrt_a),
+        lemma_ref="real.sqrt_add_rationalize",
+    ),
+    RewriteRule(
+        "sqrt_add_rev_rationalize_sub",
+        _sqrt_a - _sqrt_apb,
+        (-_b) / (_sqrt_a + _sqrt_apb),
+        lemma_ref="real.sqrt_add_rationalize",
+    ),
+    RewriteRule(
+        "sqrt_diff_rationalize_sub",
+        _sqrt_a - _sqrt_b,
+        (_a - _b) / (_sqrt_a + _sqrt_b),
+        lemma_ref="real.sqrt_diff_rationalize",
+    ),
+    RewriteRule(
+        "sqrt_diff_rationalize_add_neg",
+        _sqrt_a + (-_sqrt_b),
+        (_a - _b) / (_sqrt_a + _sqrt_b),
+        lemma_ref="real.sqrt_diff_rationalize",
+    ),
+    # Half-angle trigonometry: 1 - cos(x) -> 2 * sin(x / 2)**2
+    RewriteRule(
+        "one_minus_cos_sub",
+        _as_pattern(1) - _cos_x,
+        _as_pattern(2) * (_sin_half_x**2),
+        lemma_ref="trig.one_minus_cos_half_angle",
+    ),
+    RewriteRule(
+        "one_minus_cos_add_neg",
+        _as_pattern(1) + (-_cos_x),
+        _as_pattern(2) * (_sin_half_x**2),
+        lemma_ref="trig.one_minus_cos_half_angle",
+    ),
+    RewriteRule(
+        "cos_minus_one_sub",
+        _cos_x - 1,
+        -(_as_pattern(2) * (_sin_half_x**2)),
+        lemma_ref="trig.cos_minus_one_half_angle",
+    ),
+    RewriteRule(
+        "cos_minus_one_add_neg",
+        _cos_x + (-1),
+        -(_as_pattern(2) * (_sin_half_x**2)),
+        lemma_ref="trig.cos_minus_one_half_angle",
+    ),
+    # Reciprocal / rationalized differences
+    RewriteRule(
+        "inv_diff_sub",
+        (_as_pattern(1) / _a) - (_as_pattern(1) / _b),
+        (_b - _a) / (_a * _b),
+        lemma_ref="field.inv_diff",
+    ),
+    RewriteRule(
+        "inv_diff_add_neg",
+        (_as_pattern(1) / _a) + (-(_as_pattern(1) / _b)),
+        (_b - _a) / (_a * _b),
+        lemma_ref="field.inv_diff",
+    ),
+    RewriteRule(
+        "inv_add_diff_sub",
+        (_as_pattern(1) / _a) - (_as_pattern(1) / (_a + _b)),
+        _b / (_a * (_a + _b)),
+        lemma_ref="field.inv_add_diff",
+    ),
+    RewriteRule(
+        "inv_one_plus_minus_one_sub",
+        (_as_pattern(1) / (_as_pattern(1) + _x)) - 1,
+        (-_x) / (_as_pattern(1) + _x),
+        lemma_ref="field.inv_one_plus_minus_one",
+    ),
+    RewriteRule(
+        "inv_one_plus_minus_one_add_neg",
+        (_as_pattern(1) / (_as_pattern(1) + _x)) + (-1),
+        (-_x) / (_as_pattern(1) + _x),
+        lemma_ref="field.inv_one_plus_minus_one",
     ),
 )
 
