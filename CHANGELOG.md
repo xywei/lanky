@@ -6,6 +6,49 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-29
+
+### Added
+
+- **Numerical-safety & HPC certificates (`lanky.diagnose`, `lanky.egraph`, `lanky.intervals`, `lanky.proof_ir`, `lanky.hpc`)** (#331):
+  - **Catastrophic cancellation audit & rewrite certificates** (`CancellationAudit`,
+    `CancellationHotspot`, `CondBoundCert`, `audit_cancellation`, `CANCELLATION_RULES`,
+    `CancellationCostModel`, `CancellationRewriteResult`, `verify_cancellation_rewrite`,
+    `rewrite_cancellation_free`): statically audits subtractions, mixed-sign sums, and
+    divisions via exact outward-rounded interval arithmetic with adaptive box subdivision
+    and concrete cancellation witnesses, plus interval-checked cancellation-avoiding
+    E-graph rules (`expm1`, `log1p`, difference of squares).
+  - **IEEE 754 float-format dynamic-range certificates** (`FloatFormatSpec`,
+    `FloatFormatHotspot`, `FloatFormatCert`, `certify_float_format`): exact rational
+    overflow, underflow, and subnormal envelopes across `f16`, `bf16`, `f32`, and `f64`
+    with `recommended_format`, `needs_ftz_or_rescale`, `ftz_error_bound`, and
+    `ftz_safe_for_tol()`.
+  - **Backend-agnostic analytical error-budget certificates (`ErrorBudgetCert`)** in
+    `lanky.proof_ir`: rigorous interval-evaluated truncation bounds for
+    `trapezoidal_strip_bound()`, `bernstein_ellipse_bound()`, and
+    `multipole_truncation_bound()` with lossless JSON `to_dict()` / `from_dict()`
+    serialization, deterministic `digest()`, and `.to_certificate()`.
+  - **CSR disjoint-write HPC certificate** (`csr_monotone_disjoint_writes`,
+    `certify_csr_disjoint_writes`): core-Lean-proved CSR monotonicity/disjoint-write
+    claim plus one-call `ProofIR` `Certificate` builder ready for
+    `DisjointWriteContract` parallelization checks.
+
+### Changed
+
+- **Housekeeping, cold-import latency, and hot-path performance pass** (#330):
+  - Removed dead code and legacy pre-native-IR visitor handlers (`-333` net LOC across
+    39 files).
+  - Made `lanky.ir` and `lanky.proof_ir` PEP 562 lazy and decoupled internal imports,
+    accelerating cold imports `178x` for `lanky.ir` (`405ms -> 2.3ms`) and `346x` for
+    `lanky.proof_ir` (`665ms -> 1.9ms`).
+  - Replaced exponential `structural_key` recursion with bottom-up memoized DAG hashing
+    in `Term._structural_hash()` (`1,104x` faster on shared DAGs), and sped up
+    `Interval` outward-rounded arithmetic (`1.67x`), `EGraph`
+    union-find/e-matching/constant-folding (`1.24x-1.30x`), and `ProofIR` digest/equality
+    paths (`1.41x`).
+  - Improved test suite density and speed by sharing Lean fixtures in `tests/conftest.py`
+    and running isolated fresh-interpreter import checks concurrently.
+
 ## [0.15.0] - 2026-12-28
 
 ### Added
