@@ -19,6 +19,8 @@ Given any :class:`~lanky.theory.Claim`:
 
 from __future__ import annotations
 
+import importlib
+
 from lanky.diagnose.cancellation import (  # noqa: F401
     DEFAULT_MAX_COND,
     CancellationAudit,
@@ -129,25 +131,16 @@ __all__ = [
     "synthesize_safe_piecewise",
 ]
 
-_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "GuardedBranch": ("lanky.diagnose._piecewise_synth", "GuardedBranch"),
-    "GuardedIf": ("lanky.diagnose._piecewise_synth", "GuardedIf"),
-    "GuardedTermNode": ("lanky.diagnose._piecewise_synth", "GuardedTermNode"),
-    "PiecewiseBranch": ("lanky.diagnose._piecewise_synth", "PiecewiseBranch"),
-    "PiecewiseProofBundle": ("lanky.diagnose._piecewise_synth", "PiecewiseProofBundle"),
-    "PiecewiseSafeTerm": ("lanky.diagnose._piecewise_synth", "PiecewiseSafeTerm"),
-    "PiecewiseSynthesisResult": ("lanky.diagnose._piecewise_synth", "PiecewiseSynthesisResult"),
-    "synthesize_safe_piecewise": ("lanky.diagnose._piecewise_synth", "synthesize_safe_piecewise"),
-}
+_PIECEWISE_EXPORTS = frozenset((
+    "GuardedBranch", "GuardedIf", "GuardedTermNode", "PiecewiseBranch",
+    "PiecewiseProofBundle", "PiecewiseSafeTerm", "PiecewiseSynthesisResult",
+    "synthesize_safe_piecewise",
+))
 
 
 def __getattr__(name: str) -> object:
-    target = _LAZY_EXPORTS.get(name)
-    if target is None:
+    if name not in _PIECEWISE_EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
-
-    mod_name, attr = target
-    value = getattr(importlib.import_module(mod_name), attr)
+    value = getattr(importlib.import_module("lanky.diagnose._piecewise_synth"), name)
     globals()[name] = value
     return value

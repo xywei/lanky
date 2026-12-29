@@ -6,6 +6,54 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-29
+
+### Added
+
+- **Optional Lean 4 proof replay for `v0.16.0` numerical-safety certificates (`lanky.backends.lean`)** (#333):
+  - Added unified `replay_proof_ir()` and typed replay/obligation helpers
+    (`replay_error_budget_in_lean`, `replay_cond_bound_in_lean`,
+    `replay_cancellation_rewrite_in_lean`, `replay_float_format_in_lean`,
+    `replay_ftz_bound_in_lean`, `error_budget_obligation`, `cond_bound_obligation`,
+    `float_format_obligation`, `ftz_bound_obligation`) strictly inside
+    `lanky.backends.lean` with lazy PEP 562 re-exports and zero Lean leakage into
+    core modules.
+  - Upgrades `interval-proved`, `egraph-proved`, and `numerically-tested`
+    certificates to `evidence_tier="lean-proved"` strictly upon real Lean 4 kernel
+    acceptance (zero `sorry`, zero custom `axiom`, `#print axioms` clean, standalone
+    `.lean` export); `check_in_lean=False` never inflates evidence tiers.
+  - Supports both `core-rat` (zero Mathlib required) and `mathlib-real` dialects
+    across `ErrorBudgetCert` (`multipole_truncation`, `bernstein_ellipse`,
+    `trapezoidal_strip`), `CondBoundCert` (adaptive split-tree pruning and
+    same-sign `cond = 1` fast path), cancellation-free algebraic rewrites,
+    `FloatFormatCert` normal-range envelopes (`f16`/`bf16`/`f32`/`f64`, including
+    scale-window rescaling `s * x`), and FTZ error-budget bounds.
+- **Certified piecewise cancellation-free synthesis (`lanky.diagnose`, `lanky.egraph`, `lanky.backends.lean`)** (#334):
+  - Added `synthesize_safe_piecewise()` and structured guarded-IR types
+    (`PiecewiseSafeTerm`, `PiecewiseSynthesisResult`, `PiecewiseBranch`,
+    `PiecewiseProofBundle`, `GuardedIf`, `GuardedBranch`), lazily exported from
+    `lanky.diagnose` and top-level `lanky`.
+  - Short-circuits already-safe inputs (`status="already-safe"`, `interval-proved`
+    1-branch `CondBoundCert`), adaptively bisects mixed domains to isolate
+    ill-conditioned regions, saturates once in `lanky.egraph` with cancellation-free
+    rules plus user-supplied `extra_rules`, ranks rewrites by Sterbenz-aware
+    condition number, and coalesces adjacent same-term branches into minimal
+    `GuardedIf` / `GuardedBranch` trees.
+  - Emits per-branch `CondBoundCert` (`interval-proved`), per-branch
+    `EGraphEquivCert` (`egraph-proved`), float64 evaluation (verified against
+    `numerically-tested` accuracy baselines), lossless JSON serialization, and a
+    backend-agnostic `PiecewiseProofBundle`.
+  - Expanded `lanky.egraph.CANCELLATION_RULES` (`sqrt(a+b) - sqrt(a)`,
+    `sqrt(a) - sqrt(b)`, `1 - cos(x) -> 2 * sin(x/2)^2`, `1/a - 1/b`,
+    `1/a - 1/(a+b)`, `1/(1+x) - 1`), added `OpaqueCall` (`sin`/`cos`/`tan`)
+    round-trip in `lanky.egraph.interop`, and added `log(1 + x)` amplification
+    and `Elementary` domain-error flagging in `lanky.diagnose.cancellation`.
+  - Added `replay_piecewise_synth_in_lean()` and `replay_proof_ir()` dispatch for
+    `PiecewiseSynthesisResult`, `PiecewiseSafeTerm`, and `PiecewiseProofBundle`,
+    emitting a single self-contained `.lean` file that upgrades branch obligations
+    (algebraic equivalences, Sterbenz bands, and condition bounds) to `lean-proved`
+    with zero `sorry` and clean `#print axioms`.
+
 ## [0.16.0] - 2026-12-29
 
 ### Added
