@@ -208,15 +208,29 @@ class Origin(_StructuralDataclass):
 
 @dataclass(frozen=True, eq=False)
 class Obligation(_StructuralDataclass):
-    """Typed mathematical proof obligation consumed by peer oracles and backends.
+    """Typed, content-addressed mathematical proof obligation for oracles and replay.
 
-    Attributes:
-        id: Stable identifier for this obligation (e.g. claim fact id or auto-digest).
-        params: Ordered ``(name, domain_or_sort)`` parameter binders.
-        hypotheses: Assumed propositions in scope.
-        goal: Target proposition to establish or refute.
-        origin: Optional source origin metadata.
-        tags: Ordered classification tags (e.g. ``("algebra",)``, ``("rounding",)``).
+    When to use / Gotchas:
+        * Package ``(name, domain_or_sort)`` pairs in ``params`` (keeping
+          ``Nat`` / ``Fin[n]`` / ``Refined`` domain guards explicit), assumed
+          propositions in ``hypotheses``, and the target proposition in ``goal``.
+        * :meth:`digest` hashes ``(params, hypotheses, goal)`` canonically and
+          is checked by Lean replay to prevent certificate–obligation mismatch.
+        * Use :func:`~lanky.proof_ir.domain_guard_obligations` to extract
+          division-by-zero, ``sqrt``, and ``log`` side conditions.
+
+    Example:
+        >>> from lanky.ir import Comparison, Var
+        >>> from lanky.prelude import Int
+        >>> from lanky.proof_ir import Obligation
+        >>> x = Var("x")
+        >>> ob = Obligation(id="id", params=(("x", Int),), goal=Comparison(x + 0, "==", x))
+        >>> ob.id
+        'id'
+
+    Trust / Evidence:
+        Untrusted problem statement (outside the Lean TCB); verdict strength is
+        recorded on the resulting :class:`Certificate`.
     """
 
     id: str
@@ -680,11 +694,28 @@ class Discharge(ProofNode):
 
 @dataclass(frozen=True, eq=False)
 class Certificate(_StructuralDataclass):
-    """Structured verdict and serializable proof/counterexample witness for an :class:`Obligation`.
+    """Immutable, JSON-serializable verdict and proof/counterexample witness for an obligation.
 
-    ``evidence_tier`` must be one of :data:`EVIDENCE_TIERS` (or ``None`` when
-    ``status`` is ``"unproved"`` or ``"declined"``). Blanket labels such as
-    ``"verified"`` are rejected at construction time.
+    When to use / Gotchas:
+        * ``evidence_tier`` must be a member of :class:`EvidenceTier` (or ``None``
+          strictly when ``status`` is ``"unproved"`` or ``"declined"``); blanket
+          labels such as ``"verified"`` are rejected with ``ValueError``.
+        * Check :attr:`is_proved` / :attr:`evidence_tier` explicitly before
+          treating a certificate as a proof; ``numerically-tested`` is evidence,
+          not a proof.
+        * Upgrade ``egraph-proved`` / ``interval-proved`` certificates to
+          ``lean-proved`` via :func:`lanky.backends.lean.replay_proof_ir`.
+
+    Example:
+        >>> from lanky.proof_ir import Certificate, EvidenceTier
+        >>> c = Certificate(obligation_id="demo", status="unproved", evidence_tier=None)
+        >>> c.is_proved
+        False
+
+    Trust / Evidence:
+        Carries exact per-certificate tier: ``lean-proved`` (Lean 4 kernel +
+        ``#print axioms``), ``egraph-proved``, ``interval-proved``,
+        ``isl-decided``, ``cas-checked``, ``numerically-tested``, or ``refuted``.
     """
 
     obligation_id: str

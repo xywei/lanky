@@ -217,6 +217,7 @@ the rest of the notation.
 
 | Page | What is in it |
 | --- | --- |
+| [API cheatsheet & runnable recipes](cheatsheet.md) | Quick decision table, copy-pasteable recipes (`TermIR`, `Interval`, cancellation synthesis, `FloatFormatCert`, `ErrorBudgetCert`, Lean replay, interop), and trust boundary at a glance. |
 | [Check a file and read the result](check.md) | Every word `lanky check` prints, how a statement's arithmetic is read, and how your annotations are checked. |
 | [Name a condition](conditions.md) | `@condition`, and what `with` can assume. |
 | [Write a proof](proofs.md) | The whole notation on one card, what a failing step prints, and what Lanky refuses. |

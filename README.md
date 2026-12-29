@@ -179,6 +179,7 @@ values, and the proof depends on that reading.
 
 | If you want to | Start here |
 | --- | --- |
+| Pick an API fast & copy runnable recipes | [API cheatsheet](https://github.com/xywei/lanky/blob/main/docs/cheatsheet.md) |
 | Learn it in one sitting | [Quickstart](https://github.com/xywei/lanky/blob/main/docs/quickstart.md) |
 | See worked files, from the easiest on | [Examples](https://github.com/xywei/lanky/blob/main/examples/README.md) |
 | Write a proof in Python | [Write a proof](https://github.com/xywei/lanky/blob/main/docs/proofs.md) |

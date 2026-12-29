@@ -805,14 +805,17 @@ def replay_certificate_in_lean(
 ) -> Certificate:
     """Replay an E-graph or interval :class:`Certificate` in the Lean 4 kernel.
 
-    When ``check_in_lean=True``, sends the standalone Lean 4 theorem through
-    :class:`LeanSession` (checking zero errors, zero ``sorry``, and passing
-    ``#print axioms`` audit). Only when Lean's kernel accepts the proof is the
-    certificate upgraded to ``evidence_tier="lean-proved"``, recording
-    ``replayed_from`` in :attr:`Certificate.metadata`.
+    When to use / Gotchas:
+        Use directly for ``(Certificate, Obligation)`` pairs, or prefer
+        :func:`lanky.backends.lean.replay_proof_ir` to dispatch any v0.16/v0.17
+        wrapper (``CondBoundCert``, ``FloatFormatCert``, ``ErrorBudgetCert``,
+        ``PiecewiseSynthesisResult``). ``check_in_lean=False`` renders and audits
+        ``metadata["lean_source"]`` without upgrading ``evidence_tier``; digest
+        mismatches raise ``ValueError``.
 
-    When ``check_in_lean=False``, renders and screens the Lean source without
-    upgrading ``evidence_tier`` (preserving honest trust-boundary labeling).
+    Trust / Evidence:
+        ``lean-proved`` **only** when ``check_in_lean=True`` and Lean's kernel +
+        ``#print axioms`` accept the theorem (recording ``replayed_from``).
     """
     _verify_digest_match(cert, obligation)
     dialect_kind = _select_dialect(obligation, cert, mathlib)
