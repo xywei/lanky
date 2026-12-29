@@ -24,6 +24,10 @@ from typing import TYPE_CHECKING, Any, Literal
 from lanky import mathlib as mathlib_mode
 from lanky.audit import audit_lines, refusal
 from lanky.backends.lean._replay_intervals import _emit_interval_tactic
+from lanky.backends.lean._replay_num_certs import (
+    _cert_is_num_cert,
+    _dispatch_num_cert_tactic,
+)
 from lanky.backends.lean._replay_rounding import _emit_rounding_tactic
 from lanky.backends.lean._replay_transcendentals import (
     _emit_transcendental_taylor_tactic,
@@ -145,6 +149,14 @@ def _cert_is_rounding(cert: Certificate) -> bool:
     )
 
 
+def _has_pi(node: Any) -> bool:
+    if not isinstance(node, Term):
+        return False
+    if isinstance(node, OpaqueCall) and node.symbol.name == "pi" and len(node.arguments) == 0:
+        return True
+    return any(_has_pi(child) for child in node.children())
+
+
 def _select_dialect(
     obligation: Obligation, cert: Certificate, mathlib: bool | None
 ) -> DialectKind:
@@ -152,8 +164,10 @@ def _select_dialect(
         bool(mathlib) if mathlib is not None else (mathlib_mode.project_directory() is not None)
     )
     sort_names = {_sort_base_name(dom) for _, dom in obligation.params}
-    has_transc = _has_transcendental(obligation.goal) or any(
-        _has_transcendental(h) for h in obligation.hypotheses
+    has_transc = (
+        _has_transcendental(obligation.goal)
+        or _has_pi(obligation.goal)
+        or any(_has_transcendental(h) or _has_pi(h) for h in obligation.hypotheses)
     )
     if "Complex" in sort_names or has_transc:
         if mathlib is False:
@@ -167,6 +181,7 @@ def _select_dialect(
     needs_rat = (
         "Real" in sort_names
         or _cert_is_rounding(cert)
+        or _cert_is_num_cert(cert)
         or _term_needs_rational(obligation.goal)
         or any(_term_needs_rational(h) for h in obligation.hypotheses)
         or _cert_has_non_integer_bounds(cert)
@@ -287,6 +302,11 @@ def _render_term_dialect(expr: Any, dialect_kind: DialectKind) -> str:
             raise UnsupportedTerm(f"unsupported elementary function {expr.function!r}")
         inner = _render_term_dialect(expr.argument, dialect_kind)
         return f"(Real.{expr.function} {inner})"
+    if isinstance(expr, OpaqueCall) and len(expr.arguments) == 0:
+        if expr.symbol.name == "pi" or getattr(expr.symbol, "lean_name", None) == "Real.pi":
+            if dialect_kind != "mathlib-real":
+                raise UnsupportedTerm("constant 'pi' requires Mathlib dialect")
+            return "Real.pi"
     if isinstance(expr, OpaqueCall) and len(expr.arguments) == 1:
         lean_name = getattr(expr.symbol, "lean_name", None)
         if expr.symbol.name in ("sin", "cos") or lean_name in ("Real.sin", "Real.cos"):
@@ -729,6 +749,18 @@ def render_standalone_lean(
     dialect_kind = _select_dialect(obligation, cert, mathlib)
     header = _build_theorem_header(obligation, dialect_kind, theorem_name)
 
+    if cert.evidence_tier in (
+        EvidenceTier.EGRAPH_PROVED.value,
+        EvidenceTier.INTERVAL_PROVED.value,
+        EvidenceTier.NUMERICALLY_TESTED.value,
+    ):
+        num_tactic = _dispatch_num_cert_tactic(
+            cert, obligation, header.dialect, header.hyp_names,
+            _fmt_fraction, _render_term_dialect, _as_negated,
+        )
+        if num_tactic is not None:
+            return _assemble_standalone_lean(header, num_tactic, obligation, cert.evidence_tier)
+
     if cert.evidence_tier == EvidenceTier.EGRAPH_PROVED.value:
         tactic = _emit_egraph_tactic(cert, obligation, header)
         return _assemble_standalone_lean(header, tactic, obligation, cert.evidence_tier)
@@ -738,11 +770,7 @@ def render_standalone_lean(
             cert.proof.justification, RoundingCert
         ):
             tactic = _emit_rounding_tactic(
-                cert,
-                obligation,
-                header.dialect,
-                header.hyp_names,
-                _fmt_fraction,
+                cert, obligation, header.dialect, header.hyp_names, _fmt_fraction
             )
             return _assemble_standalone_lean(header, tactic, obligation, cert.evidence_tier)
         if (
@@ -751,25 +779,17 @@ def render_standalone_lean(
             and cert.proof.justification.scheme == "transcendental-taylor"
         ):
             tactic = _emit_transcendental_taylor_tactic(
-                cert,
-                obligation,
-                header.dialect,
-                _render_term_dialect,
+                cert, obligation, header.dialect, _render_term_dialect
             )
             return _assemble_standalone_lean(header, tactic, obligation, cert.evidence_tier)
         tactic = _emit_interval_tactic(
-            cert,
-            obligation,
-            header.dialect,
-            _fmt_fraction,
-            _render_term_dialect,
-            _as_negated,
+            cert, obligation, header.dialect, _fmt_fraction, _render_term_dialect, _as_negated
         )
         return _assemble_standalone_lean(header, tactic, obligation, cert.evidence_tier)
 
     raise UnsupportedTerm(
-        f"Lean replay supports 'egraph-proved' and 'interval-proved' certificates, "
-        f"got evidence_tier={cert.evidence_tier!r}"
+        f"Lean replay supports 'egraph-proved', 'interval-proved', and 'numerically-tested' "
+        f"certificates, got evidence_tier={cert.evidence_tier!r}"
     )
 
 
