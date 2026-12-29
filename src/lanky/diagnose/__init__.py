@@ -112,6 +112,13 @@ __all__ = [
     "ClaimDiagnosis",
     "CondBoundCert",
     "DEFAULT_MAX_COND",
+    "GuardedBranch",
+    "GuardedIf",
+    "GuardedTermNode",
+    "PiecewiseBranch",
+    "PiecewiseProofBundle",
+    "PiecewiseSafeTerm",
+    "PiecewiseSynthesisResult",
     "SafetyObligation",
     "ViolatedSubexpr",
     "arith_safety_obligations",
@@ -119,4 +126,28 @@ __all__ = [
     "check_arith_safety",
     "diagnose_claim",
     "shrink_counterexample",
+    "synthesize_safe_piecewise",
 ]
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "GuardedBranch": ("lanky.diagnose._piecewise_synth", "GuardedBranch"),
+    "GuardedIf": ("lanky.diagnose._piecewise_synth", "GuardedIf"),
+    "GuardedTermNode": ("lanky.diagnose._piecewise_synth", "GuardedTermNode"),
+    "PiecewiseBranch": ("lanky.diagnose._piecewise_synth", "PiecewiseBranch"),
+    "PiecewiseProofBundle": ("lanky.diagnose._piecewise_synth", "PiecewiseProofBundle"),
+    "PiecewiseSafeTerm": ("lanky.diagnose._piecewise_synth", "PiecewiseSafeTerm"),
+    "PiecewiseSynthesisResult": ("lanky.diagnose._piecewise_synth", "PiecewiseSynthesisResult"),
+    "synthesize_safe_piecewise": ("lanky.diagnose._piecewise_synth", "synthesize_safe_piecewise"),
+}
+
+
+def __getattr__(name: str) -> object:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    mod_name, attr = target
+    value = getattr(importlib.import_module(mod_name), attr)
+    globals()[name] = value
+    return value

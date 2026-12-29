@@ -580,9 +580,23 @@ def _audit_box(
             try:
                 from lanky.intervals.float_format import _eval_call_interval
 
-                return Fraction(1), Fraction(1), _eval_call_interval(node.function, (inner,))
+                val = _eval_call_interval(node.function, (inner,))
             except (ZeroDivisionError, Undecided, UndefinedValue, ValueError):
-                return Fraction(1), Fraction(1), None
+                _record(node, node.function, Fraction(1), None)
+                return Fraction(1), None, None
+            if node.function == "log" and isinstance(node.argument, Add):
+                v_lo, v_hi = _as_bounds_pair(val)
+                a_lo, a_hi = _abs_bounds(v_lo, v_hi)
+                if a_lo == 0:
+                    c_lo = Fraction(1) if a_hi == 0 else max(Fraction(1), Fraction(1) / a_hi)
+                    _record(node, "log", c_lo, None)
+                    return c_lo, None, val
+                c_lo = max(Fraction(1), Fraction(1) / a_hi) if a_hi > 0 else Fraction(1)
+                c_hi = max(Fraction(1), Fraction(1) / a_lo)
+                if c_hi > 1:
+                    _record(node, "log", c_lo, c_hi)
+                return c_lo, c_hi, val
+            return Fraction(1), Fraction(1), val
 
         if isinstance(node, Extremum):
             vals = [_walk(a)[2] for a in node.arguments]
@@ -692,6 +706,20 @@ def audit_cancellation(
             w_cond: Fraction | None = None
             if isinstance(probe_target, Add):
                 w_pt, w_cond = _probe_add_witness(probe_target, sub, thresh)
+            elif isinstance(node, Elementary) and node.function == "log":
+                for pt in _sample_points(sub):
+                    try:
+                        v_lo, v_hi = _as_bounds_pair(_enclose_node(node, pt))
+                        a_lo, a_hi = _abs_bounds(v_lo, v_hi)
+                        if a_hi == 0:
+                            w_pt, w_cond = pt, None
+                            break
+                        c_pt = max(Fraction(1), Fraction(1) / a_hi)
+                        if c_pt > thresh and (w_cond is None or c_pt > w_cond):
+                            w_pt, w_cond = pt, c_pt
+                    except (ZeroDivisionError, Undecided, UndefinedValue, ValueError):
+                        w_pt, w_cond = pt, None
+                        break
             elif isinstance(node, Quotient):
                 for pt in _sample_points(sub):
                     try:

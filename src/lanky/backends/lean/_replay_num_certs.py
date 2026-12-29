@@ -21,8 +21,10 @@ from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Literal
 
 from lanky.backends.lean._replay_cancellation import (
+    _collect_quotient_denominators,
     _emit_cancellation_rewrite_tactic,
     _emit_cond_bound_tactic,
+    _has_trig_or_sqrt,
     _prune_split_tree,
     cond_bound_obligation,
 )
@@ -70,6 +72,7 @@ __all__ = [
     "replay_error_budget_in_lean",
     "replay_float_format_in_lean",
     "replay_ftz_bound_in_lean",
+    "replay_piecewise_synth_in_lean",
     "replay_proof_ir",
 ]
 
@@ -245,8 +248,15 @@ def _dispatch_num_cert_tactic(
                 cert, obligation, dialect, fmt_fraction, render_term, as_negated
             )
     if isinstance(just, AlgebraicRewrite) and (
-        (just.ruleset == "cancellation" and not just.proof.steps)
-        or cert.evidence_tier == EvidenceTier.NUMERICALLY_TESTED.value
+        cert.evidence_tier == EvidenceTier.NUMERICALLY_TESTED.value
+        or (
+            just.ruleset == "cancellation"
+            and (
+                not just.proof.steps
+                or any(_has_trig_or_sqrt(obligation.goal))
+                or bool(_collect_quotient_denominators(obligation.goal))
+            )
+        )
     ):
         return _emit_cancellation_rewrite_tactic(obligation, dialect, fmt_fraction, render_term)
     return None
@@ -546,6 +556,152 @@ def replay_cancellation_rewrite_in_lean(
     )
 
 
+def _combine_standalone_lean_sources(
+    sources: Sequence[str],
+    obligation_id: str,
+    source_tier: str | None,
+    use_mathlib: bool,
+) -> str:
+    """Merge per-obligation standalone Lean files into one self-contained ``.lean`` file."""
+    theorem_blocks: list[str] = []
+    axiom_lines: list[str] = []
+    for src in sources:
+        lines = src.splitlines()
+        body_lines: list[str] = []
+        in_body = False
+        for ln in lines:
+            stripped = ln.strip()
+            if stripped.startswith("#print axioms "):
+                axiom_lines.append(ln)
+                in_body = False
+                continue
+            if stripped.startswith("set_option "):
+                in_body = True
+            if in_body:
+                body_lines.append(ln)
+        block = "\n".join(body_lines).strip()
+        if block:
+            theorem_blocks.append(block)
+
+    dialect_label = "mathlib-real" if use_mathlib else "core-rat"
+    preamble = [
+        "/- Standalone Lean 4 piecewise cancellation-free certificate exported by lanky.",
+        f"   Obligation: {obligation_id}",
+        f"   Replayed from: {source_tier or 'none'}",
+        f"   Dialect: {dialect_label}",
+        f"   Theorems: {len(theorem_blocks)}",
+        "   Verify directly with `lean` / `lake build` (zero Python/lanky runtime). -/",
+    ]
+    if use_mathlib:
+        preamble.append("import Mathlib")
+    parts = ["\n".join(preamble), *theorem_blocks, "\n".join(axiom_lines)]
+    return "\n\n".join(p for p in parts if p) + "\n"
+
+
+def replay_piecewise_synth_in_lean(
+    obj: Any,
+    *,
+    check_in_lean: bool = True,
+    theorem_name: str | None = None,
+    mathlib: bool | None = None,
+    session: LeanSession | None = None,
+    timeout: float = 60.0,
+) -> Certificate:
+    """Replay a :class:`PiecewiseSynthesisResult`, :class:`PiecewiseSafeTerm`, or bundle."""
+    from lanky.backends.lean.replay import replay_certificate_in_lean
+    from lanky.proof_ir.types import ExternalOracle
+
+    bundle = obj.proof_bundle if hasattr(obj, "proof_bundle") else obj
+    base_cert: Certificate = bundle.certificate
+    obs: Sequence[tuple[Obligation, Certificate]] = bundle.obligations
+
+    if base_cert.status != "proved":
+        return base_cert
+    if not obs:
+        return base_cert
+
+    stem = theorem_name or base_cert.obligation_id or "piecewise_safe"
+    replayed: list[Certificate] = []
+    sources: list[str] = []
+    any_mathlib = False
+
+    for idx, (ob, cert) in enumerate(obs):
+        rep = replay_certificate_in_lean(
+            cert,
+            ob,
+            check_in_lean=check_in_lean,
+            theorem_name=f"{stem}_ob_{idx}",
+            mathlib=mathlib,
+            session=session,
+            timeout=timeout,
+        )
+        replayed.append(rep)
+        src = rep.metadata.get("lean_source")
+        if isinstance(src, str) and src.strip():
+            sources.append(src)
+        if rep.metadata.get("lean_dialect") == "mathlib-real":
+            any_mathlib = True
+
+    combined = _combine_standalone_lean_sources(
+        sources, base_cert.obligation_id, base_cert.evidence_tier, any_mathlib
+    )
+    dialect_label = "mathlib-real" if any_mathlib else "core-rat"
+    common_meta: dict[str, Any] = {
+        "replayed_from": base_cert.evidence_tier,
+        "lean_dialect": dialect_label,
+        "lean_source": combined,
+        "obligation_count": len(replayed),
+        "branch_certificates": [c.to_dict() for c in replayed],
+    }
+
+    if not check_in_lean:
+        return Certificate(
+            obligation_id=base_cert.obligation_id,
+            status=base_cert.status,
+            evidence_tier=base_cert.evidence_tier,
+            proof=base_cert.proof,
+            counterexample=None,
+            backend=base_cert.backend,
+            metadata={**common_meta, "lean_checked": False},
+        )
+
+    if all(c.evidence_tier == EvidenceTier.LEAN_PROVED.value for c in replayed):
+        return Certificate(
+            obligation_id=base_cert.obligation_id,
+            status="proved",
+            evidence_tier=EvidenceTier.LEAN_PROVED,
+            proof=Discharge(
+                justification=ExternalOracle(
+                    backend="lean",
+                    witness=combined,
+                    tactic=f"replay_piecewise({len(replayed)})",
+                    detail=f"kernel-checked Lean 4 piecewise replay ({dialect_label})",
+                ),
+                goal=base_cert.proof.goal if isinstance(base_cert.proof, Discharge) else True,
+            ),
+            counterexample=None,
+            backend="lean",
+            metadata={**common_meta, "lean_checked": True},
+        )
+
+    failed = [c for c in replayed if c.evidence_tier != EvidenceTier.LEAN_PROVED.value]
+    any_declined = any(c.status == "declined" for c in failed)
+    reasons = [str(c.metadata.get("reason", c.status)) for c in failed]
+    return Certificate(
+        obligation_id=base_cert.obligation_id,
+        status="declined" if any_declined else "unproved",
+        evidence_tier=None,
+        proof=None,
+        counterexample=None,
+        backend="lean",
+        metadata={
+            **common_meta,
+            "lean_checked": False,
+            "reason": "; ".join(reasons),
+        },
+    )
+
+
 def replay_proof_ir(
     cert_or_obj: Any,
     obligation: Obligation | None = None,
@@ -604,6 +760,15 @@ def replay_proof_ir(
         return replay_float_format_in_lean(
             cert_or_obj,
             expr,
+            check_in_lean=check_in_lean,
+            theorem_name=theorem_name,
+            mathlib=mathlib,
+            session=session,
+            timeout=timeout,
+        )
+    if cls_name in ("PiecewiseSynthesisResult", "PiecewiseSafeTerm", "PiecewiseProofBundle"):
+        return replay_piecewise_synth_in_lean(
+            cert_or_obj,
             check_in_lean=check_in_lean,
             theorem_name=theorem_name,
             mathlib=mathlib,

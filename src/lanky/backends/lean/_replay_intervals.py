@@ -219,6 +219,14 @@ class _IntervalLeafEmitter:
         lin = self._lin()
         mn = self._mul_nonneg()
         ring = self._ring()
+        if a == b:
+            lo = hi = a * a
+            hb = self._fresh("hsq_bnd")
+            self.lines.append(
+                f"have {hb} : {self._lit(lo)} ≤ {sq_str} ∧ {sq_str} ≤ {self._lit(hi)} := "
+                f"by constructor <;> {lin}"
+            )
+            return lo, hi
         if a >= 0:
             lo, hi = a * a, b * b
             a_s, b_s = self._lit(a), self._lit(b)

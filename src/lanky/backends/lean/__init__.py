@@ -66,6 +66,10 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "lanky.backends.lean._replay_num_certs",
         "replay_ftz_bound_in_lean",
     ),
+    "replay_piecewise_synth_in_lean": (
+        "lanky.backends.lean._replay_num_certs",
+        "replay_piecewise_synth_in_lean",
+    ),
     "replay_proof_ir": ("lanky.backends.lean._replay_num_certs", "replay_proof_ir"),
     "statement_of": ("lanky.backends.lean.printer", "statement_of"),
     "tactic_ladder": ("lanky.backends.lean.tactics", "tactic_ladder"),
