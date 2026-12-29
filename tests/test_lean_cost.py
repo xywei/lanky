@@ -42,6 +42,7 @@ import pytest
 
 import lanky.oracles._lean_session as lean_session
 import lanky.oracles.lean as lean_module
+from conftest import without_lean as _without_lean
 from lanky import claim as lanky_claim
 from lanky import mathlib as mathlib_mode
 from lanky.lean import ELABORATION_OPTIONS
@@ -830,12 +831,6 @@ def test_show_lean_says_how_many_parts_the_proof_cache_answered() -> None:
 
 
 # {{{ against a real Lean
-
-
-def _without_lean(reason: str) -> None:
-    if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
-        pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
-    pytest.skip(reason)
 
 
 @pytest.fixture(scope="module")

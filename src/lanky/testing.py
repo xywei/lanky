@@ -28,7 +28,6 @@ from lanky._testing_sampling import (  # noqa: F401
     Unsampleable,
     _describe,
     _entry_sort,
-    _fraction,
     _point_key,
     _refinement_holds,
     _sample_scalar_sort,

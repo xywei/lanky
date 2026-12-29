@@ -103,10 +103,6 @@ def global_name(name: str, shadowed: Collection[str] | None = None) -> str:
     return f"_root_.{name}" if name.split(".", 1)[0] in shadowed else name
 
 
-def _shadowed_roots(term: Any) -> frozenset[str]:
-    return frozenset(_mentioned(term)) & ROOT_NAMES
-
-
 class UnsupportedTerm(NotImplementedError):
     """Raised for a term the active Lean dialect cannot faithfully express."""
 
@@ -180,25 +176,18 @@ _KEYWORDS = frozenset(
 
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-_VAR_TYPES = frozenset((Var, Dim, BuiltinName, Var))
+_VAR_TYPES = frozenset((Var, Dim, BuiltinName))
 _LEAF_SCALARS = frozenset((int, float, bool, str, Fraction, complex, type(None)))
-_CHILDREN_TYPES = frozenset((
-    Add, Product, LogicalAnd, LogicalOr,
-    Add, Product, LogicalAnd, LogicalOr,
-))
-_BIN_CMP_TYPES = frozenset((Comparison, Comparison))
-_BIN_NUMDEN_TYPES = frozenset((
-    FloorDiv, Remainder, Quotient, FloorDiv, Remainder, Quotient,
-))
-_POWER_TYPES = frozenset((Power, Power))
-_CALL_TYPES = frozenset((Call, Call))
-_SUBSCRIPT_TYPES = frozenset((Subscript, Subscript))
-_APP_TYPES = frozenset((Call, Call, Subscript, Subscript))
-_NOT_TYPES = frozenset((LogicalNot, LogicalNot))
+_CHILDREN_TYPES = frozenset((Add, Product, LogicalAnd, LogicalOr))
+_BIN_CMP_TYPES = frozenset((Comparison,))
+_BIN_NUMDEN_TYPES = frozenset((FloorDiv, Remainder, Quotient))
+_POWER_TYPES = frozenset((Power,))
+_CALL_TYPES = frozenset((Call,))
+_SUBSCRIPT_TYPES = frozenset((Subscript,))
+_NOT_TYPES = frozenset((LogicalNot,))
 _QUANT_TYPES = frozenset((Forall, Exists, Sum))
 _PROP_TYPES = frozenset((
-    Comparison, Comparison, LogicalAnd, LogicalOr, LogicalNot,
-    LogicalAnd, LogicalOr, LogicalNot, Forall, Exists, HasSum,
+    Comparison, LogicalAnd, LogicalOr, LogicalNot, Forall, Exists, HasSum,
 ))
 _ZERO_FORM: dict[str, int] = {_CONSTANT: 0}
 
@@ -263,7 +252,7 @@ class _OffTheCut(PropTerm):
 _CANONICAL_TYPES[_OffTheCut] = _OffTheCut
 
 def _node_type(expr: Any) -> type:
-    """Canonical lanky/pymbolic class for ``expr``, resolving plugin subclasses once."""
+    """Canonical lanky class for ``expr``, resolving plugin subclasses once."""
     t = type(expr)
     known = _CANONICAL_TYPES.get(t)
     if known is not None:
@@ -559,15 +548,6 @@ def is_natural(obj: Any) -> bool:
 
 def _value_type(obj: Any) -> str:
     return global_name("Nat") if is_natural(obj) else _lean_type(obj)
-
-
-def _scalar_bounds(domain: Any) -> tuple[Any, Any]:
-    base = _unrefined(domain)
-    if type(base) is FinType:
-        return 0, base.bound - 1
-    if type(base) is Sort and base.name == "Nat":
-        return 0, None
-    return None, None
 
 
 

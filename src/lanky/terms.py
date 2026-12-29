@@ -139,7 +139,6 @@ from lanky.ir.ops import (  # noqa: F401
     _compares,
     _filters,
     _fraction_base,
-    _hashed_unless_annotation,
     _make_binary,
     _make_bitwise,
     _make_unary,

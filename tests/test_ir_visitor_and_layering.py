@@ -523,7 +523,12 @@ def _resolve_import_from(path: Path, node: ast.ImportFrom) -> str:
 
 def _imports_matching(path: Path, prefixes: tuple[str, ...]) -> list[tuple[int, str]]:
     """Return ``(lineno, statement)`` for every import in ``path`` matching ``prefixes``."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    source = path.read_text(encoding="utf-8")
+    # Every Python import of ``a.b.c`` must contain the final identifier ``c`` in source text.
+    needles = tuple(p.rsplit(".", 1)[-1] for p in prefixes)
+    if not any(needle in source for needle in needles):
+        return []
+    tree = ast.parse(source, filename=str(path))
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):

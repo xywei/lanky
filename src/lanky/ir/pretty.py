@@ -64,6 +64,23 @@ def structurally_equal(left: Any, right: Any) -> bool:
             return False
         if left.op != right.op:
             return False
+        lh = getattr(left, "_cached_hash", None)
+        rh = getattr(right, "_cached_hash", None)
+        if lh is not None and rh is not None and lh != rh:
+            return False
+        lt = type(left)
+        if lt is Var and type(right) is Var:
+            return left.name == right.name
+        if (lt is Add or lt is Product) and type(right) is lt:
+            lc, rc = left.children, right.children
+            if len(lc) != len(rc):
+                return False
+            for a, b in zip(lc, rc, strict=True):
+                if a is b and type(a) is not float and type(a) is not complex:
+                    continue
+                if not structurally_equal(a, b):
+                    return False
+            return True
         if left.op is OpKind.CUSTOM:
             if type(left) is not type(right):
                 return False

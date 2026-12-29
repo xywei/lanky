@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib
+import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -60,35 +62,42 @@ def test_ir_and_faithful_submodules_stay_below_monolith_threshold() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "module_name",
-    [
-        "lanky.ir",
-        "lanky.ir.errors",
-        "lanky.ir.ops",
-        "lanky.ir.nodes",
-        "lanky.ir.pretty",
-        "lanky.ir.trace",
-        "lanky.ir.scope",
-        "lanky.ir.eval",
-        "lanky.terms",
-        "lanky.faithful",
-        "lanky.faithful.runner",
-        "lanky.faithful.snapshot",
-        "lanky.faithful.draw",
-        "lanky.faithful.compare",
-        "lanky.libraries",
-    ],
+_ISOLATED_SUBMODULES: tuple[str, ...] = (
+    "lanky.ir",
+    "lanky.ir.errors",
+    "lanky.ir.ops",
+    "lanky.ir.nodes",
+    "lanky.ir.pretty",
+    "lanky.ir.trace",
+    "lanky.ir.scope",
+    "lanky.ir.eval",
+    "lanky.terms",
+    "lanky.faithful",
+    "lanky.faithful.runner",
+    "lanky.faithful.snapshot",
+    "lanky.faithful.draw",
+    "lanky.faithful.compare",
+    "lanky.libraries",
 )
-def test_submodules_import_cleanly_in_isolation(module_name: str) -> None:
+
+
+def test_submodules_import_cleanly_in_isolation() -> None:
     """Every split submodule imports cleanly in a fresh interpreter with zero circular imports."""
-    proc = subprocess.run(
-        [sys.executable, "-c", f"import {module_name}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, f"failed importing {module_name}:\n{proc.stderr or proc.stdout}"
+
+    def _check_one(module_name: str) -> tuple[str, str | None]:
+        proc = subprocess.run(
+            [sys.executable, "-c", f"import {module_name}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return module_name, None if proc.returncode == 0 else (proc.stderr or proc.stdout)
+
+    workers = min(8, os.cpu_count() or 4)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(_check_one, _ISOLATED_SUBMODULES))
+    failures = [f"{mod}:\n{err}" for mod, err in results if err is not None]
+    assert not failures, "failed importing submodules in isolation:\n" + "\n".join(failures)
 
 
 # }}}

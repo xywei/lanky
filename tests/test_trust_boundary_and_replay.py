@@ -8,10 +8,8 @@ PYTEST_DONT_REWRITE
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
-from collections.abc import Iterator
 from fractions import Fraction
 from pathlib import Path
 
@@ -19,7 +17,6 @@ import pytest
 
 from lanky import cli
 from lanky.backends.lean import (
-    LeanOracle,
     export_lean_certificate,
     render_standalone_lean,
     replay_certificate_in_lean,
@@ -51,26 +48,6 @@ from lanky.proof_ir import (
 from lanky.theory import claim
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-@pytest.fixture(scope="module")
-def lean_session() -> Iterator[object]:
-    """Live Lean 4 session, skipping only when Lean is genuinely absent (unless required)."""
-    def without(reason: str) -> None:
-        if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
-            pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
-        pytest.skip(reason)
-
-    if os.environ.get("LANKY_LEAN_DISABLE"):
-        without("the Lean oracle is disabled by LANKY_LEAN_DISABLE")
-    oracle = LeanOracle(timeout=float(os.environ.get("LANKY_LEAN_TEST_TIMEOUT", "120")))
-    available, reason = oracle.availability()
-    if not available:
-        without(f"no Lean oracle here: {reason}")
-    if not oracle.session.start():
-        without(f"the Lean REPL could not be built: {oracle.session.error}")
-    yield oracle.session
-    oracle.close()
 
 
 def _assert_clean_lean_source(source: str) -> None:

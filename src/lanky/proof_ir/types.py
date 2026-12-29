@@ -253,6 +253,9 @@ class Obligation(_StructuralDataclass):
 
     def digest(self) -> str:
         """Deterministic SHA-256 content-addressed digest of ``(params, hypotheses, goal)``."""
+        cached: str | None = self.__dict__.get("_cached_digest")
+        if cached is not None:
+            return cached
         from lanky.proof_ir.serde import serialize_domain, serialize_term
 
         payload = {
@@ -261,7 +264,9 @@ class Obligation(_StructuralDataclass):
             "goal": serialize_term(self.goal),
         }
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        computed = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        object.__setattr__(self, "_cached_digest", computed)
+        return computed
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this obligation to a JSON-compatible dictionary."""
@@ -741,8 +746,13 @@ class Certificate(_StructuralDataclass):
 
     def digest(self) -> str:
         """Deterministic SHA-256 digest of this certificate's serialized content."""
+        cached: str | None = self.__dict__.get("_cached_digest")
+        if cached is not None:
+            return cached
         canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        computed = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        object.__setattr__(self, "_cached_digest", computed)
+        return computed
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this certificate to a JSON-compatible dictionary."""

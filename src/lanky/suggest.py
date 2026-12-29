@@ -329,7 +329,7 @@ class _Match:
         inside, the binder of the claim's sum it stands for; ``scope`` gives
         the type of every name of the claim in scope there.
         """
-        if isinstance(pattern, Var | Var):
+        if isinstance(pattern, Var):
             name = pattern.name
             if name in bound:
                 if isinstance(term, Var) and term.name == bound[name]:

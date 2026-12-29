@@ -30,7 +30,7 @@ from lanky.intervals.core import (
     _round,
     describe,
 )
-from lanky.terms import Undecided, UndefinedValue
+from lanky.ir.errors import Undecided, UndefinedValue
 
 
 def power(base: Any, exponent: Any) -> Any:
@@ -250,12 +250,6 @@ def _ln2_int(bits: int) -> tuple[int, int]:
     lo, hi = _ln2_bucket(bucket)
     drop = bucket - bits
     return (lo, hi) if drop == 0 else (lo >> drop, -((-hi) >> drop))
-
-
-@functools.cache
-def _ln2(bits: int) -> tuple[Fraction, Fraction]:
-    lo, hi = _ln2_int(bits)
-    return _dyadic(lo, bits), _dyadic(hi, bits)
 
 
 def _exp_bounds(q: Fraction) -> tuple[Fraction, Fraction]:

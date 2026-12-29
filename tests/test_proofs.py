@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from conftest import claims
+from conftest import lean_or_skip as _lean_or_skip
 from lanky.check import check_path, import_path
 from lanky.citations import Citation
 from lanky.cli import main as lanky_main
@@ -1773,24 +1774,6 @@ def test_a_body_is_traced_after_every_run_and_draw_of_the_check(tmp_path, monkey
 
 
 # {{{ with Lean
-
-
-def _lean_or_skip() -> None:
-    """Skip a test that needs Lean, or fail it where Lean was promised."""
-    from lanky.oracles.lean import LeanOracle
-
-    reason = None
-    if os.environ.get("LANKY_LEAN_DISABLE"):
-        reason = "the Lean oracle is disabled by LANKY_LEAN_DISABLE"
-    else:
-        available, why = LeanOracle().availability()
-        if not available:
-            reason = f"no Lean oracle here: {why}"
-    if reason is None:
-        return
-    if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
-        pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
-    pytest.skip(reason)
 
 
 def test_a_self_rewriting_equality_still_closes_a_written_step(tmp_path) -> None:

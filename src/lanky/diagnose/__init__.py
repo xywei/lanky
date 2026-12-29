@@ -69,7 +69,6 @@ from lanky.diagnose.fuzz import (  # noqa: F401
 from lanky.diagnose.safety import (  # noqa: F401
     _bounds_condition,
     _comparison_ge,
-    _comparison_lt,
     _comparison_ne,
     _conjoin_terms,
     _contains_divisor,

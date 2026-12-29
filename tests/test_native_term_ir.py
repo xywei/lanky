@@ -203,6 +203,15 @@ def test_term_key_and_same_never_trigger_symbolic_bool_error() -> None:
     assert p1.structural_key() == p2.structural_key()
     assert p1.structural_key() != p3.structural_key()
 
+    # Shared-subterm DAG hashing must stay linear in DAG size (never exponential in depth).
+    dag: Any = Var("x") + Var("y")
+    for idx in range(20):
+        dag = (dag + Var("z")) * (dag - Var(f"c{idx % 4}"))
+    h1 = hash(dag)
+    h2 = hash(dag)
+    assert h1 == h2
+    assert TermKey(dag) == TermKey(dag)
+
 
 # }}}
 
@@ -331,7 +340,10 @@ def test_zero_pymbolic_imports_across_entire_src_package() -> None:
     """
     violations: list[str] = []
     for path in sorted(SRC_ROOT.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        source = path.read_text(encoding="utf-8")
+        if "pymbolic" not in source:
+            continue
+        tree = ast.parse(source, filename=str(path))
         rel = path.relative_to(SRC_ROOT.parent).as_posix()
         if rel in ALLOWED_PYMBOLIC_IMPORTERS:
             # Even in the optional bridge, module-level pymbolic imports are forbidden.

@@ -5,11 +5,20 @@ from __future__ import annotations
 import enum
 import functools
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from lanky._term_ops import override
+
+@contextmanager
+def _override(var: ContextVar[Any], value: Any) -> Iterator[None]:
+    """Temporarily set a ``ContextVar`` to ``value`` and restore it on exit."""
+    token = var.set(value)
+    try:
+        yield
+    finally:
+        var.reset(token)
 
 __all__ = [
     "MixedDomains",
@@ -106,7 +115,7 @@ _EXACT: ContextVar[bool] = ContextVar("lanky_exact_reading", default=False)
 
 def exact_reading() -> Any:
     """Evaluate with exact rationals and interval enclosures while the block runs."""
-    return override(_EXACT, True)
+    return _override(_EXACT, True)
 
 
 #: Whether a proposition with no variable in it answers for its truth (see
@@ -116,7 +125,7 @@ _CLOSED_TRUTH: ContextVar[bool] = ContextVar("lanky_closed_truth", default=False
 
 def closed_truth() -> Any:
     """Answer the truth of a variable-free proposition while the block runs."""
-    return override(_CLOSED_TRUTH, True)
+    return _override(_CLOSED_TRUTH, True)
 
 
 #: Whether what Python has no value for is read as Lean has it (see :func:`totalized`).
@@ -125,7 +134,7 @@ _TOTALIZED: ContextVar[bool] = ContextVar("lanky_totalized", default=False)
 
 def totalized() -> Any:
     """Read partial operations as Lean's total operations while the block runs (#99)."""
-    return override(_TOTALIZED, True)
+    return _override(_TOTALIZED, True)
 
 
 def is_totalized() -> bool:

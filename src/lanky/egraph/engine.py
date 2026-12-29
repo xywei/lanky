@@ -61,8 +61,6 @@ class EGraph:
         self._eclasses: dict[EClassId, dict[ENode, int]] = {}
         # Root EClassId -> list of parent witness tids referencing this class
         self._parents: dict[EClassId, list[int]] = {}
-        # Operator tag -> set of root EClassIds containing a node with that op
-        self._op_index: dict[str, set[EClassId]] = defaultdict(set)
         # Worklist of roots needing congruence repair in rebuild()
         self._worklist: list[EClassId] = []
 
@@ -139,13 +137,16 @@ class EGraph:
 
     def find(self, cid: EClassId) -> EClassId:
         """Find the canonical root :data:`EClassId` with path compression."""
-        root = cid
-        while self._uf_parent[root] != root:
-            root = self._uf_parent[root]
+        uf = self._uf_parent
+        root = uf[cid]
+        if root == cid:
+            return cid
+        while uf[root] != root:
+            root = uf[root]
         cur = cid
-        while self._uf_parent[cur] != root:
-            nxt = self._uf_parent[cur]
-            self._uf_parent[cur] = root
+        while uf[cur] != root:
+            nxt = uf[cur]
+            uf[cur] = root
             cur = nxt
         return root
 
@@ -258,8 +259,17 @@ class EGraph:
 
     def _add_raw(self, op: str, raw_children: tuple[int, ...], value: Any = None) -> int:
         """Intern concrete node ``(op, raw_children, value)`` and return its concrete ``tid``."""
-        raw = ENode(op, raw_children, value)
-        canon_children = tuple(self.find(c) for c in raw_children)
+        arity = len(raw_children)
+        find = self.find
+        if arity == 0:
+            canon_children: tuple[int, ...] = ()
+        elif arity == 1:
+            canon_children = (find(raw_children[0]),)
+        elif arity == 2:
+            canon_children = (find(raw_children[0]), find(raw_children[1]))
+        else:
+            canon_children = tuple(find(c) for c in raw_children)
+
         canon = ENode(op, canon_children, value)
         existing_tid = self._hashcons.get(canon)
         if existing_tid is not None:
@@ -268,8 +278,9 @@ class EGraph:
                 return existing_tid
             # Different concrete children that are already equivalent ->
             # allocate a concrete tid and attach via a congruence proof edge.
+            raw = canon if canon_children == raw_children else ENode(op, raw_children, value)
             tid = self._alloc_tid(raw)
-            existing_root = self.find(existing_tid)
+            existing_root = find(existing_tid)
             self._uf_parent[tid] = existing_root
             self._pf_clock += 1
             self._pf_link(
@@ -279,15 +290,24 @@ class EGraph:
             )
             return tid
 
+        raw = canon if canon_children == raw_children else ENode(op, raw_children, value)
         tid = self._alloc_tid(raw)
         self._current_canon[tid] = canon
         self._canon_alive[tid] = True
         self._hashcons[canon] = tid
         self._eclasses[tid] = {canon: tid}
-        self._parents[tid] = []
-        self._op_index[op].add(tid)
-        for child_root in set(canon_children):
-            self._parents[child_root].append(tid)
+        parents = self._parents
+        parents[tid] = []
+        if arity == 1:
+            parents[canon_children[0]].append(tid)
+        elif arity == 2:
+            c0, c1 = canon_children
+            parents[c0].append(tid)
+            if c1 != c0:
+                parents[c1].append(tid)
+        elif arity > 2:
+            for child_root in set(canon_children):
+                parents[child_root].append(tid)
         return tid
 
     def add(self, node: ENode) -> EClassId:
@@ -318,14 +338,13 @@ class EGraph:
 
         moved_nodes = self._eclasses.pop(r2)
         target_nodes = self._eclasses[r1]
+        hashcons = self._hashcons
         for canon, witness_tid in moved_nodes.items():
-            self._op_index[canon.op].discard(r2)
-            self._op_index[canon.op].add(r1)
             if canon not in target_nodes:
                 target_nodes[canon] = witness_tid
             else:
                 # Duplicate canonical node after merge; keep active hashcons owner
-                active = self._hashcons.get(canon)
+                active = hashcons.get(canon)
                 if active is not None:
                     target_nodes[canon] = active
 
@@ -404,8 +423,6 @@ class EGraph:
                 owner_nodes = self._eclasses.get(owner)
                 if owner_nodes is not None and owner_nodes.get(prev_canon) == tid:
                     del owner_nodes[prev_canon]
-                    if not any(n.op == prev_canon.op for n in owner_nodes):
-                        self._op_index[prev_canon.op].discard(owner)
                 self._current_canon[tid] = new_canon
 
             existing_tid = self._hashcons.get(new_canon)
@@ -423,7 +440,6 @@ class EGraph:
                 self._hashcons[new_canon] = tid
                 owner = self.find(tid)
                 self._eclasses[owner][new_canon] = tid
-                self._op_index[new_canon.op].add(owner)
                 surviving.append(tid)
 
         # 2. Deduplicate surviving parents for the (possibly updated) root
@@ -467,7 +483,7 @@ class EGraph:
         class_op_nodes: Mapping[EClassId, Mapping[tuple[str, int], list[ENode]]],
     ) -> None:
         """Backtracking e-matcher over a read-phase canonical snapshot (zero generator overhead)."""
-        if isinstance(pat, PatVar):
+        if type(pat) is PatVar:
             name = pat.name
             bound = subst.get(name)
             if bound is None:
@@ -480,7 +496,10 @@ class EGraph:
 
         pat_children = pat.children
         pat_arity = len(pat_children)
-        nodes = class_op_nodes.get(cid, {}).get((pat.op, pat_arity))
+        buckets = class_op_nodes.get(cid)
+        if buckets is None:
+            return
+        nodes = buckets.get((pat.op, pat_arity))
         if not nodes:
             return
 
@@ -517,7 +536,7 @@ class EGraph:
         class_op_nodes: Mapping[EClassId, Mapping[tuple[str, int], list[ENode]]],
     ) -> None:
         """Fast path for binary operators (the common case in algebraic rules)."""
-        if isinstance(p0, PatVar):
+        if type(p0) is PatVar:
             n0 = p0.name
             b0 = subst.get(n0)
             if b0 is None:
@@ -526,6 +545,16 @@ class EGraph:
                 del subst[n0]
             elif b0 == c0:
                 self._ematch_compiled(p1, c1, subst, out, class_op_nodes)
+            return
+        if type(p1) is PatVar:
+            n1 = p1.name
+            b1 = subst.get(n1)
+            if b1 is None:
+                subst[n1] = c1
+                self._ematch_compiled(p0, c0, subst, out, class_op_nodes)
+                del subst[n1]
+            elif b1 == c1:
+                self._ematch_compiled(p0, c0, subst, out, class_op_nodes)
             return
         mid: list[dict[str, EClassId]] = []
         self._ematch_compiled(p0, c0, subst, mid, class_op_nodes)
@@ -546,7 +575,7 @@ class EGraph:
             return
         p = pats[idx]
         c = cids[idx]
-        if isinstance(p, PatVar):
+        if type(p) is PatVar:
             name = p.name
             bound = subst.get(name)
             if bound is None:
@@ -561,51 +590,66 @@ class EGraph:
         for m in mid:
             self._ematch_tuple(pats, cids, idx + 1, m, out, class_op_nodes)
 
-    def _lookup_pattern_canonical(
-        self, pat: Pattern, subst: Mapping[str, EClassId]
-    ) -> int | None:
-        """Fast read-phase lookup assuming ``subst`` values are canonical roots."""
-        if isinstance(pat, PatVar):
-            return subst[pat.name]
-        child_roots: list[EClassId] = []
-        for child in pat.children:
-            found = self._lookup_pattern_canonical(child, subst)
-            if found is None:
-                return None
-            child_roots.append(self.find(found))
-        canon = ENode(pat.op, tuple(child_roots), pat.value)
-        return self._hashcons.get(canon)
-
     def _lookup_pattern(self, pat: Pattern, subst: Mapping[str, EClassId]) -> int | None:
         """Read-only lookup: return witness tid if ``pat(subst)`` already exists in hashcons."""
-        if isinstance(pat, PatVar):
+        if type(pat) is PatVar:
             return subst[pat.name]
-        child_roots: list[EClassId] = []
-        for child in pat.children:
-            found = self._lookup_pattern(child, subst)
-            if found is None:
+        children = pat.children
+        arity = len(children)
+        find = self.find
+        if arity == 0:
+            canon_children: tuple[EClassId, ...] = ()
+        elif arity == 1:
+            f0 = self._lookup_pattern(children[0], subst)
+            if f0 is None:
                 return None
-            child_roots.append(self.find(found))
-        canon = ENode(pat.op, tuple(child_roots), pat.value)
-        return self._hashcons.get(canon)
+            canon_children = (find(f0),)
+        elif arity == 2:
+            f0 = self._lookup_pattern(children[0], subst)
+            if f0 is None:
+                return None
+            f1 = self._lookup_pattern(children[1], subst)
+            if f1 is None:
+                return None
+            canon_children = (find(f0), find(f1))
+        else:
+            child_roots: list[EClassId] = []
+            for child in children:
+                found = self._lookup_pattern(child, subst)
+                if found is None:
+                    return None
+                child_roots.append(find(found))
+            canon_children = tuple(child_roots)
+        return self._hashcons.get(ENode(pat.op, canon_children, pat.value))
 
     def _instantiate_pattern(self, pat: Pattern, subst: Mapping[str, EClassId]) -> int:
-        if isinstance(pat, PatVar):
+        if type(pat) is PatVar:
             return subst[pat.name]
         child_tids = tuple(self._instantiate_pattern(c, subst) for c in pat.children)
         return self._add_raw(pat.op, child_tids, pat.value)
 
+    _FOLDABLE_OPS = frozenset(("add", "sub", "mul", "neg", "pow", "fma"))
+
     def _fold_constants_pass(self, max_nodes: int) -> int:
         """Proof-carrying exact constant folding for ``int``/``Fraction`` arithmetic."""
+        const_by_root: dict[EClassId, Any] = {}
+        for root, node_map in self._eclasses.items():
+            for node in node_map:
+                if node.op == "const":
+                    const_by_root[root] = node.value
+                    break
+        if not const_by_root:
+            return 0
         merges = 0
         pending: list[tuple[int, Any]] = []
-        for root in tuple(self._eclasses):
-            if self.get_const(root) is not None:
+        foldable = self._FOLDABLE_OPS
+        for root, node_map in self._eclasses.items():
+            if root in const_by_root:
                 continue
-            for node, witness_tid in tuple(self._eclasses[root].items()):
-                if node.op not in ("add", "sub", "mul", "neg", "pow", "fma"):
+            for node, witness_tid in node_map.items():
+                if node.op not in foldable:
                     continue
-                vals = [self.get_const(c) for c in node.children]
+                vals = [const_by_root.get(c) for c in node.children]
                 if any(v is None or isinstance(v, (bool, float, complex)) for v in vals):
                     continue
                 folded = _eval_exact_const(node.op, vals)
@@ -707,19 +751,22 @@ class EGraph:
                 ]
             ] = []
 
+            scratch_subst: dict[str, EClassId] = {}
+            found_substs: list[dict[str, EClassId]] = []
             for lhs, rhs, rule, direction in directed:
-                if isinstance(lhs, PatNode):
+                if type(lhs) is PatNode:
                     candidate_classes = op_arity_classes.get((lhs.op, len(lhs.children)), ())
                 else:
                     candidate_classes = all_roots
+                guard = rule.guard
                 for cid in candidate_classes:
-                    found_substs: list[dict[str, EClassId]] = []
-                    self._ematch_compiled(lhs, cid, {}, found_substs, class_op_nodes)
+                    found_substs.clear()
+                    self._ematch_compiled(lhs, cid, scratch_subst, found_substs, class_op_nodes)
                     for subst in found_substs:
-                        if rule.guard is not None and not rule.guard(self, subst):
+                        if guard is not None and not guard(self, subst):
                             continue
                         # Skip if rhs is already present in the exact same class
-                        existing_rhs = self._lookup_pattern_canonical(rhs, subst)
+                        existing_rhs = self._lookup_pattern(rhs, subst)
                         if existing_rhs is not None and self.find(existing_rhs) == cid:
                             continue
                         matches.append((cid, lhs, rhs, rule, direction, subst))
@@ -1046,7 +1093,7 @@ class EGraph:
     # {{{ Invariant self-check (for testing & debugging)
 
     def check_invariants(self) -> None:
-        """Assert union-find, hashcons, op-index, and proof-forest invariants."""
+        """Assert union-find, hashcons, and proof-forest invariants."""
         for root, nodes in self._eclasses.items():
             assert self.find(root) == root, f"non-root key {root} in _eclasses"
             for canon, witness_tid in nodes.items():
@@ -1058,9 +1105,6 @@ class EGraph:
                 )
                 assert self.find(witness_tid) == root, (
                     f"witness {witness_tid} not in root {root}"
-                )
-                assert root in self._op_index[canon.op], (
-                    f"root {root} missing from _op_index[{canon.op!r}]"
                 )
         total_eclass_nodes = sum(len(nodes) for nodes in self._eclasses.values())
         assert total_eclass_nodes == len(self._hashcons), (

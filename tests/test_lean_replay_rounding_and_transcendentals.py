@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from lanky.backends.lean import (
-    LeanOracle,
     LeanSession,
     UnsupportedTerm,
     export_lean_certificate,
@@ -59,27 +58,6 @@ def _assert_clean_axioms_output(stdout: str) -> None:
         if start != -1 and end != -1:
             axioms = {a.strip() for a in ln[start + 1 : end].split(",") if a.strip()}
             assert axioms <= ALLOWED_AXIOMS, f"non-standard axioms in {ln}: {axioms}"
-
-
-@pytest.fixture(scope="module")
-def lean_session() -> Iterator[object]:
-    """Live core Lean 4 session (zero Mathlib)."""
-
-    def without(reason: str) -> None:
-        if os.environ.get("LANKY_LEAN_TEST_REQUIRED"):
-            pytest.fail(f"LANKY_LEAN_TEST_REQUIRED is set, but {reason}", pytrace=False)
-        pytest.skip(reason)
-
-    if os.environ.get("LANKY_LEAN_DISABLE"):
-        without("the Lean oracle is disabled by LANKY_LEAN_DISABLE")
-    oracle = LeanOracle(timeout=float(os.environ.get("LANKY_LEAN_TEST_TIMEOUT", "120")))
-    available, reason = oracle.availability()
-    if not available:
-        without(f"no Lean oracle here: {reason}")
-    if not oracle.session.start():
-        without(f"the Lean REPL could not be built: {oracle.session.error}")
-    yield oracle.session
-    oracle.close()
 
 
 @pytest.fixture(scope="module")

@@ -8,7 +8,7 @@ from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
-from lanky.terms import Undecided, UnorderedComplex
+from lanky.ir.errors import Undecided, UnorderedComplex
 
 #: The significant bits an enclosure's endpoints are rounded to. Far more than a
 #: comparison of the values the tester draws needs, and few enough to be cheap.
@@ -26,11 +26,6 @@ EXP_LIMIT = 2**14
 #: The bits a series is summed with beyond :data:`PRECISION`, which absorb its
 #: rounding before the result is rounded outward.
 _GUARD = 20
-
-#: ``log 2`` to about sixteen digits, used only to pick the multiple of it to
-#: take out of an exponent: any multiple is sound, and this one leaves a small
-#: remainder.
-_LN2_NEAR = Fraction(0.6931471805599453)
 
 
 # {{{ rounding
@@ -51,7 +46,6 @@ _FROM_COPRIME = _make_frac if hasattr(Fraction(1, 2), "_numerator") else getattr
 )
 _F0 = _FROM_COPRIME(0, 1)
 _F1 = _FROM_COPRIME(1, 1)
-_FM1 = _FROM_COPRIME(-1, 1)
 _SMALL_FRAC: dict[int, Fraction] = {k: _FROM_COPRIME(k, 1) for k in range(-64, 65)}
 
 
@@ -519,7 +513,7 @@ class Interval:
     # Each operation is computed once for the same operands (:func:`_once`). An
     # infinity or a NaN as the other operand is undecided (:func:`_operand`).
     # The identities an operation with 0, 1 or -1 has keep the object, since
-    # pymbolic evaluates a sum from 0 and a product from 1, and a difference as
+    # TermIR evaluates an Add from 0 and a Product from 1, and a difference as
     # a sum with -1 times the subtrahend: exp(x) - exp(x) is exp(x) + (-1) *
     # exp(x), which is exp(x) plus its own negation, 0.
 

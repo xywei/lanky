@@ -45,7 +45,10 @@ def _resolve_import_from(path: Path, node: ast.ImportFrom) -> str:
 
 def _forbidden_imports(path: Path) -> list[tuple[int, str]]:
     """Every ``lanky.oracles.lean`` (or split submodule) import in ``path``."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    source = path.read_text(encoding="utf-8")
+    if "oracles" not in source and "lean" not in source:
+        return []
+    tree = ast.parse(source, filename=str(path))
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -71,7 +74,10 @@ def _forbidden_imports(path: Path) -> list[tuple[int, str]]:
 
 def _sys_modules_oracle_lookups(path: Path) -> list[tuple[int, str]]:
     """Every ``sys.modules`` lookup targeting ``lanky.oracles.*`` in ``path``."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    source = path.read_text(encoding="utf-8")
+    if "lanky.oracles" not in source:
+        return []
+    tree = ast.parse(source, filename=str(path))
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
