@@ -554,6 +554,15 @@ def test_old_links_into_the_quickstart_still_land() -> None:
     assert set(OLD_ANCHORS) <= _anchors(QUICKSTART)
 
 
+def test_every_docs_page_is_linked_from_quickstart() -> None:
+    """No markdown page in ``docs/`` is orphaned from ``docs/quickstart.md``."""
+    text = QUICKSTART.read_text(encoding="utf-8")
+    linked = set(re.findall(r"\]\(([\w-]+\.md)(?:#[^)]+)?\)", text))
+    expected = {p.name for p in (ROOT / "docs").glob("*.md") if p.name != "quickstart.md"}
+    missing = sorted(expected - linked)
+    assert not missing, f"Orphan docs pages missing from docs/quickstart.md: {missing}"
+
+
 def test_the_index_of_the_examples_names_each_file() -> None:
     index = (ROOT / "examples" / "README.md").read_text(encoding="utf-8")
     files = {path.name for path in (ROOT / "examples").glob("*.py")}

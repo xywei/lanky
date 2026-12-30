@@ -46,6 +46,16 @@ from lanky.ir.nodes import (
 )
 from lanky.ir.pretty import render
 from lanky.prelude import Fn, Int, Nat, Real
+from lanky.proof_ir._rank_invariance_stateful import (
+    DEFAULT_NONZERO_SENTINELS,
+    REDUCTION_STRATEGIES,
+    WRITE_KINDS,
+    normalize_initial_output,
+    normalize_untouched_elements,
+    refute_stateful_two_rank,
+    resolve_reduction_strategy,
+    stateful_obligation_components,
+)
 from lanky.proof_ir.types import (
     Certificate,
     EvidenceTier,
@@ -55,7 +65,10 @@ from lanky.proof_ir.types import (
 )
 
 __all__ = [
+    "DEFAULT_NONZERO_SENTINELS",
+    "REDUCTION_STRATEGIES",
     "RankInvarianceObligation",
+    "WRITE_KINDS",
 ]
 
 
@@ -462,7 +475,41 @@ class RankInvarianceObligation(_StructuralDataclass):
     """Backend-agnostic ProofIR obligation for MPI rank-partition invariance.
 
     Verifies that evaluating ``expr`` on per-rank local slices ``[0, n_r)``
-    matches global evaluation on ``[s_r, s_r + n_r)`` with ``n = sum(n_r)``.
+    matches global evaluation on ``[s_r, s_r + n_r)`` with ``n = sum(n_r)``,
+    optionally modeling stateful output buffers (non-zero ``initial_output``),
+    in-place accumulation (``write_kind="accumulate"``), and partial reductions
+    with ``untouched_elements`` (``write_kind="partial_reduce"``).
+
+    When to use / Gotchas:
+        * Use ``write_kind="overwrite"`` (default) for pointwise ``y[i] = expr``.
+        * Use ``write_kind="accumulate"`` for in-place ``y[i] += expr`` and
+          ``write_kind="partial_reduce"`` with ``untouched_elements`` for
+          ``y[t] = sum(expr)`` / ``y[t] += sum(expr)`` (``accumulate_initial=True``).
+        * Naive ``reduction_strategy="full_allreduce"`` sums untouched elements
+          and initial accumulators ``P`` times and is immediately refuted with
+          non-zero sentinels ``[7, 13, 19, ...]``; use ``"rank0_init"`` or
+          ``"delta_reduce"`` for rank-invariant MPI execution.
+
+    Example:
+        >>> from lanky.ir import Subscript, Var
+        >>> from lanky.proof_ir import RankInvarianceObligation
+        >>> i, x = Var("i"), Var("x")
+        >>> bad = RankInvarianceObligation(
+        ...     id="mpi:partial_naive",
+        ...     expr=Subscript(x, i),
+        ...     write_kind="partial_reduce",
+        ...     initial_output=(7, 13, 19),
+        ...     untouched_elements=(0, 2),
+        ...     reduction_strategy="full_allreduce",
+        ... )
+        >>> bad.refute_two_rank().status
+        'refuted'
+
+    Trust / Evidence:
+        :meth:`refute_two_rank` emits ``refuted`` on any 1-rank vs 2-rank
+        counterexample or ``numerically-tested`` when all partitions agree.
+        Replay via :func:`lanky.backends.lean.replay_proof_ir` upgrades valid
+        obligations to ``lean-proved`` in zero-Mathlib core Lean 4.
     """
 
     id: str
@@ -477,6 +524,12 @@ class RankInvarianceObligation(_StructuralDataclass):
     halo_width: int = 0
     origin: Origin | None = None
     tags: tuple[str, ...] = field(default=("rank-invariance",))
+    write_kind: str = "overwrite"
+    initial_output: Fraction | tuple[Fraction, ...] | None = None
+    untouched_elements: tuple[int, ...] = ()
+    reduction_strategy: str | None = None
+    accumulate_initial: bool = False
+    output_var: str = "y"
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id.strip():
@@ -493,6 +546,29 @@ class RankInvarianceObligation(_StructuralDataclass):
             or self.halo_width < 0
         ):
             raise ValueError(f"halo_width must be a nonnegative int, got {self.halo_width!r}")
+        if self.write_kind not in WRITE_KINDS:
+            raise ValueError(
+                f"write_kind must be one of {WRITE_KINDS!r}, got {self.write_kind!r}"
+            )
+        if (
+            self.reduction_strategy is not None
+            and self.reduction_strategy not in REDUCTION_STRATEGIES
+        ):
+            raise ValueError(
+                f"reduction_strategy must be None or one of {REDUCTION_STRATEGIES!r}, "
+                f"got {self.reduction_strategy!r}"
+            )
+        if not isinstance(self.accumulate_initial, bool):
+            raise TypeError(
+                f"accumulate_initial must be bool, got {type(self.accumulate_initial).__name__}"
+            )
+        if not isinstance(self.output_var, str) or not self.output_var.strip():
+            raise ValueError(f"output_var must be non-empty str, got {self.output_var!r}")
+
+        norm_init = normalize_initial_output(self.initial_output)
+        object.__setattr__(self, "initial_output", norm_init)
+        norm_untouched = normalize_untouched_elements(self.untouched_elements, norm_init)
+        object.__setattr__(self, "untouched_elements", norm_untouched)
 
         inferred: set[str] = set()
         _collect_array_names(self.expr, inferred)
@@ -518,6 +594,22 @@ class RankInvarianceObligation(_StructuralDataclass):
             norm_bounds[str(name)] = (lo, hi)
         object.__setattr__(self, "value_bounds", MappingProxyType(norm_bounds))
         object.__setattr__(self, "tags", tuple(str(t) for t in self.tags))
+
+    @property
+    def effective_reduction_strategy(self) -> str:
+        """Resolved MPI reduction strategy (``'full_allreduce'`` default for partial reduce)."""
+        return resolve_reduction_strategy(self.write_kind, self.reduction_strategy)
+
+    @property
+    def is_stateful(self) -> bool:
+        """True when modeling stateful output initialization, accumulation, or partial writes."""
+        return (
+            self.write_kind != "overwrite"
+            or self.initial_output is not None
+            or bool(self.untouched_elements)
+            or self.effective_reduction_strategy != "none"
+            or self.accumulate_initial
+        )
 
     def local_and_global_terms(
         self,
@@ -742,6 +834,30 @@ class RankInvarianceObligation(_StructuralDataclass):
                                 },
                             )
 
+        if self.is_stateful:
+            stateful_refuted = refute_stateful_two_rank(
+                self,
+                partitions=partitions,
+                eval_exact=_eval_exact,
+                slice_oob_exc=_SliceOutOfBoundsError,
+                local_term=local_term,
+                global_term=global_term,
+            )
+            if stateful_refuted is not None:
+                return stateful_refuted
+
+        meta: dict[str, Any] = {
+            "obligation_digest": self.digest(),
+            "partitions": [list(p) for p in partitions],
+            "checked_points": checked,
+            "local_expr": render(local_term),
+            "global_expr": render(global_term),
+        }
+        if self.is_stateful:
+            meta["write_kind"] = self.write_kind
+            meta["reduction_strategy"] = self.effective_reduction_strategy
+            meta["untouched_elements"] = list(self.untouched_elements)
+            meta["accumulate_initial"] = self.accumulate_initial
         return Certificate(
             obligation_id=self.id,
             status="tested",
@@ -749,13 +865,7 @@ class RankInvarianceObligation(_StructuralDataclass):
             proof=None,
             counterexample=None,
             backend="two-rank-refuter",
-            metadata={
-                "obligation_digest": self.digest(),
-                "partitions": [list(p) for p in partitions],
-                "checked_points": checked,
-                "local_expr": render(local_term),
-                "global_expr": render(global_term),
-            },
+            metadata=meta,
         )
 
     def to_obligation(self) -> Obligation:
@@ -770,16 +880,23 @@ class RankInvarianceObligation(_StructuralDataclass):
             *((name, Fn[Int, Real]) for name in self.array_vars),
             *self.scalar_params,
         ]
-        hyps = (
+        hyps: tuple[Any, ...] = (
             Comparison(0, "<", n_r),
             Comparison(k, "<", n_r),
             Comparison(s_r + n_r, "<=", n_total),
         )
+        goal: Any = Comparison(local_expr, "==", global_expr)
+        if self.is_stateful:
+            extra_params, extra_hyps, goal = stateful_obligation_components(
+                self, local_expr, global_expr
+            )
+            params.extend(extra_params)
+            hyps = (*hyps, *extra_hyps)
         return Obligation(
             id=self.id,
             params=tuple(params),
             hypotheses=hyps,
-            goal=Comparison(local_expr, "==", global_expr),
+            goal=goal,
             origin=self.origin,
             tags=self.tags,
         )
@@ -803,7 +920,7 @@ class RankInvarianceObligation(_StructuralDataclass):
             serialize_term,
         )
 
-        return {
+        payload: dict[str, Any] = {
             "__type__": "rank_invariance_obligation",
             "schema_version": SCHEMA_VERSION,
             "id": self.id,
@@ -819,6 +936,24 @@ class RankInvarianceObligation(_StructuralDataclass):
             "origin": None if self.origin is None else origin_to_dict(self.origin),
             "tags": list(self.tags),
         }
+        if self.is_stateful:
+            if self.initial_output is None:
+                init_val: Any = None
+            elif isinstance(self.initial_output, Fraction):
+                init_val = str(self.initial_output)
+            else:
+                init_val = [str(v) for v in self.initial_output]
+            payload.update(
+                {
+                    "write_kind": self.write_kind,
+                    "initial_output": init_val,
+                    "untouched_elements": list(self.untouched_elements),
+                    "reduction_strategy": self.reduction_strategy,
+                    "accumulate_initial": self.accumulate_initial,
+                    "output_var": self.output_var,
+                }
+            )
+        return payload
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> RankInvarianceObligation:
@@ -826,6 +961,14 @@ class RankInvarianceObligation(_StructuralDataclass):
         from lanky.proof_ir.serde import deserialize_domain, deserialize_term, origin_from_dict
 
         raw_origin = data.get("origin")
+        raw_init = data.get("initial_output")
+        if raw_init is None:
+            parsed_init: Fraction | tuple[Fraction, ...] | None = None
+        elif isinstance(raw_init, list | tuple):
+            parsed_init = tuple(Fraction(v) for v in raw_init)
+        else:
+            parsed_init = Fraction(raw_init)
+        raw_strategy = data.get("reduction_strategy")
         return cls(
             id=str(data["id"]),
             expr=deserialize_term(data["expr"]),
@@ -843,4 +986,10 @@ class RankInvarianceObligation(_StructuralDataclass):
             halo_width=int(data.get("halo_width", 0)),
             origin=None if raw_origin is None else origin_from_dict(raw_origin),
             tags=tuple(str(t) for t in data.get("tags", ("rank-invariance",))),
+            write_kind=str(data.get("write_kind", "overwrite")),
+            initial_output=parsed_init,
+            untouched_elements=tuple(int(u) for u in data.get("untouched_elements", ())),
+            reduction_strategy=None if raw_strategy is None else str(raw_strategy),
+            accumulate_initial=bool(data.get("accumulate_initial", False)),
+            output_var=str(data.get("output_var", "y")),
         )

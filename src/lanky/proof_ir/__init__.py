@@ -57,7 +57,12 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "obligation_from_proof",
         "obligation_to_term",
     ),
-    "lanky.proof_ir.rank_invariance": ("RankInvarianceObligation",),
+    "lanky.proof_ir.rank_invariance": (
+        "DEFAULT_NONZERO_SENTINELS",
+        "REDUCTION_STRATEGIES",
+        "RankInvarianceObligation",
+        "WRITE_KINDS",
+    ),
     "lanky.proof_ir.schedule": (
         "DEPENDENCE_KINDS",
         "MemoryDependence",

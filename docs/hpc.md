@@ -55,6 +55,21 @@ Python predicate and property test.
 | `mac_separation_monotone` | Widening center distance preserves the multipole acceptance criterion `(r_src + r_tgt) / dist <= theta`. |
 | `mac_squared_separation_monotone` | Widening center distance preserves the squared-distance MAC used in `sqrt`-free GPU traversal kernels. |
 
+## Programmatic HPC & distributed ProofIR helpers
+
+- **`certify_csr_disjoint_writes(offsets, ...)` (`lanky.hpc` / `lanky.libraries.hpc`)**:
+  checks CSR segment disjointness and emits an honest `EvidenceTier.ISL_DECIDED`
+  certificate by default, upgrading to `EvidenceTier.LEAN_PROVED` only when
+  supplied a genuine live-minted `LeanProofWitness` via `lean_witness=...`.
+- **Loop schedules & stateful MPI rank invariance (`lanky.proof_ir`)**:
+  use `ScheduleOrderObligation` (`MemoryDependence` RAW/WAR/WAW) to refute
+  illegal loop fission/fusion/tiling and replay legal transforms in core Lean 4
+  (`omega`), and `RankInvarianceObligation` (including stateful `initial_output`,
+  `write_kind`, `untouched_elements`, and `reduction_strategy`) to refute naive
+  full-buffer MPI allreduces with non-zero sentinels and prove `rank0_init` /
+  `delta_reduce` invariance in core Lean 4 (`grind`). See
+  [API cheatsheet](cheatsheet.md) and [Trust boundary](trust-boundary.md).
+
 ## Checking the module
 
 ```sh

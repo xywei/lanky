@@ -278,6 +278,102 @@ def _render_rat_expr(expr: Any, array_vars: frozenset[str], int_vars: frozenset[
     raise UnsupportedTerm(f"Unsupported term {type(expr).__name__} in rank invariance replay")
 
 
+def _render_stateful_rank_theorem(
+    ob: RankInvarianceObligation,
+    decl: str,
+) -> str:
+    """Render the zero-Mathlib Lean 4 theorem proving stateful output-buffer invariance."""
+    write_kind = ob.write_kind
+    strategy = ob.effective_reduction_strategy
+    acc_init = ob.accumulate_initial
+    has_untouched = bool(ob.untouched_elements) or (
+        write_kind == "partial_reduce"
+        and isinstance(ob.initial_output, tuple)
+        and len(ob.initial_output) > 1
+    )
+
+    clauses: list[str] = []
+    if write_kind == "partial_reduce":
+        binders = (
+            "(y0 : Rat) (n_other : Int) (h_other : (0 : Int) ≤ n_other) "
+            "(s0 s1 s_rest s_global : Rat) "
+            "(h_sum : s0 + s1 + s_rest = s_global)"
+        )
+        if strategy == "none":
+            lhs = "(y0 + s0)" if acc_init else "s0"
+            rhs = "(y0 + s_global)" if acc_init else "s_global"
+            clauses.append(f"({lhs} = {rhs})")
+        elif strategy == "full_allreduce":
+            if has_untouched:
+                clauses.append("((y0 + (n_other : Rat) * y0) = y0)")
+            if acc_init:
+                clauses.append(
+                    "(((y0 + s0) + (y0 + s1) + ((n_other - 1 : Int) : Rat) * y0 + s_rest)"
+                    " = (y0 + s_global))"
+                )
+            else:
+                clauses.append("((s0 + s1 + s_rest) = s_global)")
+        elif strategy == "rank0_init":
+            if has_untouched:
+                clauses.append("((y0 + (n_other : Rat) * (0 : Rat)) = y0)")
+            if acc_init:
+                clauses.append("(((y0 + s0) + s1 + s_rest) = (y0 + s_global))")
+            else:
+                clauses.append("((s0 + s1 + s_rest) = s_global)")
+        else:  # delta_reduce
+            if has_untouched:
+                clauses.append("((y0 + ((0 : Rat) + (n_other : Rat) * (0 : Rat))) = y0)")
+            if acc_init:
+                clauses.append("((y0 + (s0 + s1 + s_rest)) = (y0 + s_global))")
+            else:
+                clauses.append("((s0 + s1 + s_rest) = s_global)")
+    else:
+        is_acc = write_kind == "accumulate"
+        binders = (
+            "(y0 : Rat) (n_other : Int) (h_other : (0 : Int) ≤ n_other) "
+            "(c_local c_global : Rat) (h_eq : c_local = c_global)"
+        )
+        if strategy == "none":
+            if is_acc:
+                clauses.append("((y0 + c_local) = (y0 + c_global))")
+            else:
+                clauses.append("(c_local = c_global)")
+            if has_untouched:
+                clauses.append("(y0 = y0)")
+        elif strategy == "full_allreduce":
+            if has_untouched:
+                clauses.append("((y0 + (n_other : Rat) * y0) = y0)")
+            if is_acc:
+                clauses.append("(((y0 + c_local) + (n_other : Rat) * y0) = (y0 + c_global))")
+            else:
+                clauses.append("((c_local + (n_other : Rat) * y0) = c_global)")
+        elif strategy == "rank0_init":
+            if has_untouched:
+                clauses.append("((y0 + (n_other : Rat) * (0 : Rat)) = y0)")
+            if is_acc:
+                clauses.append("(((y0 + c_local) + (n_other : Rat) * (0 : Rat)) = (y0 + c_global))")
+            else:
+                clauses.append("((c_local + (n_other : Rat) * (0 : Rat)) = c_global)")
+        else:  # delta_reduce
+            if has_untouched:
+                clauses.append("((y0 + ((0 : Rat) + (n_other : Rat) * (0 : Rat))) = y0)")
+            if is_acc:
+                clauses.append(
+                    "((y0 + (c_local + (n_other : Rat) * (0 : Rat))) = (y0 + c_global))"
+                )
+            else:
+                clauses.append(
+                    "((y0 + ((c_local - y0) + (n_other : Rat) * (0 : Rat))) = c_global)"
+                )
+
+    goal = " ∧ ".join(clauses) if clauses else "True"
+    return (
+        f"{ELABORATION_OPTIONS}\n"
+        f"theorem {decl} {binders} : {goal} := by\n"
+        "  first | rfl | grind\n"
+    )
+
+
 def render_rank_invariance_lean(
     ob: RankInvarianceObligation,
     *,
@@ -307,15 +403,27 @@ def render_rank_invariance_lean(
     lhs = _render_rat_expr(local_expr, arr_vars, int_vars)
     rhs = _render_rat_expr(global_expr, arr_vars, int_vars)
 
-    return (
+    header = (
         "/- Standalone Lean 4 MPI rank-invariance certificate exported by lanky.\n"
         f"   Obligation: {ob.id}\n"
-        "   Verify directly with `lean` (zero Mathlib, zero Python/lanky runtime). -/\n\n"
+    )
+    if ob.is_stateful:
+        header += (
+            f"   Write kind: {ob.write_kind} (strategy: {ob.effective_reduction_strategy})\n"
+        )
+    header += "   Verify directly with `lean` (zero Mathlib, zero Python/lanky runtime). -/\n\n"
+
+    expr_thm = (
         f"{ELABORATION_OPTIONS}\n"
         f"theorem {decl} {' '.join(binders)} : {lhs} = {rhs} := by\n"
-        "  first | rfl | grind\n\n"
-        f"{audit_lines((decl,))}\n"
+        "  first | rfl | grind\n"
     )
+    if not ob.is_stateful:
+        return header + expr_thm + "\n" + audit_lines((decl,)) + "\n"
+
+    state_decl = f"Lanky.{base_name}_state"
+    state_thm = _render_stateful_rank_theorem(ob, state_decl)
+    return header + expr_thm + "\n" + state_thm + "\n" + audit_lines((decl, state_decl)) + "\n"
 
 
 def replay_rank_invariance_in_lean(

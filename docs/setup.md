@@ -12,6 +12,7 @@ PyPI release, clone its Git tag and install that version in your environment.
 | Property testing | `python -m pip install lanky` | Draws inputs, checks the claim, and reports a counterexample when it finds one. |
 | Symbolic algebra | `python -m pip install "lanky[cas]"` | Uses SymPy for supported identities. The ledger identifies a heuristic CAS decision. |
 | Lean | `python -m pip install "lanky[lean]"` | Submits supported statements to Lean and records the checked proof. |
+| Pymbolic interop | `python -m pip install "lanky[pymbolic]"` | Lazily translates between `lanky.ir` (`TermIR`) and `pymbolic` expressions. |
 
 When using a uv checkout, pass the corresponding extra to uv, for example
 `uv run --extra lean lanky check examples/gauss.py`. For the development
@@ -70,6 +71,9 @@ lanky check examples/gauss.py --strict
 # Explain open or refuted obligations across one or more files (text or JSON)
 lanky explain examples/gauss.py examples/upwind.py
 lanky explain examples/gauss.py -k gauss --format json
+
+# Export & optionally kernel-check a standalone .lean proof from ProofIR JSON
+lanky export-lean cert.json --obligation obligation.json --check -o cert.lean
 ```
 
 From Python, with the claims of `examples/gauss.py` imported:

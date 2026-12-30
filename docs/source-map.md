@@ -15,11 +15,16 @@ A map of the repository for someone about to change it. See
 | `by(...)`, the claim's tree (`name.conclusion`, `.domain`, a point) and the refusals of lanky 0.5's proof forms | `src/lanky/surface.py` |
 | `@rewrite`, `Rewrite`, `RewriteTerm` and `rewrite_fact` | `src/lanky/rewrites.py` |
 | samplers and the property tester | `src/lanky/testing.py` |
-| a claim's reading, checked by running its annotations again at drawn values | `src/lanky/faithful.py` |
+| a claim's reading, checked by running its annotations again at drawn values | `src/lanky/faithful/` |
 | where the readings still differ: division by zero, `log`, `sqrt` | `src/lanky/semantics.py` |
-| the Lean printer, core Lean's dialect and Mathlib's | `src/lanky/lean.py` |
-| unified backend-agnostic `ProofIR` & `ObligationIR` (`Obligation`, `ProofNode`, `Justification`, `Certificate`, `domain_guard_obligations`) | `src/lanky/proof_ir/` |
-| E-graph & Interval $\to$ Lean 4 kernel-checked proof replay and standalone `.lean` export (`lanky export-lean`) | `src/lanky/backends/lean/replay.py` |
+| lossless native symbolic AST (`TermIR`), evaluation, and pretty-printing | `src/lanky/ir/` |
+| outward-rounded rational interval arithmetic and IEEE-754 `FloatFormatCert` (`f16`/`bf16`/`f32`/`f64`, FTZ) | `src/lanky/intervals/` |
+| proof-carrying E-graph saturation (`RING_RULES`, `HORNER_RULES`, `FMA_RULES`, `CANCELLATION_RULES`) | `src/lanky/egraph/` |
+| lazy bidirectional interop with `pymbolic` and pure-Python `Maxima` | `src/lanky/interop/` |
+| lazy domain-pack namespace (`lanky.libraries.hpc`, `.known`, `.algebra`, `.series_bounds`) | `src/lanky/libraries/` |
+| the Lean printer, core Lean's dialect and Mathlib's | `src/lanky/lean.py`, `src/lanky/backends/lean/` |
+| unified backend-agnostic `ProofIR` & `ObligationIR`: `Obligation`, `Certificate`, `ErrorBudgetCert`, absorbing-`REFUTED` `ProofStatus` lattice (`lattice.py`), `ScheduleOrderObligation` (`schedule.py`), and stateful `RankInvarianceObligation` (`rank_invariance.py`, `_rank_invariance_stateful.py`) | `src/lanky/proof_ir/` |
+| sealed unforgeable `LeanProofWitness` capability token, unified `replay_proof_ir` (`core-int` / `core-rat` / `mathlib-real`), and standalone `.lean` export (`lanky export-lean`) | `src/lanky/backends/lean/witness.py`, `replay.py`, `_replay_num_certs.py`, `_replay_tcb.py` |
 | de Bruijn / LCF trust boundary specification | `docs/trust-boundary.md` |
 | high-density API cheatsheet & verified runnable recipes | `docs/cheatsheet.md` |
 | Mathlib mode: the pinned project and its setup | `src/lanky/mathlib/`, `src/lanky/mathlib-project/` |
@@ -29,7 +34,7 @@ A map of the repository for someone about to change it. See
 | the oracles | `src/lanky/oracles/` |
 | `lanky.check`, `check_path`, the CLI, and child-process streaming | `src/lanky/check.py`, `src/lanky/cli.py`, `src/lanky/_subproc.py` |
 | reverse-mapped proof-failure diagnostics, missing-hypothesis suggestions, and `lanky explain` | `src/lanky/diagnostics.py`, `src/lanky/explain.py` |
-| boundary fuzzing, delta counterexample shrinking, and arithmetic-safety obligation synthesis | `src/lanky/diagnose.py` |
+| boundary fuzzing, delta shrinking, arithmetic-safety synthesis, `CancellationAudit` (`CondBoundCert`), and certified piecewise synthesis (`synthesize_safe_piecewise`, `GuardedIf`/`GuardedBranch`) | `src/lanky/diagnose/` |
 | written proofs: the trace, the native run, the Lean they compile to, and the report at the Python line | `src/lanky/proofs/` |
 | a family over the naturals filled in from its hypotheses, for the native run | `src/lanky/proofs/filled.py` |
 | a written proof, lanky #140's `every_box` | `examples/every_box.py` |
