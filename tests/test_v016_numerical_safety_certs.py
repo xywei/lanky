@@ -429,7 +429,7 @@ def test_hpc_csr_disjoint_writes_helper_and_claim() -> None:
     assert isinstance(cert, Certificate)
     assert cert.is_proved
     assert cert.status == "proved"
-    assert cert.evidence_tier == EvidenceTier.LEAN_PROVED
+    assert cert.evidence_tier == EvidenceTier.ISL_DECIDED
     assert cert.backend == "hpc"
     assert cert.metadata["contract_kind"] == "disjoint_writes"
     assert cert.metadata["rowptr_var"] == "rowptr"

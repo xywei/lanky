@@ -666,10 +666,18 @@ def replay_piecewise_synth_in_lean(
         )
 
     if all(c.evidence_tier == EvidenceTier.LEAN_PROVED.value for c in replayed):
-        return Certificate(
-            obligation_id=base_cert.obligation_id,
-            status="proved",
-            evidence_tier=EvidenceTier.LEAN_PROVED,
+        from lanky.backends.lean.witness import mint_composite_lean_witness
+        from lanky.proof_ir.lattice import upgrade_to_lean_proved
+
+        branch_witnesses = [c.lean_witness for c in replayed if c.lean_witness is not None]
+        composite_witness = mint_composite_lean_witness(
+            branch_witnesses,
+            combined,
+            theorem_name=stem,
+        )
+        return upgrade_to_lean_proved(
+            base_cert,
+            composite_witness,
             proof=Discharge(
                 justification=ExternalOracle(
                     backend="lean",
@@ -679,9 +687,8 @@ def replay_piecewise_synth_in_lean(
                 ),
                 goal=base_cert.proof.goal if isinstance(base_cert.proof, Discharge) else True,
             ),
-            counterexample=None,
             backend="lean",
-            metadata={**common_meta, "lean_checked": True},
+            extra_metadata=common_meta,
         )
 
     failed = [c for c in replayed if c.evidence_tier != EvidenceTier.LEAN_PROVED.value]
@@ -791,6 +798,26 @@ def replay_proof_ir(
             check_in_lean=check_in_lean,
             theorem_name=theorem_name,
             mathlib=mathlib,
+            session=session,
+            timeout=timeout,
+        )
+    if cls_name == "ScheduleOrderObligation":
+        from lanky.backends.lean._replay_tcb import replay_schedule_order_in_lean
+
+        return replay_schedule_order_in_lean(
+            cert_or_obj,
+            check_in_lean=check_in_lean,
+            theorem_name=theorem_name,
+            session=session,
+            timeout=timeout,
+        )
+    if cls_name == "RankInvarianceObligation":
+        from lanky.backends.lean._replay_tcb import replay_rank_invariance_in_lean
+
+        return replay_rank_invariance_in_lean(
+            cert_or_obj,
+            check_in_lean=check_in_lean,
+            theorem_name=theorem_name,
             session=session,
             timeout=timeout,
         )

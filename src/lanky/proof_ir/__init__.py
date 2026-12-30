@@ -37,6 +37,18 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "multipole_truncation_bound",
         "trapezoidal_strip_bound",
     ),
+    "lanky.proof_ir.lattice": (
+        "EVIDENCE_TIER_RANK",
+        "TRUSTED_LEAN_AXIOMS",
+        "ProofStatus",
+        "SoundnessError",
+        "assert_not_refuted",
+        "can_waive",
+        "is_valid_lean_witness",
+        "merge_evidence_tiers",
+        "upgrade_to_lean_proved",
+        "waive_obligation",
+    ),
     "lanky.proof_ir.lower": (
         "domain_guard_obligations",
         "lower_proof_to_ir",
@@ -44,6 +56,12 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "obligation_from_fact",
         "obligation_from_proof",
         "obligation_to_term",
+    ),
+    "lanky.proof_ir.rank_invariance": ("RankInvarianceObligation",),
+    "lanky.proof_ir.schedule": (
+        "DEPENDENCE_KINDS",
+        "MemoryDependence",
+        "ScheduleOrderObligation",
     ),
     "lanky.proof_ir.serde": (
         "SCHEMA_VERSION",

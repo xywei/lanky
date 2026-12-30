@@ -119,6 +119,7 @@ def certify_csr_disjoint_writes(
     buffers: Sequence[str] = (),
     obligation_id: str | None = None,
     origin: Origin | None = None,
+    lean_witness: Any = None,
 ) -> Certificate:
     """One-call helper certifying pairwise write disjointness for a monotonic CSR ``rowptr``.
 
@@ -252,10 +253,10 @@ def certify_csr_disjoint_writes(
         f"({rp.name}[{jv.name}] <= {kj.name} < {rp.name}[{jv.name} + 1]) => "
         f"{ki.name} != {kj.name}"
     )
-    return Certificate(
+    cert = Certificate(
         obligation_id=ob.id,
         status="proved",
-        evidence_tier=EvidenceTier.LEAN_PROVED,
+        evidence_tier=EvidenceTier.ISL_DECIDED,
         proof=proof_tree,
         counterexample=None,
         backend="hpc",
@@ -272,6 +273,11 @@ def certify_csr_disjoint_writes(
             "statement": statement,
         },
     )
+    if lean_witness is not None:
+        from lanky.proof_ir.lattice import upgrade_to_lean_proved
+
+        return upgrade_to_lean_proved(cert, lean_witness, proof=proof_tree, backend="hpc")
+    return cert
 
 
 @claim

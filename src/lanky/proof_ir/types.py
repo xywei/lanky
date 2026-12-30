@@ -19,6 +19,7 @@ from __future__ import annotations
 import enum
 import hashlib
 import json
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass
 from fractions import Fraction
@@ -79,10 +80,12 @@ EVIDENCE_TIERS: frozenset[str] = frozenset(tier.value for tier in EvidenceTier)
 
 #: Canonical set of permitted :attr:`Certificate.status` values.
 CERTIFICATE_STATUSES: frozenset[str] = frozenset(
-    {"proved", "decided", "checked", "tested", "refuted", "unproved", "declined"}
+    {"proved", "decided", "checked", "tested", "waived", "refuted", "unproved", "declined"}
 )
 
-_UNSETTLED_STATUSES: frozenset[str] = frozenset({"unproved", "declined"})
+_UNSETTLED_STATUSES: frozenset[str] = frozenset({"unproved", "declined", "waived"})
+
+_CERT_GATE = threading.local()
 
 
 # }}}
@@ -751,14 +754,106 @@ class Certificate(_StructuralDataclass):
                 )
             object.__setattr__(self, "evidence_tier", tier_str)
             if self.status == "refuted" and tier_str != EvidenceTier.REFUTED.value:
-                raise ValueError(
+                from lanky.proof_ir.lattice import SoundnessError
+
+                raise SoundnessError(
                     f"Refuted certificate must use evidence_tier='refuted', got {tier_str!r}"
                 )
+            if tier_str == EvidenceTier.REFUTED.value and self.status != "refuted":
+                from lanky.proof_ir.lattice import SoundnessError
+
+                raise SoundnessError(
+                    f"Certificate with evidence_tier='refuted' must have status='refuted', "
+                    f"got status={self.status!r}"
+                )
+            if self.status == "waived":
+                from lanky.proof_ir.lattice import SoundnessError
+
+                raise SoundnessError(
+                    f"Waived certificate must have evidence_tier=None, got {tier_str!r}"
+                )
+            if tier_str == EvidenceTier.LEAN_PROVED.value:
+                gate_mode = getattr(_CERT_GATE, "mode", None)
+                if gate_mode not in ("witness", "deserialized"):
+                    from lanky.proof_ir.lattice import SoundnessError
+
+                    raise SoundnessError(
+                        "Cannot construct a 'lean-proved' Certificate directly without a "
+                        "genuine LeanProofWitness; use upgrade_to_lean_proved(cert, witness) "
+                        "after live Lean verification"
+                    )
         if self.proof is not None and not isinstance(self.proof, ProofNode):
             raise TypeError(f"Certificate.proof must be ProofNode or None, got {type(self.proof)}")
         if self.counterexample is not None:
             object.__setattr__(self, "counterexample", _freeze_mapping(self.counterexample))
         object.__setattr__(self, "metadata", _freeze_mapping(self.metadata))
+
+    @classmethod
+    def _from_lean_witness(
+        cls,
+        *,
+        obligation_id: str,
+        witness: Any,
+        proof: ProofNode | None = None,
+        backend: str = "lean",
+        metadata: Mapping[str, Any] | None = None,
+    ) -> Certificate:
+        from lanky.proof_ir.lattice import SoundnessError, is_valid_lean_witness
+
+        if not is_valid_lean_witness(witness):
+            raise SoundnessError(
+                "Certificate._from_lean_witness requires a genuine live LeanProofWitness"
+            )
+        prev = getattr(_CERT_GATE, "mode", None)
+        _CERT_GATE.mode = "witness"
+        try:
+            cert = cls(
+                obligation_id=obligation_id,
+                status="proved",
+                evidence_tier=EvidenceTier.LEAN_PROVED,
+                proof=proof,
+                counterexample=None,
+                backend=backend,
+                metadata=metadata if metadata is not None else MappingProxyType({}),
+            )
+        finally:
+            _CERT_GATE.mode = prev
+        object.__setattr__(cert, "_lean_witness", witness)
+        object.__setattr__(cert, "_deserialized", False)
+        return cert
+
+    @classmethod
+    def _from_deserialized_dict(
+        cls,
+        *,
+        obligation_id: str,
+        status: str,
+        evidence_tier: str | None,
+        proof: ProofNode | None,
+        counterexample: Mapping[str, Any] | None,
+        backend: str,
+        metadata: Mapping[str, Any],
+    ) -> Certificate:
+        if evidence_tier == EvidenceTier.LEAN_PROVED.value:
+            from lanky.proof_ir.lattice import _validate_persisted_lean_metadata
+
+            _validate_persisted_lean_metadata(metadata)
+        prev = getattr(_CERT_GATE, "mode", None)
+        _CERT_GATE.mode = "deserialized"
+        try:
+            cert = cls(
+                obligation_id=obligation_id,
+                status=status,
+                evidence_tier=evidence_tier,
+                proof=proof,
+                counterexample=counterexample,
+                backend=backend,
+                metadata=metadata,
+            )
+        finally:
+            _CERT_GATE.mode = prev
+        object.__setattr__(cert, "_deserialized", True)
+        return cert
 
     @property
     def is_proved(self) -> bool:
@@ -774,6 +869,31 @@ class Certificate(_StructuralDataclass):
     def is_refuted(self) -> bool:
         """Whether this certificate refutes the obligation."""
         return self.status == "refuted" and self.evidence_tier == EvidenceTier.REFUTED.value
+
+    @property
+    def is_waived(self) -> bool:
+        """Whether this certificate records an explicit waiver of an unsettled obligation."""
+        return self.status == "waived"
+
+    @property
+    def is_deserialized(self) -> bool:
+        """Whether this certificate was reconstructed from persisted JSON (not live-minted)."""
+        return bool(self.__dict__.get("_deserialized", False))
+
+    @property
+    def lean_witness(self) -> Any | None:
+        """The live ``LeanProofWitness`` attached when minted in-process, or ``None``."""
+        return self.__dict__.get("_lean_witness", None)
+
+    @property
+    def has_live_lean_witness(self) -> bool:
+        """Whether this certificate holds a genuinely minted, live ``LeanProofWitness``."""
+        witness = self.__dict__.get("_lean_witness", None)
+        if witness is None:
+            return False
+        from lanky.proof_ir.lattice import is_valid_lean_witness
+
+        return is_valid_lean_witness(witness)
 
     def digest(self) -> str:
         """Deterministic SHA-256 digest of this certificate's serialized content."""

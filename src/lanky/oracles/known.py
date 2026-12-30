@@ -1324,7 +1324,7 @@ class KnownOracle:
         from lanky.ledger import Fact as LedgerFact
         from lanky.ledger import Status
         from lanky.proof_ir.lower import obligation_to_term
-        from lanky.proof_ir.types import Certificate, Discharge, EvidenceTier, LemmaRef
+        from lanky.proof_ir.types import Certificate, Discharge, LemmaRef
 
         candidate = fact
         if candidate is None:
@@ -1398,16 +1398,34 @@ class KnownOracle:
             origin=obligation.origin,
         )
 
+        base_unproved = Certificate(
+            obligation_id=obligation.id,
+            status="unproved",
+            evidence_tier=None,
+            proof=lemma_node,
+            backend=self.name,
+            metadata={"obligation_digest": obligation.digest(), "library": lib_name},
+        )
+
         if lean_oracle is not None:
             proved = lean_oracle.establish(candidate)
             if proved is not None and proved.status in (Status.PROVED, Status.CERTIFIED):
-                return Certificate(
-                    obligation_id=obligation.id,
-                    status="proved",
-                    evidence_tier=EvidenceTier.LEAN_PROVED,
+                from lanky.backends.lean.witness import mint_witness_from_verified_oracle
+                from lanky.proof_ir.lattice import upgrade_to_lean_proved
+
+                witness = mint_witness_from_verified_oracle(
+                    str(proved.provenance.get("lean_source") or f"-- {citation}: {script}"),
+                    lean_version=proved.provenance.get("lean_version"),
+                    axioms=tuple(proved.provenance.get("axioms") or ()),
+                    obligation_digest=obligation.digest(),
+                    theorem_name=citation,
+                )
+                return upgrade_to_lean_proved(
+                    base_unproved,
+                    witness,
                     proof=lemma_node,
                     backend=self.name,
-                    metadata={
+                    extra_metadata={
                         "obligation_digest": obligation.digest(),
                         "library": lib_name,
                         "verified_by": getattr(lean_oracle, "name", "lean"),
@@ -1415,23 +1433,28 @@ class KnownOracle:
                     },
                 )
 
+        from lanky.backends.lean.witness import mint_release_receipt_witness
         from lanky.oracles.release import refusal as release_refusal
+        from lanky.proof_ir.lattice import upgrade_to_lean_proved
 
         why = release_refusal(candidate)
         if why is None:
-            return Certificate(
-                obligation_id=obligation.id,
-                status="proved",
-                evidence_tier=EvidenceTier.LEAN_PROVED,
-                proof=lemma_node,
-                backend=self.name,
-                metadata={
-                    "obligation_digest": obligation.digest(),
-                    "library": lib_name,
-                    "proved_at_release": True,
-                    "tactic": script,
-                },
+            receipt_witness = mint_release_receipt_witness(
+                candidate, obligation_digest=obligation.digest()
             )
+            if receipt_witness is not None:
+                return upgrade_to_lean_proved(
+                    base_unproved,
+                    receipt_witness,
+                    proof=lemma_node,
+                    backend=self.name,
+                    extra_metadata={
+                        "obligation_digest": obligation.digest(),
+                        "library": lib_name,
+                        "proved_at_release": True,
+                        "tactic": script,
+                    },
+                )
 
         return Certificate(
             obligation_id=obligation.id,

@@ -269,8 +269,39 @@ def test_certificate_evidence_tiers_reject_blanket_verified_and_roundtrip() -> N
     with pytest.raises(ValueError, match="refuted"):
         Certificate(obligation_id="ob:1", status="refuted", evidence_tier="lean-proved")
 
-    # Every valid tier constructs cleanly and round-trips through JSON
+    # Direct raw 'lean-proved' construction without a LeanProofWitness is rejected
+    with pytest.raises(ValueError, match="LeanProofWitness"):
+        Certificate(
+            obligation_id="ob:forged",
+            status="proved",
+            evidence_tier=EvidenceTier.LEAN_PROVED,
+            proof=Discharge(AlgebraicIdentity()),
+        )
+
+    # Every non-lean-proved tier constructs cleanly and round-trips through JSON
     for tier in EvidenceTier:
+        if tier is EvidenceTier.LEAN_PROVED:
+            # Persisted JSON 'lean-proved' certificates deserialize cleanly (marked deserialized)
+            persisted = Certificate.from_dict(
+                {
+                    "__type__": "certificate",
+                    "schema_version": 1,
+                    "obligation_id": f"ob:{tier.value}",
+                    "status": "proved",
+                    "evidence_tier": tier.value,
+                    "proof": Discharge(AlgebraicIdentity()).to_dict(),
+                    "counterexample": None,
+                    "backend": "lean",
+                    "metadata": {"tier_tag": tier.value, "steps": 2},
+                }
+            )
+            assert persisted.is_deserialized
+            assert not persisted.has_live_lean_witness
+            rt = _json_roundtrip(persisted)
+            assert rt == persisted
+            assert rt.evidence_tier == tier.value
+            assert rt.digest() == persisted.digest()
+            continue
         status = "refuted" if tier is EvidenceTier.REFUTED else "proved"
         cert = Certificate(
             obligation_id=f"ob:{tier.value}",

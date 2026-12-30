@@ -19,7 +19,7 @@ from importlib.util import find_spec
 from typing import Any
 
 from lanky import mathlib as mathlib_mode
-from lanky.audit import audit_failure, audited
+from lanky.audit import audit_failure, audited, axioms_of
 from lanky.plugins import registry
 
 __all__ = [
@@ -576,19 +576,42 @@ class LeanSession:
 
     def answer(self, source: str, until: float | None = None) -> tuple[bool, str, bool]:
         """Like :meth:`run`, also returning whether Lean itself answered."""
+        closed, detail, answered, _ = self.answer_with_audit(source, until)
+        return closed, detail, answered
+
+    def answer_with_audit(
+        self, source: str, until: float | None = None
+    ) -> tuple[bool, str, bool, tuple[str, ...]]:
+        """Elaborate ``source`` and return ``(closed, detail, answered, audited_axioms)``."""
         response, reason = self._send(source, until)
         if response is None:
-            return False, reason, False
+            return False, reason, False, ()
         problems = _errors(response)
         if getattr(response, "sorries", ()):
             problems.append("the proof was accepted with a sorry in it")
         if problems:
             lines = problems[0].strip().splitlines()
-            return False, lines[0] if lines else "Lean reported an error with no message", True
+            return (
+                False,
+                lines[0] if lines else "Lean reported an error with no message",
+                True,
+                (),
+            )
         failure = _audit(source, response)
         if failure is not None:
-            return False, failure, True
-        return True, "", True
+            return False, failure, True, ()
+        names = audited(source)
+        found_axioms: list[str] = []
+        if names:
+            messages = [
+                str(getattr(item, "data", "")) for item in getattr(response, "messages", ())
+            ]
+            parsed = axioms_of(messages)
+            for name in names:
+                plain = name.replace("«", "").replace("»", "")
+                for group in parsed.get(plain, ()):
+                    found_axioms.extend(group)
+        return True, "", True, tuple(sorted(set(found_axioms)))
 
     def said(self, source: str, until: float | None = None) -> tuple[dict | None, str]:
         """Return every message and sorry position from one command, or ``(None, reason)``."""
