@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import importlib
 
-__version__ = "0.18.0"
+__version__ = "0.19.0"
 
 _EXPORTS: dict[str, tuple[str, str | None]] = {
     "algebra": ("lanky.algebra", None),
