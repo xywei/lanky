@@ -6,6 +6,44 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-30
+
+### Added
+
+- **Stateful `RankInvarianceObligation`, non-zero sentinel refuter, and Lean 4 replay (`lanky.proof_ir`, `lanky.backends.lean`)** (#339):
+  - Extended `RankInvarianceObligation` with backwards-compatible optional stateful
+    fields (`write_kind` in `("overwrite", "accumulate", "partial_reduce")`,
+    `initial_output`, `untouched_elements`, `reduction_strategy` in
+    `("none", "full_allreduce", "rank0_init", "delta_reduce")`,
+    `accumulate_initial`, `output_var`) and exported `WRITE_KINDS`,
+    `REDUCTION_STRATEGIES`, and `DEFAULT_NONZERO_SENTINELS`. Stateless `v0.18.0`
+    obligations preserve identical JSON and SHA-256 digests.
+  - **Non-zero sentinel refuter**: `refute_two_rank()` evaluates with
+    deterministic non-zero prime sentinels (`[7, 13, 19, ...]`) to immediately
+    refute naive `full_allreduce` when untouched output slots or pre-existing
+    accumulators (`y[i] += x[i]`, `y[t] += sum(x)`) are summed `P` times
+    (`evidence_tier="refuted"`, preserving absorbing-`REFUTED` semantics where
+    `waive_obligation()` raises `SoundnessError`).
+  - **Lean-proved replay**: extended `render_rank_invariance_lean()` and
+    `replay_rank_invariance_in_lean()` (`replay_proof_ir()`) so valid
+    `rank0_init`, `delta_reduce`, and disjoint-slice stateful obligations replay
+    to `evidence_tier="lean-proved"` in zero-Mathlib `core-rat` Lean 4 for
+    arbitrary `y0 : Rat` and rank count `n_other`, while buggy `full_allreduce`
+    obligations are rejected by Lean 4 directly.
+
+### Changed
+
+- **Refreshed `docs/` and `README.md` ("Docs-as-Skills")** (#339):
+  - Fixed stale `docs/cheatsheet.md` `certify_csr_disjoint_writes()` evidence
+    tier (`isl-decided` unless upgraded with `LeanProofWitness`) and stale module
+    paths in `docs/source-map.md`.
+  - Wired previously orphaned docs (`trust-boundary.md`, `diagnose.md`,
+    `egraph.md`, `hpc.md`) into `docs/quickstart.md` and `README.md`, enforced by
+    `test_every_docs_page_is_linked_from_quickstart` in `tests/test_docs.py`.
+  - Documented `v0.17`–`v0.19` features across `docs/cheatsheet.md` (with
+    runnable recipes `(h)` and `(i)`), `docs/trust-boundary.md`,
+    `docs/diagnose.md`, `docs/egraph.md`, `docs/hpc.md`, and `docs/setup.md`.
+
 ## [0.18.0] - 2026-12-29
 
 ### Added
