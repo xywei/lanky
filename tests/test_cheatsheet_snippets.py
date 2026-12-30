@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CHEATSHEET = ROOT / "docs" / "cheatsheet.md"
 
 _PYTHON_BLOCK_RE = re.compile(r"^```python\n(.*?)^```$", flags=re.MULTILINE | re.DOTALL)
-_RECIPE_HEADING_RE = re.compile(r"^### \(([a-g])\) (.+)$", flags=re.MULTILINE)
+_RECIPE_HEADING_RE = re.compile(r"^### \(([a-i])\) (.+)$", flags=re.MULTILINE)
 
 
 def _extract_cheatsheet_blocks() -> list[tuple[str, str]]:
@@ -36,12 +36,12 @@ def _extract_cheatsheet_blocks() -> list[tuple[str, str]]:
 _CHEATSHEET_BLOCKS = _extract_cheatsheet_blocks()
 
 
-def test_cheatsheet_covers_all_seven_recipe_sections() -> None:
-    """``docs/cheatsheet.md`` contains recipes ``(a)`` through ``(g)`` and trust tables."""
+def test_cheatsheet_covers_all_recipe_sections() -> None:
+    """``docs/cheatsheet.md`` contains recipes ``(a)`` through ``(i)`` and trust tables."""
     text = CHEATSHEET.read_text(encoding="utf-8")
     found = [m.group(1) for m in _RECIPE_HEADING_RE.finditer(text)]
-    assert found == ["a", "b", "c", "d", "e", "f", "g"]
-    assert len(_CHEATSHEET_BLOCKS) >= 7
+    assert found == ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+    assert len(_CHEATSHEET_BLOCKS) >= 9
     assert "## Quick Decision Table" in text
     assert "## Trust Boundary at a Glance" in text
 
@@ -72,6 +72,7 @@ _EMBEDDED_SKILL_DOCSTRING_TARGETS: tuple[tuple[str, str | None], ...] = (
     ("lanky.diagnose._piecewise_synth", "synthesize_safe_piecewise"),
     ("lanky.intervals.float_format", "FloatFormatCert"),
     ("lanky.proof_ir.error_budget", "ErrorBudgetCert"),
+    ("lanky.proof_ir.rank_invariance", "RankInvarianceObligation"),
     ("lanky.backends.lean._replay_num_certs", "replay_proof_ir"),
 )
 

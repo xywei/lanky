@@ -37,6 +37,7 @@ with `lanky.terms` and exact polynomial verification through
 | `RING_RULES` | Commutative ring identities, associativity, commutativity, negation, and distributivity | `ring.add_comm`, `ring.mul_assoc`, `ring.mul_distrib_left`, `ring.sub_self` |
 | `HORNER_RULES` | Polynomial Horner factoring and small-integer power lowering | `poly.horner_step`, `poly.pow_two`, `poly.pow_three` |
 | `FMA_RULES` | Fused multiply-add grouping and expansion (`a * b + c <-> fma(a, b, c)`) | `ring.fma_group`, `ring.fma_group_comm` |
+| `CANCELLATION_RULES` | Cancellation-avoiding identities (`a^2 - b^2 -> (a-b)*(a+b)`, `expm1`, `log1p`, `sqrt(a+b)-sqrt(a)`, `1 - cos(x) -> 2*sin(x/2)^2`, reciprocal differences) | `cancel.diff_of_squares`, `cancel.expm1`, `cancel.one_minus_cos` |
 
 ## Example
 
@@ -63,8 +64,13 @@ assert replay_proof(proof, HORNER_RULES + FMA_RULES)
 assert verify_proof_with_lanky(proof, rules=HORNER_RULES + FMA_RULES)
 ```
 
-## Interop with `lanky.terms`
+## Interop with `lanky.terms`, `simplify_with_proof`, and Lean 4 replay
 
 Use `add_term(expr)` and `extract_term(cid)` (or `extract_term_with_proof(cid)`)
-to optimize `lanky.terms` expressions directly and verify the extracted
-`EquivalenceProof` against `PolynomialOracle` via `verify_proof_with_lanky`.
+to optimize `lanky.terms` expressions directly, `lanky.simplify_with_proof(expr)`
+for one-call rewrite + replayable proof certificate, or
+`lanky.synthesize_safe_piecewise` (see [diagnose.md](diagnose.md)) to synthesize
+guarded cancellation-free piecewise branches with `CANCELLATION_RULES` and
+custom `extra_rules`. Every `EquivalenceProof` / `AlgebraicRewrite` certificate
+can be upgraded to `lean-proved` via `lanky.backends.lean.replay_proof_ir` (see
+[trust-boundary.md](trust-boundary.md)).

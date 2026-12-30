@@ -111,20 +111,53 @@ construction time and rejects `"verified"` with `ValueError`:
 | `numerically-tested` | Property tester / fuzzing | Finite sample evaluation (evidence only, never a proof). |
 | `refuted` | Counterexample witness | Concrete falsifying assignment. |
 
-### Removing `lanky.egraph` and `lanky.intervals` from the TCB
+### Absorbing-`REFUTED` `ProofStatus` Lattice & Unforgeable `LeanProofWitness`
 
-Because `EGraphOracle` and `IntervalOracle` emit structured `ProofIR`
-certificates (`AlgebraicRewrite` and `IntervalCert`), `lanky.backends.lean.replay`
-replays both directly into standalone Lean 4 proofs and verifies them in the
-real Lean 4 kernel:
+Since `v0.18.0`, Lanky enforces two soundness-by-construction invariants directly
+in `lanky.proof_ir.lattice` and `lanky.backends.lean.witness`:
+
+1. **Absorbing-`REFUTED` lattice (`ProofStatus`, `SoundnessError`)**:
+   `ProofStatus.REFUTED` is the absorbing bottom (`⊥`) of the evidence lattice.
+   - `can_waive(status_or_cert)` returns `False` for `REFUTED`.
+   - `waive_obligation(ob_or_cert, reason, ...)` records an explicit
+     `status="waived"` (`evidence_tier=None`) certificate for unsettled
+     obligations, and raises `SoundnessError` (a `ValueError` subclass) if any
+     input, prior certificate, or status is `REFUTED`.
+   - `assert_not_refuted(value, action=...)` guards every transition and upgrade.
+   - `merge_evidence_tiers(*tiers)` computes the weakest-link meet across
+     certificates or tiers, always returning `EvidenceTier.REFUTED` whenever any
+     input is `REFUTED` (even alongside `EvidenceTier.LEAN_PROVED`).
+2. **Sealed, unforgeable `LeanProofWitness` capability token**:
+   - `LeanProofWitness` (`lanky.backends.lean.witness`) has a module-private
+     seal, blocks subclassing (`__init_subclass__`), registers live instances in
+     a private `WeakSet`, and is statically guarded by an AST ratchet so it can
+     only be minted inside `src/lanky/backends/lean/` upon live Lean 4 kernel
+     verification (`exit_code == 0`, `has_sorry is False`, clean `#print axioms`
+     within `TRUSTED_LEAN_AXIOMS`).
+   - Constructing `Certificate(..., evidence_tier="lean-proved")` directly
+     without a live witness raises `SoundnessError`; callers must upgrade via
+     `upgrade_to_lean_proved(cert, witness)` (verified by
+     `is_valid_lean_witness(witness)`).
+   - Persisted JSON `lean-proved` certificates deserialized via
+     `Certificate.from_dict()` have their embedded `lean_witness` metadata
+     validated for axiom/exit/sorry integrity and are explicitly marked
+     `cert.is_deserialized == True` (`cert.has_live_lean_witness == False`) so
+     persisted artifacts can never masquerade as live in-process witnesses.
+
+### Removing `lanky.egraph`, `lanky.intervals`, and Finite Refuters from the TCB
+
+Because `EGraphOracle`, `IntervalOracle`, numerical-safety certificates, and
+schedule/MPI obligations emit structured `ProofIR` nodes, unified
+`lanky.backends.lean.replay_proof_ir` replays all of them into standalone Lean 4
+proofs and verifies them in the real Lean 4 kernel:
 
 1. **E-graph `AlgebraicRewrite` $\to$ Lean 4 `calc` replay:**
    Takes the ordered `EquivalenceProof.steps` from `AlgebraicRewrite` and emits
    a step-by-step Lean 4 `calc` chain (annotated with each rule name and
    `lemma_ref`, using core Lean 4 `grind`/`rfl` or Mathlib `ring`/`norm_num`/`rw`,
    with zero `sorry` and zero `axiom`). When Lean's kernel accepts the theorem
-   and passes `#print axioms`, `replay_certificate_in_lean` returns a new
-   `Certificate` with `evidence_tier="lean-proved"` and
+   and passes `#print axioms`, `replay_certificate_in_lean` mints a live
+   `LeanProofWitness` and upgrades to `evidence_tier="lean-proved"` with
    `metadata["replayed_from"] = "egraph-proved"`.
 2. **Interval `IntervalCert` $\to$ Lean 4 subdivision & bilinear-bound replay:**
    Takes the exact `Fraction` input `bounds` and leaf `subdivisions` from
@@ -141,6 +174,26 @@ real Lean 4 kernel:
    When Lean's kernel accepts the theorem and passes `#print axioms`,
    `replay_certificate_in_lean` upgrades the certificate to
    `evidence_tier="lean-proved"` with `metadata["replayed_from"] = "interval-proved"`.
+3. **Numerical-safety & piecewise-synthesis replay (`core-rat` + `mathlib-real`):**
+   `replay_proof_ir` directly replays `CondBoundCert`, `FloatFormatCert`
+   (including FTZ error bounds), `ErrorBudgetCert` (`multipole_truncation`,
+   `bernstein_ellipse`, `trapezoidal_strip`), and `PiecewiseSynthesisResult` /
+   `PiecewiseProofBundle` (`GuardedIf`/`GuardedBranch` equivalence + per-branch
+   condition bounds) in either zero-Mathlib `core-rat` or `mathlib-real`.
+4. **Loop schedule & stateful MPI rank-invariance replay (`core-int` + `core-rat`):**
+   - `ScheduleOrderObligation` runs a fast finite-model refuter for RAW/WAR/WAW
+     lexicographic order preservation (immediately refuting carried-WAR fission
+     or illegal fusion as `REFUTED`), then replays valid transforms in
+     zero-Mathlib `core-int` Lean 4 (`omega`).
+   - `RankInvarianceObligation` runs a fast 1-rank vs 2-rank concrete refuter
+     with non-zero initial output sentinels (`[7, 13, 19, ...]`) covering pure
+     pointwise overwrites, in-place accumulation (`write_kind="accumulate"`),
+     and partial reductions with `untouched_elements`
+     (`write_kind="partial_reduce"`). Naive `reduction_strategy="full_allreduce"`
+     is immediately refuted when untouched elements or initial accumulators are
+     summed `P` times, while valid `rank0_init`, `delta_reduce`, and disjoint
+     slice writes replay in zero-Mathlib `core-rat` Lean 4 (`grind`) for all
+     rational initial output values `y0 : Rat` and rank counts.
 
 ### Replay dialects and honest non-upgrade
 
@@ -199,10 +252,11 @@ Lanky enforces deterministic sort and partiality accounting across the stack:
 | Component | In the TCB for `lean-proved`? | Role |
 | --- | --- | --- |
 | Lean 4 kernel & standard axioms (`propext`, `Classical.choice`, `Quot.sound`) | **Yes** | Checks every proof term and answers `#print axioms`. |
-| Lean statement printer (`lanky.backends.lean.printer`, header in `replay.py`) | **Auditable boundary** | Prints the theorem statement you inspect in standalone `.lean` output. |
+| `LeanProofWitness` capability gate (`lanky.backends.lean.witness`, `lanky.proof_ir.lattice`) | **Auditable boundary** | Ensures `"lean-proved"` is minted only after live Lean verification and `REFUTED` (`⊥`) is never waived or upgraded. |
+| Lean statement printer (`lanky.backends.lean.printer`, replay headers) | **Auditable boundary** | Prints the theorem statement you inspect in standalone `.lean` output. |
 | `lanky.audit` (`screen`, `audit_failure`) | **Auditable boundary** | Ensures zero `sorry`, zero custom `axiom`, no `native_decide`, and exact axiom-audit parsing. |
 | `lanky.ir` (`TermIR`), `lanky.proof_ir` (`ProofIR`) | **No** (for `lean-proved`) | Untrusted lossless AST and proof-exchange IR; bugs can fail to find a proof, never forge one past Lean. |
-| `lanky.egraph`, `lanky.intervals`, `lanky.cas`, `lanky.induction`, `lanky.sums` | **No** (once replayed in Lean) | Untrusted certificate producers whose proofs are re-checked by Lean's kernel. |
+| `lanky.egraph`, `lanky.intervals`, `lanky.diagnose`, `lanky.cas`, `lanky.induction`, `lanky.sums` | **No** (once replayed in Lean) | Untrusted certificate producers whose proofs are re-checked by Lean's kernel. |
 
 See [Proofs checked by Lean](lean.md) for Lean/Mathlib setup and
 [Where things are](source-map.md) for the module map.

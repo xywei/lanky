@@ -47,3 +47,48 @@ explicit child `SafetyObligation` records inheriting the parent claim's hypothes
 `check_arith_safety(claim_fn, *, verify_lean=False)` checks every synthesized obligation
 via boundary fuzzing and shrinking, and when `verify_lean=True`, submits safe obligations
 to the registered kernel Lean oracle via `lanky.plugins.registry`.
+
+## Catastrophic cancellation auditing (`CancellationAudit` & `CondBoundCert`)
+
+`CancellationAudit(max_cond=...)` / `audit_cancellation(expr, domain_boxes)`
+evaluates exact outward-rounded rational intervals with adaptive box bisection
+to detect catastrophic subtraction/sum cancellation (`|a| + |b| >> |a + b|`),
+emitting a `CondBoundCert` (`interval-proved` when cancellation-free, or
+`refuted` with concrete hotspot witnesses and estimated digits lost).
+
+## Certified cancellation-free piecewise synthesis (`synthesize_safe_piecewise`)
+
+When a single closed-form expression suffers cancellation on part of its domain
+(for example `a**2 - b**2` near `a ≈ b`, `1 - cos(x)` near `x = 0`, or
+barycentric interpolation derivatives near nodes `t ≈ x_j`),
+`synthesize_safe_piecewise(expr, domain_boxes, max_cond=..., extra_rules=...)`
+isolates the ill-conditioned sub-regions, saturates in `lanky.egraph` using
+`CANCELLATION_RULES` plus any domain-specific `extra_rules`, and coalesces
+adjacent branches into a minimal guarded tree (`GuardedIf` / `GuardedBranch`):
+
+```python
+from fractions import Fraction
+from lanky import GuardedBranch, GuardedIf, synthesize_safe_piecewise
+from lanky.backends.lean import replay_proof_ir
+from lanky.ir import Var
+
+a, b = Var("a"), Var("b")
+res = synthesize_safe_piecewise(a**2 - b**2, {"a": (1, 3), "b": Fraction(1)})
+assert res.status == "synthesized"
+assert res.evidence_tier == "egraph-proved"
+assert isinstance(res.guard_tree, (GuardedIf, GuardedBranch))
+
+# Preview or kernel-replay every branch obligation in Lean 4 (core-rat or mathlib-real)
+preview = replay_proof_ir(res, check_in_lean=False, mathlib=False)
+assert preview.metadata["lean_dialect"] == "core-rat"
+```
+
+- Already-safe inputs short-circuit to `status="already-safe"` with a single
+  `interval-proved` `CondBoundCert`.
+- Synthesized results return a `PiecewiseSynthesisResult` carrying per-branch
+  `CondBoundCert` (`interval-proved`), per-branch `EGraphEquivCert`
+  (`egraph-proved`), a serializable `PiecewiseProofBundle`, and direct dispatch
+  to `replay_proof_ir(..., check_in_lean=True)` for Lean 4 kernel upgrade.
+
+See [API cheatsheet](cheatsheet.md) for a custom near-node `extra_rules` recipe
+and [Trust boundary](trust-boundary.md) for replay dialects and evidence tiers.
