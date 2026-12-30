@@ -956,7 +956,7 @@ def certificate_from_dict(data: Mapping[str, Any]) -> Certificate:
     raw_proof = data.get("proof")
     raw_cex = data.get("counterexample")
     raw_meta = data.get("metadata") or {}
-    return Certificate(
+    return Certificate._from_deserialized_dict(
         obligation_id=str(data["obligation_id"]),
         status=str(data["status"]),
         evidence_tier=None if data.get("evidence_tier") is None else str(data["evidence_tier"]),

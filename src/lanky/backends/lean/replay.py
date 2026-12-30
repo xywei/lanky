@@ -41,6 +41,7 @@ from lanky.backends.lean.printer import (
 )
 from lanky.backends.lean.printer_statements import _lean_name, _refuse_free_names
 from lanky.backends.lean.session import DEFAULT_TIMEOUT, LeanSession, _shared_session
+from lanky.backends.lean.witness import verify_lean_source_and_mint_witness
 from lanky.ir.nodes import (
     Abs,
     Add,
@@ -60,6 +61,7 @@ from lanky.ir.nodes import (
 )
 from lanky.ir.pretty import conjuncts, render
 from lanky.prelude import FinType, FnType, Refined, Sort
+from lanky.proof_ir.lattice import upgrade_to_lean_proved
 from lanky.proof_ir.lower import obligation_to_term
 from lanky.proof_ir.types import (
     AlgebraicRewrite,
@@ -897,12 +899,18 @@ def replay_certificate_in_lean(
             },
         )
 
-    closed, detail, answered = active_session.answer(repl_source)
-    if closed:
-        return Certificate(
-            obligation_id=obligation.id,
-            status="proved",
-            evidence_tier=EvidenceTier.LEAN_PROVED,
+    witness, detail, answered = verify_lean_source_and_mint_witness(
+        lean_source,
+        session=active_session,
+        repl_source=repl_source,
+        obligation_digest=obligation.digest(),
+        theorem_name=theorem_name or obligation.id,
+        timeout=timeout,
+    )
+    if witness is not None:
+        return upgrade_to_lean_proved(
+            cert,
+            witness,
             proof=Discharge(
                 justification=ExternalOracle(
                     backend="lean",
@@ -913,15 +921,12 @@ def replay_certificate_in_lean(
                 goal=obligation.goal,
                 origin=obligation.origin,
             ),
-            counterexample=None,
             backend="lean",
-            metadata={
+            extra_metadata={
                 "obligation_digest": obligation.digest(),
                 "replayed_from": cert.evidence_tier,
                 "lean_dialect": dialect_kind,
-                "lean_version": active_session.version,
                 "lean_source": lean_source,
-                "lean_checked": True,
             },
         )
 

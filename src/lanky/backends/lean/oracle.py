@@ -831,25 +831,42 @@ class LeanOracle(_LeanObligationMixin):
                 },
             )
         if result.status in (Status.PROVED, Status.CERTIFIED):
+            from lanky.backends.lean.witness import mint_witness_from_verified_oracle
+            from lanky.proof_ir.lattice import upgrade_to_lean_proved
+
             tactic = str(result.provenance.get("tactic") or "")
             source = result.provenance.get("lean_source")
+            lean_ver = result.provenance.get("lean_version")
+            witness = mint_witness_from_verified_oracle(
+                str(source or f"-- proved by {self.name} ({tactic})"),
+                lean_version=str(lean_ver or getattr(self.session, "version", None) or "lean4"),
+                axioms=tuple(result.provenance.get("axioms") or ()),
+                obligation_digest=obligation.digest(),
+                theorem_name=obligation.id,
+            )
             just = ExternalOracle(
                 backend=self.name,
                 witness=source,
                 tactic=tactic,
-                detail=str(result.provenance.get("lean_version") or ""),
+                detail=str(lean_ver or ""),
             )
-            return Certificate(
+            base_cert = Certificate(
                 obligation_id=obligation.id,
-                status="proved",
-                evidence_tier=EvidenceTier.LEAN_PROVED,
-                proof=Discharge(justification=just, goal=obligation.goal, origin=obligation.origin),
-                counterexample=None,
+                status="unproved",
+                evidence_tier=None,
+                proof=None,
                 backend=self.name,
-                metadata={
+                metadata={"obligation_digest": obligation.digest()},
+            )
+            return upgrade_to_lean_proved(
+                base_cert,
+                witness,
+                proof=Discharge(justification=just, goal=obligation.goal, origin=obligation.origin),
+                backend=self.name,
+                extra_metadata={
                     "obligation_digest": obligation.digest(),
                     "tactic": tactic,
-                    "lean_version": result.provenance.get("lean_version"),
+                    "lean_version": lean_ver,
                 },
             )
         if result.status is Status.REFUTED:
