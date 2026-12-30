@@ -6,6 +6,57 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-29
+
+### Added
+
+- **Soundness-by-Construction TCB primitives (`lanky.proof_ir`, `lanky.backends.lean`)** (#337):
+  - **Absorbing `REFUTED` proof-status lattice (`lanky.proof_ir.lattice`)**: added
+    `SoundnessError`, `ProofStatus` (`PROVED`, `DECIDED`, `CHECKED`, `TESTED`,
+    `WAIVED`, `UNPROVED`, `DECLINED`, `REFUTED`), `EVIDENCE_TIER_RANK`,
+    `TRUSTED_LEAN_AXIOMS`, `can_waive()`, `waive_obligation()`,
+    `assert_not_refuted()`, `merge_evidence_tiers()`, `is_valid_lean_witness()`,
+    and `upgrade_to_lean_proved()`. Enforces `REFUTED` as an absorbing bottom:
+    waiving or upgrading a `REFUTED` obligation or certificate raises
+    `SoundnessError`, and `merge_evidence_tiers()` returns `REFUTED` whenever any
+    input is `REFUTED`.
+  - **Sealed, unforgeable `LeanProofWitness` capability token
+    (`lanky.backends.lean.witness`)**: mintable strictly inside
+    `lanky.backends.lean` upon live Lean 4 kernel verification (`exit_code == 0`,
+    `has_sorry == False`, clean `#print axioms` restricted to standard axioms) via
+    `verify_lean_source_and_mint_witness()`, `LeanSession.answer_with_audit()`, and
+    verified oracle/release-receipt paths. Attempting to construct
+    `EvidenceTier.LEAN_PROVED` without a genuine witness raises `SoundnessError`,
+    backed by an AST ratchet across the codebase.
+  - **Backend-agnostic `ScheduleOrderObligation` (`lanky.proof_ir.schedule`)**:
+    models RAW/WAR/WAW `MemoryDependence` lexicographic preservation with a fast
+    finite-model counterexample refuter (refuting carried-WAR `fission` and illegal
+    `fuse` as `refuted`) and zero-Mathlib Lean 4 `omega` replay
+    (`render_schedule_order_lean()`, `replay_schedule_order_in_lean()`, and
+    `replay_proof_ir()` -> `lean-proved`).
+  - **Backend-agnostic `RankInvarianceObligation`
+    (`lanky.proof_ir.rank_invariance`)**: models MPI local-slice `[0, n_r)` vs
+    global-slice `[s_r, s_r + n_r)` partition invariance with an exact 1-rank vs
+    2-rank counterexample refuter (refuting rank-dependent indices, `dom.size`,
+    non-equivariant subscripts, and out-of-slice reads as `refuted`) and
+    zero-Mathlib Lean 4 `grind` replay (`render_rank_invariance_lean()`,
+    `replay_rank_invariance_in_lean()`, and `replay_proof_ir()` -> `lean-proved`).
+- **DevEx & "Docs-as-Skills" API cheatsheet and sharpened docstrings** (#336):
+  - Added runnable `docs/cheatsheet.md` with a Quick Decision Table, Trust Boundary
+    summary, and 7 self-contained runnable recipes wired into `README.md`,
+    `docs/quickstart.md`, and `docs/source-map.md`.
+  - Sharpened 15 core public docstrings across `lanky.prelude`, `lanky.ir`,
+    `lanky.proof_ir`, `lanky.intervals`, `lanky.egraph`, `lanky.diagnose`, and
+    `lanky.backends.lean` with purpose, gotchas, runnable doctest examples, and
+    explicit trust/evidence-tier labels, verified by `tests/test_cheatsheet_snippets.py`
+    (62 doctest examples + 7 runnable cheatsheet recipes).
+
+### Changed
+
+- `certify_csr_disjoint_writes()` in `lanky.hpc` now honestly emits
+  `EvidenceTier.ISL_DECIDED` unless upgraded with a genuine `LeanProofWitness` via
+  `lean_witness=...` (#337).
+
 ## [0.17.0] - 2026-12-29
 
 ### Added
