@@ -33,7 +33,7 @@ from lanky import by, claim, condition
 | `yield by(f, g)` | closes the case at this point |
 | `return by(f, g)` | closes a claim proved without a loop over its conclusion's domain |
 | `by()` | nothing to add: it follows directly (lanky's strategies, with the steps asserted) |
-| `by(...)` | a step or case left open: the proof holds but for it, and the row names the line |
+| `by(...)` | a step or case left open. The check prints what it needs and what is known there ([Leave a step open](#leave-a-step-open)), and the claim is not proved by this proof. |
 | a fact by name: `ode`, `pde`, `gauss` | lanky finds the point or inputs at which it applies |
 | `ode[n - 1]`, `pde[i, a - 2, b]`, `every_box.conclusion[i][a, b]` | brackets give a statement at a point of its domain |
 | `line_taylor.conclusion[n - 1]` inside `line_taylor`'s proof | the claim's own conclusion at an earlier point: induction. It is checked to be earlier. |
@@ -249,6 +249,51 @@ written proof as a step, and python -O removes every assert; run it without
 -O (and without PYTHONOPTIMIZE)"*. To run a proof by hand, in a REPL or
 under pdb, call `compressed_taylor.run_proof(D=..., R=...)` with the tables.
 Floats compare exactly there, so give it `Fraction`s.
+
+## Leave a step open
+
+Write `by(...)`, with three real dots, where you do not know the reason yet:
+
+```python
+        if a < 2:
+            yield by(...)
+```
+
+The check says what has to be shown there, what is known, and a line to paste. It needs
+no Lean for this:
+
+```console
+$ uv run lanky check table.py
+compressed_taylor is not proved: its proof is left open at table.py:18.
+
+LEFT OPEN at table.py:18, in compressed_taylor:
+
+    yield by(...)
+
+  It is to show, when a < 2 (table.py:17):
+    R[a, b] == D[a, b]
+
+  Known here:
+    pde                                all(D[a + 2, b] + D[a, b + 2] == 0 for a in Nat for b in Nat)
+    stored                             all(R[a, b] == D[a, b] for a in Nat for b in Nat if a < 2)
+    recurrence                         all(R[a + 2, b] == -R[a, b + 2] for a in Nat for b in Nat)
+    compressed_taylor.conclusion[...]  the conclusion, at a point the loop has filled in
+
+  Paste this in its place. By sympy's algebra it is enough; check it again:
+    yield by(stored[a, b])
+```
+
+The names on the left are the ones `by(...)` takes. An `assert ..., by(...)` is a step
+left open in the same way, and a step asserted above it is listed with its line.
+
+The line to paste is a suggestion, and Lean has not seen it. Lanky tries each hypothesis,
+and the conclusion at each earlier point, alone; where none is enough it prints a line to
+start from, which names the facts that speak of the same tables. SymPy (the `cas` extra)
+does the algebra, so without it there is always a line to start from and never more.
+
+**A proof with an open step never counts as a proof.** The command exits with status 1,
+also where Lanky proved the claim alone, and the line then says that it holds *but the
+proof written here is left open*.
 
 ## When a step fails
 

@@ -8,7 +8,6 @@ from :mod:`lanky.backends.lean.tactics`, verifies obligations part-by-part
 
 from __future__ import annotations
 
-import math
 import os
 import shutil
 import time
@@ -20,6 +19,7 @@ if TYPE_CHECKING:
 from lanky import cas as _cas
 from lanky import mathlib as mathlib_mode
 from lanky.audit import refusal
+from lanky.backends.lean import limits as _limits
 from lanky.backends.lean import session as _lean_session  # noqa: F401
 from lanky.backends.lean._oracle_obligations import (  # noqa: F401
     _LEFT_OPEN,
@@ -36,6 +36,11 @@ from lanky.backends.lean._oracle_obligations import (  # noqa: F401
     _Unkept,
 )
 from lanky.backends.lean.cache import ProofCache, _mathlib_key
+from lanky.backends.lean.limits import (  # noqa: F401
+    DEFAULT_BUDGET,
+    DEFAULT_VACUITY_BUDGET,
+    VACUITY_KINDS,
+)
 from lanky.backends.lean.printer import (
     _EXPONENTIAL_LEMMAS,
     COMBINATION_NORM,
@@ -66,7 +71,9 @@ from lanky.backends.lean.session import (  # noqa: F401
     _shared_session,
     _spent,
     default_cache_dir,
+    heartbeats,
     kill_servers,
+    out_of_heartbeats,
 )
 from lanky.backends.lean.tactics import (  # noqa: F401
     _CANNOT_REFUTE,
@@ -92,6 +99,7 @@ from lanky.backends.lean.tactics import (  # noqa: F401
     tactic_ladder,
 )
 from lanky.citations import Proved, ProvedTexts
+from lanky.deadline import TIMED_OUT
 from lanky.induction import Finder
 from lanky.ledger import Fact, Status
 from lanky.obligations import (
@@ -151,10 +159,6 @@ _COMPAT_EXPORTS = (
     _steps,
     shutil,
 )
-
-DEFAULT_BUDGET = 120.0
-DEFAULT_VACUITY_BUDGET = 30.0
-VACUITY_KINDS = frozenset({"hypotheses", "goal-guard"})
 
 
 def _sympy_imports() -> bool:
@@ -419,28 +423,11 @@ class LeanOracle(_LeanObligationMixin):
         return self.session.mathlib is not None
 
     def _budget(self, fact: Fact) -> float | None:
-        vacuity = fact.kind in VACUITY_KINDS
-        given = self.vacuity_budget if vacuity else self.budget
-        if given is not None and not math.isfinite(given):
-            keyword = "vacuity_budget" if vacuity else "budget"
-            raise ValueError(
-                f"the oracle's {keyword} is {given!r}, which is not a finite number of seconds"
-            )
-        if given is None:
-            variable = "LANKY_LEAN_VACUITY_BUDGET" if vacuity else "LANKY_LEAN_BUDGET"
-            text = os.environ.get(variable)
-            if text is None:
-                given = DEFAULT_VACUITY_BUDGET if vacuity else DEFAULT_BUDGET
-            else:
-                try:
-                    given = float(text)
-                except ValueError:
-                    given = math.nan
-                if not math.isfinite(given):
-                    raise ValueError(
-                        f"{variable} is {text!r}, which is not a finite number of seconds"
-                    )
-        return given if given > 0 else None
+        return _limits.seconds_for(self, fact)
+
+    def limits(self) -> dict[str, float | None]:
+        """What one claim may use, for ``--report json`` (see :mod:`lanky.costs`)."""
+        return _limits.limits_of(self)
 
     def establish(self, fact: Fact, /) -> Fact | None:
         """Prove ``fact`` via Lean (cache, core routing, tactic ladder, or obligation parts)."""
@@ -457,6 +444,8 @@ class LeanOracle(_LeanObligationMixin):
             if proved.status is Status.PROVED:
                 return proved
             self.proved_texts.forget(fact.id)
+            if late := proved.provenance.get("timed_out"):
+                fact = fact.with_status(fact.status, timed_out=late)
         return self._establish_claim(fact, session)
 
     def _core_route(self, fact: Fact, session: LeanSession) -> LeanSession | None:
@@ -531,6 +520,8 @@ class LeanOracle(_LeanObligationMixin):
                 ladder = tactic_ladder(statement, self.certificates.get(fact.id), until)
             except ValueError as exc:
                 return self._decline(fact, str(exc))
+            if _spent(until):
+                fact = _limits.search_cut(fact, budget)
         key = self._cache_key(session)
         if key is not None:
             kept = self._claim_from_cache(fact, statement, ladder, key, budget)
@@ -560,8 +551,11 @@ class LeanOracle(_LeanObligationMixin):
             return self._stopping(fact, session, statement, ladder, budget, short, outcome)
         last = ""
         tried = 0
+        exhausted = 0
         for tactic in ladder:
             source = statement.source(tactic)
+            if exhausted >= _limits.exhausted_limit(fact):
+                break
             if _spent(until):
                 short.append(source)
                 break
@@ -576,12 +570,15 @@ class LeanOracle(_LeanObligationMixin):
                 proved = tactic
                 break
             last = detail
+            exhausted += out_of_heartbeats(detail)
             if session.error is not None:
                 break
         if session.error is not None:
             return fact.with_status(fact.status, lean_tried=tried, lean_reason=session.error)
         if proved is not None:
             outcome = None
+        elif tried < len(ladder) and exhausted >= _limits.exhausted_limit(fact):
+            outcome = _limits.out_of_steps(tried, len(ladder), exhausted, last)
         elif tried < len(ladder):
             spent = (
                 f"the ladder's budget of {budget:g} s ran out after {tried} of its "
@@ -605,6 +602,10 @@ class LeanOracle(_LeanObligationMixin):
         available, reason = self.availability()
         if not available:
             return None, reason, False
+        try:
+            heartbeats()
+        except ValueError as exc:
+            return None, str(exc), False
         session = self.session
         cache = self._ensure_cache()
         key = self._cache_key(session)
@@ -638,6 +639,8 @@ class LeanOracle(_LeanObligationMixin):
         short: list[str],
         outcome: dict | None,
     ) -> Fact:
+        if short and outcome is not None:
+            outcome = _limits.stopped_by_the_clock(outcome, len(short), session.timeout)
         if short and self.proofs is not None:
             key = self._answer_key(session)
             if key is not None:
@@ -648,7 +651,7 @@ class LeanOracle(_LeanObligationMixin):
                     session.timeout,
                     {"fields": outcome},
                 )
-        return fact.with_status(fact.status, **(outcome or {}))
+        return _limits.with_outcome(fact, outcome)
 
     def _proved_claim(
         self,
@@ -687,6 +690,7 @@ class LeanOracle(_LeanObligationMixin):
         extra["found_proof"] = found_proof(
             fact, statement, tactic, given=fact.id in self.tactics
         )
+        fact = _limits.settled(fact)
         return fact.with_status(
             Status.PROVED,
             self.name,
@@ -723,7 +727,7 @@ class LeanOracle(_LeanObligationMixin):
 
         def stopped() -> Fact | None:
             fields = stop.get("fields") if isinstance(stop, dict) else None
-            return fact.with_status(fact.status, **fields) if isinstance(fields, dict) else None
+            return _limits.with_outcome(fact, fields) if isinstance(fields, dict) else None
 
         try:
             conditions: list[str] = []
@@ -741,7 +745,11 @@ class LeanOracle(_LeanObligationMixin):
                     return self._decline(fact, _side_condition_reason(condition))
                 conditions.append(closing)
             last = ""
-            for tactic in ladder:
+            exhausted = 0
+            for tried, tactic in enumerate(ladder):
+                if exhausted >= _limits.exhausted_limit(fact) and not stop:
+                    spent = _limits.out_of_steps(tried, len(ladder), exhausted, last)
+                    return _limits.with_outcome(fact, spent)
                 source = statement.source(tactic)
                 kept = read(source)
                 if kept is None:
@@ -756,6 +764,7 @@ class LeanOracle(_LeanObligationMixin):
                         fact, statement, tactic, source, conditions, version
                     )
                 last = detail
+                exhausted += out_of_heartbeats(detail)
         except _Unkept:
             return None
         if stop:
@@ -889,6 +898,9 @@ class LeanOracle(_LeanObligationMixin):
             )
         declined = result.provenance.get("lean_declined") or result.provenance.get("declined")
         reason = declined or result.provenance.get("lean_reason") or "Lean did not prove it"
+        late = result.provenance.get("timed_out")
+        if late:
+            reason = f"{TIMED_OUT}: {reason}"
         return Certificate(
             obligation_id=obligation.id,
             status="declined" if declined else "unproved",
@@ -898,6 +910,7 @@ class LeanOracle(_LeanObligationMixin):
             metadata={
                 "obligation_digest": obligation.digest(),
                 "reason": str(reason),
+                **({"timed_out": True} if late else {}),
             },
         )
 

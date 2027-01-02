@@ -17,6 +17,7 @@ from lanky.backends.lean.lower_emit import (  # noqa: F401
     _CompilerEmitMixin,
     _conjunct_pattern,
     _ring_of_sort,
+    step_heartbeats,
 )
 from lanky.backends.lean.printer import (
     ELABORATION_OPTIONS,
@@ -1043,7 +1044,7 @@ class _Compiler(_CompilerEmitMixin):
             arms.extend(("omega", f"(simp only [{cancel}] at *; omega)", "grind"))
         lines.extend(
             (
-                _Line(f"set_option maxHeartbeats {STEP_HEARTBEATS} in", origin),
+                _Line(f"set_option maxHeartbeats {step_heartbeats()} in", origin),
                 _Line("first", origin),
                 *(_Line(f"  | {arm}", origin) for arm in arms),
             )

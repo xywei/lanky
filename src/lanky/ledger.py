@@ -9,6 +9,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from lanky.deadline import TIMED_OUT
+
 if TYPE_CHECKING:
     from fractions import Fraction
 
@@ -179,6 +181,8 @@ class Ledger:
     def __init__(self, facts: Any = ()) -> None:
         self._facts: dict[str, Fact] = {}
         self._circles: frozenset[str] | None = None
+        #: The claims of the file that ``--only`` left out, by name.
+        self.left_out: list[str] = []
         for fact in facts:
             self.add(fact)
 
@@ -453,7 +457,26 @@ class Ledger:
         said = self._said(fact)
         if fact.provenance.get("duplicate_claims"):
             said += " Another claim of the same name was not checked."
+        late = self._late(fact)
+        if late:
+            said += f" {late} {TIMED_OUT}."
         return f"{self._name(fact)} {said}"
+
+    def _late(self, fact: Fact) -> str:
+        """Who a clock stopped on ``fact`` or on its reading; empty for nobody, or a refutation."""
+        if fact.status is Status.REFUTED:
+            return ""
+        entries = [
+            *(fact.provenance.get("timed_out") or ()),
+            *(fact.provenance.get("vacuity_timed_out") or ()),
+        ]
+        reading = self._facts.get(str(fact.provenance.get("faithful")))
+        if reading is not None:
+            entries += reading.provenance.get("timed_out") or ()
+        names = dict.fromkeys(str(entry).split(":", 1)[0] for entry in entries)
+        said = [_WHO.get(name, "its reading" if name == "python" else name) for name in names]
+        line = " and ".join(said)
+        return line[:1].upper() + line[1:]
 
     def _name(self, fact: Fact) -> str:
         """What a line calls a fact: its owner, and its statement where the owner has several."""
@@ -501,9 +524,9 @@ class Ledger:
         proved = fact.status in (Status.PROVED, Status.CERTIFIED)
         if proof.get("closed") is False and not proved:
             return f"is not proved: {_failed_step(proof)}."
-        if proof.get("closed") == "holes" and not proved:
-            holes = ", ".join(map(str, proof.get("holes") or ()))
-            return f"is not proved: its proof is left open at {holes}."
+        left_open = ", ".join(map(str, proof.get("holes") or ()))
+        if left_open and not proved:
+            return f"is not proved: its proof is left open at {left_open}."
         if said.get("semantics_disagreement"):
             point = said.get("semantics_counterexample")
             at = f" at {_point(point)}" if isinstance(point, dict) and point else ""
@@ -526,6 +549,8 @@ class Ledger:
                 done += ", but no input tried here meets its conditions"
             if proof.get("closed") is False:
                 done += f", but not by the proof written here: {_failed_step(proof)}"
+            elif left_open:
+                done += f", but the proof written here is left open at {left_open}"
             return f"holds: {done}."
         if unmet:
             return "is not proved: no input tried here meets its conditions."

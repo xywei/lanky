@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Literal
 
+from lanky.costs import count as _count
 from lanky.egraph.interop import from_term, to_term
 from lanky.egraph.types import (
     AstSizeCost,
@@ -830,6 +831,12 @@ class EGraph:
                 break
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        _count(
+            "egraph",
+            iterations=iterations,
+            nodes=self.num_nodes,
+            stopped_at_a_limit=int(stop_reason in ("iter_limit", "node_limit")),
+        )
         return SaturationStats(
             iterations=iterations,
             applied_rewrites=total_applied,

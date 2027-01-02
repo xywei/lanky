@@ -9,8 +9,10 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
+from lanky import costs
 from lanky._term_ops import unrefined
 from lanky.citations import Citation
+from lanky.deadline import TIMED_OUT, ran_late
 from lanky.ledger import Fact, Ledger, Status
 from lanky.proofs.compile import Command, compile_proof
 from lanky.proofs.report import CLOSED_WITH_HOLES, Failure, failure_of, fix_for, read, verdict
@@ -109,7 +111,8 @@ def _check_in_order(
     done.add(identifier)
     fact = ledger[identifier]
     try:
-        checked = prove(theorem, fact, traced=proof)
+        with costs.spending(fact=identifier):
+            checked = prove(theorem, fact, traced=proof)
     except Exception as exc:  # noqa: BLE001 - internal error does not judge the proof
         if verbose:
             import traceback
@@ -178,7 +181,8 @@ def _restate_from_proved(ledger: Ledger, oracle: Any, verbose: bool) -> None:
         if verbose:
             print(f"  {fact.owner}: {fact.statement} (asked again, from the texts proved since)")
         try:
-            again = oracle.establish(fact)
+            with costs.spending(oracle.name, fact=fact.id):
+                again = oracle.establish(fact)
         except Exception:  # noqa: BLE001 - previous answer stands
             continue
         if again is None or again.status is Status.ASSUMED:
@@ -208,6 +212,31 @@ def prove(theorem: Any, fact: Fact, traced: Proof | None = None) -> Fact:
     """Check ``theorem``'s written proof and attach the ``proof`` provenance entry to ``fact``."""
     if written_lines(theorem.fn) is None:
         return fact
+    if traced is None:
+        try:
+            traced = trace_proof(theorem)
+        except ProofError:
+            traced = None  # _prove says why, at its line
+    return _with_open_steps(_prove(theorem, fact, traced), traced)
+
+
+def _with_open_steps(fact: Fact, proof: Proof | None) -> Fact:
+    """``fact``, with the steps its proof leaves open, whether or not Lean was here to ask."""
+    account = fact.provenance.get("proof")
+    if proof is None or not proof.holes or not isinstance(account, dict):
+        return fact
+    from lanky.proofs.holes import open_steps
+
+    base = os.path.basename(proof.path)
+    left = {"holes": [f"{base}:{line}" for line in proof.holes], "open_steps": []}
+    try:
+        left["open_steps"] = open_steps(proof)
+    except Exception as exc:  # noqa: BLE001 - the step stays open, and is named
+        left["open_steps_raised"] = f"{type(exc).__name__}: {str(exc).splitlines()[0]}"
+    return fact.with_status(fact.status, proof={**account, **left})
+
+
+def _prove(theorem: Any, fact: Fact, traced: Proof | None) -> Fact:
     where = _where(theorem)
     if fact.status is Status.REFUTED or fact.provenance.get("unfaithful"):
         why = (
@@ -267,15 +296,20 @@ def prove(theorem: Any, fact: Fact, traced: Proof | None = None) -> Fact:
             "check the file again, so that the cited theorem's text is proved anew",
         )
         return _failed(fact, where, command, [failure], theorem.path)
-    record, said, _cached = oracle.written(command.source, fact)
+    with costs.spending(oracle.name):
+        record, said, _cached = oracle.written(command.source, fact)
     if record is None:
         if said.startswith("TimeoutError") or "budget" in said:
             failure = Failure(
                 "time",
                 None,
-                "Lean gave up on the proof after its share of the budget",
+                f"Lean {TIMED_OUT} on the proof",
                 (),
-                "split a step in two, or cite the facts it needs",
+                "split a step in two, or cite the facts it needs; "
+                "LANKY_LEAN_BUDGET gives it more seconds",
+            )
+            fact = fact.with_status(
+                fact.status, **ran_late(fact.provenance, oracle.name, "on its written proof")
             )
             return _failed(fact, where, command, [failure], theorem.path)
         return _not_checked(fact, where, said or "Lean did not answer")

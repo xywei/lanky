@@ -255,6 +255,17 @@ def test_a_point_one_cell_off_is_named_with_its_fix(lean, tmp_path, capsys) -> N
     _holds(_console("Every step holds at the draws"), printed)
 
 
+def test_a_step_left_open_prints_what_the_page_shows(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """The goal, what is known there and the line to paste, without Lean."""
+    pytest.importorskip("sympy")
+    monkeypatch.setenv("LANKY_LEAN_DISABLE", "1")
+    source = _variant("yield by(stored)\n", "yield by(...)\n")
+    printed = _check(tmp_path / "open", "table.py", source, capsys, 1, "--no-lean")
+    _holds(_console("no Lean for this"), printed)
+
+
 #: Each refusal the page shows: the line it changes in ``table.py``, what it
 #: writes there, and a line of the block it shows, which finds the block.
 REFUSALS = {

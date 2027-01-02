@@ -32,6 +32,9 @@ A map of the repository for someone about to change it. See
 | exchanging finite sums: the order Python finds, and the script Lean checks | `src/lanky/sums.py`, `src/lanky/oracles/lean.py` |
 | the proof lanky found, said back in Python: `--proofs` and `--steps` | `src/lanky/outline.py` |
 | the oracles | `src/lanky/oracles/` |
+| The steps a proof leaves open, and what each needs | `src/lanky/proofs/holes.py` |
+| How much one claim may use of Lean | `src/lanky/backends/lean/limits.py` |
+| The cost report (`--report json`) and the label of what a clock stopped | `src/lanky/costs.py`, `src/lanky/deadline.py` |
 | `lanky.check`, `check_path`, the CLI, and child-process streaming | `src/lanky/check.py`, `src/lanky/cli.py`, `src/lanky/_subproc.py` |
 | reverse-mapped proof-failure diagnostics, missing-hypothesis suggestions, and `lanky explain` | `src/lanky/diagnostics.py`, `src/lanky/explain.py` |
 | boundary fuzzing, delta shrinking, arithmetic-safety synthesis, `CancellationAudit` (`CondBoundCert`), and certified piecewise synthesis (`synthesize_safe_piecewise`, `GuardedIf`/`GuardedBranch`) | `src/lanky/diagnose/` |

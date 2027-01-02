@@ -186,6 +186,93 @@ name of its parameter, and `|-` before the goal, as `scan_monotone`'s is
 above; any other statement wrapped outside the brackets where it can be, and
 indented under a bracket where it cannot.
 
+### Check one claim again
+
+`--only PREFIX` checks the claims whose name starts with `PREFIX`, and leaves the rest
+of the file out:
+
+```console
+$ uv run lanky check --only scan examples/gauss.py
+scan_monotone holds: Lean proved it.
+
+--only left one other claim out: gauss
+```
+
+The claims a selected one uses are checked with it, those its written proof cites and
+those its facts rest on, so its line is the one a check of the whole file prints. The
+exit code is about the selected claims only, which is why the last line names what was
+left out. A prefix no claim has is an error: the command prints the names there are
+and exits with status 2. In Python it is `lanky.check("gauss.py", only="scan")`.
+(`-k TEXT` is a looser filter: it takes any part of a name, an id or a statement, and
+does not add what a claim uses.)
+
+### What a check cost
+
+`--report json` prints what checking each claim cost, as one JSON object and nothing
+else on standard output. The usual lines go to standard error, and the exit code is the
+same.
+
+```console
+$ uv run lanky check --report json examples/gauss.py 2>/dev/null
+{
+  "schema": "lanky-cost/1",
+  "limits": {
+    "cas": {"seconds_per_fact": 60.0},
+    "egraph": {"iterations": 10, "nodes": 4000},
+    "lean": {
+      "heartbeats_per_attempt": 200000,
+      "seconds_per_attempt": 300.0,
+      "seconds_per_claim": 600.0,
+      "seconds_per_vacuity_question": 150.0
+    }
+  },
+  "files": [ ... ]
+}
+```
+
+(The objects are printed here on fewer lines.) Each entry of `files` has
+
+| Key | Meaning |
+|---|---|
+| `file`, `seconds` | the file, and the whole time of its check, its import included |
+| `claims` | the claims, the one that took longest first |
+| `error` | in place of `claims`, why the file could not be checked |
+
+and each claim has its name `claim`, `where` it is, its `seconds`, the
+`reading_seconds` of those spent on reading it ([Check the reading](#check-the-reading)),
+and its `facts`. A fact has its `id`, `status`, who decided it in `by`, its `seconds`,
+`timed_out` where a clock stopped a checker, and `checkers`, an entry for each checker
+that was asked, whether or not it settled the claim:
+
+| Key | Meaning |
+|---|---|
+| `seconds` | time in this checker, without that of a checker it called |
+| `attempts` (`lean`) | proofs sent to Lean, each with `heartbeats_per_attempt` at most |
+| `out_of_heartbeats` (`lean`) | how many of them used that up |
+| `from_cache` (`lean`) | answers read from the proof cache, which cost no heartbeats |
+| `iterations`, `nodes`, `stopped_at_a_limit` (`egraph`) | the size of its searches, and how many were cut |
+| `samples` (`property-test`) | points drawn |
+
+The entry `lanky` is its own work between them. Lean reports no count of the heartbeats
+a proof that succeeded used, so the report does not give one. Seconds vary from run to
+run; the counts do not, as long as the cache is in the same state and no clock ran out.
+
+### Timed out
+
+Every checker stops at a count where it has one, so that a slow machine and a fast one
+give the same verdict. Lean stops an attempt at its heartbeats, and the attempts at a
+claim after sixteen that used theirs up; the e-graph counts iterations and nodes, and a
+draw counts the points it walks. Seconds are the last resort. A verdict they decided is
+labelled, in the claim's line and under the table, and another machine may settle it:
+
+```text
+parabola is not proved: true at all 200 points tried here. Lean timed out (machine-dependent).
+```
+
+A claim Lean or a counterexample did settle carries no label. SymPy and Maxima count no
+steps, so their only limit is a clock. The limits are in
+[Setup](setup.md#cli-flags-and-environment-variables).
+
 `--verbose` prints the oracles and their availability first:
 
 ```console

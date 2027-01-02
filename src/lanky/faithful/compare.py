@@ -18,6 +18,7 @@ from typing import Any
 import numpy
 
 from lanky._term_ops import override as _override
+from lanky.deadline import TIMED_OUT
 from lanky.faithful.draw import (
     _compile_reading,
     _described,
@@ -471,6 +472,16 @@ class _Tally:
 # }}}
 
 
+def _cut_short(slow: Iterable[str]) -> dict[str, list[str]]:
+    """The mark of a reading that a clock cut short, from what was said of its slow draws.
+
+    A power with too many bits or a draw out of memory is slow too, and no clock.
+    """
+    if any("seconds" in said or TIMED_OUT in said for said in slow):
+        return {"timed_out": [f"{DECIDED_BY}: its reading took too long at a draw"]}
+    return {}
+
+
 def _annotations(theorem: Any) -> list[_Annotation] | str:
     """The claim's annotations, in the order lanky read them; or why they cannot be run again."""
     terms: dict[str, tuple[str, Any]] = {name: ("sort", sort) for name, sort in theorem.variables}
@@ -563,7 +574,7 @@ def faithful_fact(theorem: Any) -> Fact:
             owner=theorem.qualname,
         )
 
-    def declined(why: str, **counts: int) -> Fact:
+    def declined(why: str, **counts: Any) -> Fact:
         return fact(Status.ASSUMED, declined=f"{DECIDED_BY}: {why}", **counts)
 
     tally = _Tally()
@@ -613,25 +624,32 @@ def faithful_fact(theorem: Any) -> Fact:
         if witness is not None:
             return fact(Status.REFUTED, **witness)
     except Exception as exc:  # noqa: BLE001 - a fact, never a crash of the check
-        return declined(f"the annotations could not be run again: {type(exc).__name__}: {exc}")
+        marks = _cut_short([str(exc)])
+        return declined(
+            f"the annotations could not be run again: {type(exc).__name__}: {exc}", **marks
+        )
+    marks = _cut_short(tally.slow)
     if tally.stopped is not None:
-        return declined(_too_slow(tally), **tally.counts)
+        return declined(_too_slow(tally), **tally.counts, **marks)
     if not tally.draws:
         why = f" ({tally.skipped[0]})" if tally.skipped else ""
         return declined(
-            f"no draw could be made{why}, so the annotations were run again at no point"
+            f"no draw could be made{why}, so the annotations were run again at no point",
+            **marks,
         )
     for annotation in annotations:
         if annotation.name in tally.unfinished and annotation.name not in tally.covered:
             return declined(
                 f"{annotation.what} had no draw comparing a value at a point, even read as Lean "
-                f"reads it ({tally.unanswered[annotation.name]})"
+                f"reads it ({tally.unanswered[annotation.name]})",
+                **marks,
             )
         if not tally.agreed.get(annotation.name):
             return declined(
                 f"{annotation.what} had no answer on both sides at any of {tally.draws} "
                 f"draws, so its reading was not compared "
-                f"({tally.unanswered.get(annotation.name, 'no draw compared it')})"
+                f"({tally.unanswered.get(annotation.name, 'no draw compared it')})",
+                **marks,
             )
     shared = [*snapshot.shared]
     for condition in conditions:

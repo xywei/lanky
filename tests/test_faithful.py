@@ -2150,6 +2150,7 @@ def test_a_claim_with_too_many_draws_too_slow_is_declined(monkeypatch, tmp_path)
     declined = reading.provenance["declined"]
     assert f"{faithful.SLOW_DRAWS + 1} draws were given up as too slow" in declined, declined
     assert "took more than 0.2 seconds" in declined, declined
+    assert reading.provenance["timed_out"] == ["python: its reading took too long at a draw"]
     assert "so the check made no draw from" in declined, declined
     reading = pairs["slow_late"][1]
     assert reading.status is Status.TESTED, reading.provenance
