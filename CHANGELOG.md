@@ -6,6 +6,60 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.21.0] - 2027-01-02
+
+### Added
+
+- **Pure-Python symbolic differentiation (`lanky.calculus`)** (#352):
+  - Added exact symbolic `diff(term, var, order=1, *, simplify=False, cost_model=None)`,
+    `grad`, `jacobian`, `hessian`, and `laplacian` directly over native `lanky.ir` terms
+    with zero eager `sympy`, `numpy`, `pymbolic`, or Lean imports.
+  - Supports arithmetic (`+`, `-`, `*`, `/`, `**` including general `u(x)**v(x)`), `sqrt`,
+    `exp`, `expm1`, `log`, `log1p`, `sin`, `cos`, `tan`, `sinh`, `cosh`, `tanh`, inverse
+    trig/hyperbolic (`asin`, `acos`, `atan`, `asinh`, `acosh`, `atanh`), `atan2`, `hypot`,
+    `fma`, `abs` (smooth away from zero), `real`/`imag`/`conj`, and finite `Sum` reductions
+    with chain/product/quotient rules and automatic constant/zero algebraic simplification.
+  - Optional proof-carrying E-graph extraction via `diff(..., simplify=True)` using
+    `CseCostModel` (default) or `CancellationCostModel`.
+- **Univariate & multivariate Taylor expansion and identity verification (`lanky.calculus`)** (#352):
+  - Added exact `taylor_expand(term, point, order)`, `taylor_series` (`TaylorExpansion`),
+    and `taylor_coefficients` around numeric or symbolic expansion points with exact
+    rational multi-index coefficients `1 / alpha!` and incremental derivative caching.
+  - Added `verify_taylor_identity`, `TaylorIdentityResult`, and `taylor_identity_obligation`
+    integrating `EGraphOracle` (`egraph-proved`), `PolynomialOracle` (`cas-checked` /
+    `refuted` with counterexample), and ProofIR `oracle=...` / `replay_proof_ir(...)` for
+    live Lean 4 kernel verification (`lean-proved`, zero `sorry`, `#print axioms` audited).
+- **Expanded cancellation rules, structural domain guards & recurrence pack (`lanky.egraph`)** (#352):
+  - Added hyperbolic and Pythagorean cancellation rules (`cosh(x) - 1 <-> 2*sinh(x/2)^2`,
+    `cosh(x)^2 - 1 -> sinh(x)^2`, `cosh(x)^2 - sinh(x)^2 -> 1`, `1 - cos(x)^2 -> sin(x)^2`,
+    `1 - sin(x)^2 -> cos(x)^2`).
+  - Added Euclidean norm and angle identities (`sqrt(a^2 + b^2) <-> hypot(a, b)`,
+    `sqrt(a^2) -> abs(a)`, domain-guarded `atan(b/a) -> atan2(b, a)`,
+    `atan2(c*b, c*a) -> atan2(b, a)`, `atan2(0, a) -> 0`).
+  - Added bidirectional domain-guarded square-root rationalization
+    `sqrt(a) - sqrt(b) <-> (a - b)/(sqrt(a) + sqrt(b))` (`a >= 0, b >= 0`) backed by
+    pure-Python structural E-class sign guards (`lanky.egraph._domain_guards`).
+  - Added dedicated `RECURRENCE_RULES` pack for trig/hyperbolic double-angle and
+    polynomial/rational telescoping recurrences.
+- **Documentation & lazy top-level exports** (#352):
+  - Added `docs/calculus.md` and wired links into `README.md`, `docs/quickstart.md`,
+    `docs/source-map.md`, and `docs/egraph.md`.
+  - Exported `calculus`, `diff`, `grad`, `jacobian`, `hessian`, `laplacian`,
+    `taylor_expand`, `taylor_series`, `taylor_coefficients`, `taylor_identity_obligation`,
+    `verify_taylor_identity`, `TaylorExpansion`, `TaylorIdentityResult`,
+    `DifferentiationError`, `RECURRENCE_RULES`, and `CseCostModel` lazily via PEP 562 in
+    `lanky`.
+
+### Changed
+
+- **Lean 4 / Mathlib replay & interval evaluator upgrades** (#352):
+  - Extended Lean 4 and Mathlib kernel replay (`lanky.backends.lean`) for hyperbolic and
+    trigonometric cancellation rewrites as well as `AlgebraicIdentity` and
+    `TaylorIdentityResult` certificates.
+  - Updated `CancellationCostModel` to distinguish leaf vs. computed subtractions and
+    expanded `lanky.intervals.float_format` evaluator coverage for `sinh`, `cosh`, `tanh`,
+    `tan`, `hypot`, `atan2`, and `atan`.
+
 ## [0.20.0] - 2027-01-02
 
 ### Added
