@@ -6,18 +6,16 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
-(All of this is #344.)
-
 ### Added
 
 - **A step left open says what it needs.** `by(...)` in a written proof makes
   `lanky check` print the goal at that line, the facts known there by name and a line
-  to paste, with or without Lean.
+  to paste, with or without Lean (#344).
 - **`lanky check --only PREFIX`** checks the claims whose name starts with `PREFIX` and
-  the claims they use, and names what it left out.
+  the claims they use, and names what it left out (#344).
 - **`lanky check --report json`** prints the seconds and the budget each checker used on
-  each claim.
-- **`LANKY_LEAN_HEARTBEATS`** sets how much work Lean may do on one attempt.
+  each claim (#344).
+- **`LANKY_LEAN_HEARTBEATS`** sets how much work Lean may do on one attempt (#344).
 
 ### Changed
 
@@ -26,10 +24,24 @@ All notable changes to lanky are recorded here. The format follows
   five times as long as before: `LANKY_LEAN_TIMEOUT` is 300, `LANKY_LEAN_BUDGET` 600 and
   `LANKY_LEAN_VACUITY_BUDGET` 150. What one of them stopped, or a limit of seconds of
   SymPy, Maxima or the check of a claim's reading, is labelled
-  `timed out (machine-dependent)`.
+  `timed out (machine-dependent)` (#344).
 - **A file with an open step fails its check**: `lanky check` exits with status 1 where
   a proof has a `by(...)`, also when Lanky proved the claim without that proof, and
-  `--strict` names the claim.
+  `--strict` names the claim (#344).
+
+### Fixed
+
+- **A kept answer stands only for what it was given to** (#342):
+  - `lanky check` compiles your files from their text. Python could take its old compiled
+    copy after a quick edit that kept the length, and the check was then of the old text.
+  - A file that is edited while it is checked gets no answer, and neither does one that
+    imports a module this process knows in an older form. `lanky.check.unchanged` does this
+    for other tools.
+  - In Mathlib mode an answer is kept under the Mathlib that the running Lean imported, the
+    trace of its build (`lanky.mathlib.build_key`) and the origin of the toolchain.
+  - A change to the code that audits Lean's answers leaves the kept ones behind. So every
+    answer kept before this version is asked again, once.
+  - `docs/trust-boundary.md` says what this covers and what it does not.
 
 ## [0.19.0] - 2026-12-30
 

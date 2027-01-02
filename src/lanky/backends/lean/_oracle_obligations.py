@@ -280,7 +280,7 @@ class _LeanObligationMixin:
         owner = fact.owner or fact.id
         directory = self.session.mathlib if reals else None
         version = self._cache_version()
-        real_key = _mathlib_key(directory) if reals else None
+        real_key = self._answer_key(self.session) if reals else None
         records: list[dict] | None = None
         pending = obligation.parts
         cached: list[dict | None] = [None] * len(pending)
@@ -600,6 +600,10 @@ class _LeanObligationMixin:
     @staticmethod
     def _answer_key(session: LeanSession) -> str | None:
         if session.mathlib is not None:
+            imported = getattr(session, "imported", None)
+            if imported is not None:
+                # what the running Lean imported, whatever the project's files say now
+                return imported[0]
             found = _mathlib_key(session.mathlib)
             if found is None and session.version and session.mathlib_revision:
                 found = f"{session.version}+mathlib@{session.mathlib_revision}"

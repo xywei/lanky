@@ -25,6 +25,7 @@ from lanky.plugins import (
     oracle_availability,
     registry,
 )
+from lanky.sources import SourceLoader, unchanged
 
 __all__ = [
     "NoSuchClaim",
@@ -39,6 +40,7 @@ __all__ = [
     "oracle_env",
     "oracle_lines",
     "source_roots",
+    "unchanged",
 ]
 
 
@@ -284,7 +286,7 @@ def _refuse_a_package_imported_elsewhere(path: Path, package: str, root: Path) -
 
 
 def import_path(path: str | Path) -> Any:
-    """Import a file as a module, without making it ``__main__``."""
+    """Import a file as a module, from its text as it is now, and not as ``__main__``."""
     path = Path(path).resolve()
     if not path.is_file():
         raise FileNotFoundError(str(path))
@@ -292,6 +294,8 @@ def import_path(path: str | Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot import {path}")
+    if type(spec.loader) is importlib.machinery.SourceFileLoader:
+        spec.loader = SourceLoader(name, str(path))
     package = _package_of(path)
     if package is not None:
         _refuse_a_package_imported_elsewhere(path, *package)
@@ -304,7 +308,8 @@ def import_path(path: str | Path) -> Any:
     previous = sys.modules.get(name)
     sys.modules[name] = module
     try:
-        spec.loader.exec_module(module)
+        with unchanged(path):
+            spec.loader.exec_module(module)
     finally:
         for entry in added:
             sys.path.remove(entry)
@@ -975,7 +980,13 @@ def check_path(
     refuse_optimized()
     registry.load_entry_points()
     path = Path(path).resolve()
+    # an edit while the check runs leaves it with an answer for a text that is gone
+    with unchanged(path):
+        return _check_file(path, verbose, fact_filter)
 
+
+def _check_file(path: Path, verbose: bool, fact_filter: str | None) -> Ledger:
+    """The ledger of the file at ``path``, as :func:`check_path` returns it."""
     with registry.collecting() as decorated:
         try:
             module = import_path(path)

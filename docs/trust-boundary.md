@@ -247,6 +247,39 @@ Lanky enforces deterministic sort and partiality accounting across the stack:
 
 ---
 
+## Kept answers and edited files
+
+Lean is slow, so Lanky keeps its answers on disk and reads them back. A kept answer
+stands only for the question it was given to.
+
+| What changes | What happens |
+| --- | --- |
+| The statement, a hypothesis, a binder, the proof or an option of the theorem | The answer is filed under the whole Lean source, and the source is compared again when it is read. Another source is another question. |
+| The Lean toolchain | Its version is part of the key. In Mathlib mode its origin is too, unless it is the standard one. |
+| Mathlib | Its revision is part of the key, and so is the trace its build left. A lemma changed in place and built again gives another trace. |
+| Lanky's own audit of Lean's answer | The code that judges an answer is part of the key. A correction to it asks Lean again. |
+| A file, while it is being checked | `lanky check` reads the file again at the end, and the modules imported from beside it. If one differs there is no answer, and the exit code is 1. |
+| A module a file imports, between two checks in one process | Python imports a module once, so the second check would use the old one. Lanky says so and does not check. |
+
+`lanky check` compiles your files from their text each time. Python would take the
+compiled copy in `__pycache__` when an edit keeps the length of a file and comes within a
+second of the last one.
+
+What this does not cover:
+
+- A module that your own program imported before it called `lanky.check`. Lanky did not
+  load it and cannot say which text it was.
+- A data file that your module reads. Lanky does not know about it.
+- A file edited and put back while it is checked. The text read at the end is the text
+  checked, but an import in between may have seen the other one.
+- A Mathlib whose compiled files were changed without a build, or built in part. Its
+  trace is then the old one.
+- Someone who can write to the cache directory. They can write an answer that Lean never
+  gave. Set `LANKY_LEAN_PROOF_CACHE` to a directory only you can write to, or remove the
+  directory to ask Lean again.
+
+---
+
 ## Summary: What Is (and Is Not) in the TCB
 
 | Component | In the TCB for `lean-proved`? | Role |

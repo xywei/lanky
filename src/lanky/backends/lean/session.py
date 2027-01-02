@@ -291,6 +291,9 @@ class LeanSession:
         self.error: str | None = None
         self.environment: int | None = None
         self.mathlib_revision: str | None = None
+        #: The key of the Mathlib this process imported, in a tuple of its own: ``None``
+        #: before an import, and ``(None,)`` where no key names what was imported.
+        self.imported: tuple[str | None] | None = None
         self._group: int | None = None
         self._config: Any = None
         self._held_at_start: float | None = None
@@ -421,6 +424,10 @@ class LeanSession:
 
         import_timeout = MATHLIB_IMPORT_TIMEOUT
         probe_cmd = MATHLIB_PROBE
+        # Read before and after: a project changed in between has no key here, and a
+        # project changed later is not what this process answers from.
+        self.imported = (None,)
+        key = mathlib_mode.build_key(self.mathlib)
         try:
             response = self.server.run(Command(cmd="import Mathlib"), timeout=import_timeout)
         except TimeoutError:
@@ -466,6 +473,8 @@ class LeanSession:
                 )
             return False
         self.environment = self._quieted(environment)
+        if key is not None and key == mathlib_mode.build_key(self.mathlib):
+            self.imported = (key,)
         return True
 
     def _quieted(self, environment: int | None) -> int | None:
@@ -547,6 +556,7 @@ class LeanSession:
         """Stop the Lean process if running."""
         self._forget()
         self._quiet = None
+        self.imported = None
         server, self.server = self.server, None
         if server is not None:
             with contextlib.suppress(Exception):

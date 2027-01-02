@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -18,6 +19,7 @@ __all__ = [
     "TEMPLATE",
     "TOOLCHAIN",
     "archive_directory",
+    "build_key",
     "fetch_cache",
     "main",
     "problem",
@@ -92,6 +94,32 @@ def revision(directory: str | os.PathLike[str]) -> str | None:
                 return f"{tag} ({commit})"
             return tag or commit
     return None
+
+
+def build_key(directory: str | os.PathLike[str]) -> str | None:
+    """Return what Lean's answers in this project depend on, or ``None`` if it is not pinned.
+
+    That is the toolchain, the Mathlib revision and the build. Lake's trace of ``Mathlib``
+    changes when a module under it is changed and built again, a lemma of it included.
+    """
+    path = Path(directory).expanduser()
+    version, commit = toolchain(path), revision(path)
+    if not version or not commit:
+        return None
+    try:
+        named = (path / "lean-toolchain").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if ":" in named and not named.startswith("leanprover/lean4:"):
+        version = named  # another Lean can carry the same version number
+    key = f"{version}+mathlib@{commit}"
+    library = path / ".lake" / "packages" / "mathlib" / ".lake" / "build" / "lib"
+    for trace in (library / "lean" / "Mathlib.trace", library / "Mathlib.trace"):
+        try:
+            return f"{key}+build@{hashlib.sha256(trace.read_bytes()).hexdigest()[:16]}"
+        except OSError:
+            continue
+    return key
 
 
 def write_project(directory: str | os.PathLike[str]) -> Path:
