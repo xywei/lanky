@@ -314,6 +314,27 @@ def test_an_imported_file_changed_since_it_was_imported_is_said(tmp_path: Path) 
         sys.modules.pop("ra5_shift_once", None)
 
 
+def test_an_imported_link_is_followed(tmp_path: Path) -> None:
+    """A link beside the file is one of its files, wherever the text lies."""
+    there = tmp_path / "there.py"
+    there.write_text("shift = 1\n")
+    here = tmp_path / "here"
+    here.mkdir()
+    (here / "ra5_linked.py").symlink_to(there)
+    path = here / "importing.py"
+    path.write_text(
+        HOLDS + "from ra5_linked import shift\n\n"
+        "@claim\ndef succ(n: Nat) -> n + shift > n: ...\n"
+    )
+    try:
+        assert _status(path) is not Status.REFUTED
+        there.write_text("shift = 0\n")
+        with pytest.raises(SourceChanged, match="ra5_linked.py has changed since"):
+            check_path(path)
+    finally:
+        sys.modules.pop("ra5_linked", None)
+
+
 @pytest.fixture
 def editing(monkeypatch) -> Any:
     """Have a file edited while its facts are being established."""

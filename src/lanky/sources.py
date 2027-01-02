@@ -62,6 +62,21 @@ class SourceLoader(SourceFileLoader):
 _LOADING: list[list[SourceLoader]] = []
 
 
+def _beside(file: str, roots: tuple[Path, ...]) -> bool:
+    """Whether ``file`` is the user's: under ``roots``, itself or by the name it has there.
+
+    A link beside the checked file is the user's too, wherever it leads.
+    """
+    from lanky.faithful.snapshot import _library_prefixes, _users_file
+
+    if _users_file(file, roots):
+        return True
+    named = os.path.abspath(file)
+    return not named.startswith(_library_prefixes()) and any(
+        Path(named).is_relative_to(root) for root in roots
+    )
+
+
 class _FromText:
     """Finds the user's modules as Python does, and has :class:`SourceLoader` load them."""
 
@@ -70,13 +85,11 @@ class _FromText:
 
     def find_spec(self, name: str, path: Any = None, target: Any = None) -> ModuleSpec | None:
         """The spec of a user's module; ``None`` leaves any other to Python."""
-        from lanky.faithful.snapshot import _users_file
-
         if name.partition(".")[0] == "lanky":
             return None
         spec = PathFinder.find_spec(name, path, target)
         loader = spec.loader if spec is not None else None
-        if type(loader) is not SourceFileLoader or not _users_file(loader.path, self.roots):
+        if type(loader) is not SourceFileLoader or not _beside(loader.path, self.roots):
             return None
         spec.loader = SourceLoader(loader.name, loader.path)
         return spec
@@ -94,7 +107,7 @@ def unchanged(path: str | os.PathLike[str]) -> Iterator[None]:
             file changed while the block ran.
     """
     from lanky.check import source_roots
-    from lanky.faithful.snapshot import _library_prefixes, _users_file
+    from lanky.faithful.snapshot import _library_prefixes
 
     # asked before the finder is in place: the first answer imports a module itself
     _library_prefixes()
@@ -103,7 +116,7 @@ def unchanged(path: str | os.PathLike[str]) -> Iterator[None]:
         loader = getattr(getattr(module, "__spec__", None), "loader", None)
         if (
             isinstance(loader, SourceLoader)
-            and _users_file(loader.path, roots)
+            and _beside(loader.path, roots)
             and loader.has_changed()
         ):
             raise SourceChanged(
