@@ -56,6 +56,7 @@ from lanky.backends.lean.witness import verify_lean_source_and_mint_witness
 from lanky.ir.nodes import Comparison
 from lanky.proof_ir.lattice import upgrade_to_lean_proved
 from lanky.proof_ir.types import (
+    AlgebraicIdentity,
     AlgebraicRewrite,
     AssertStep,
     Certificate,
@@ -366,9 +367,20 @@ def render_standalone_lean(
         )
         return _assemble_standalone_lean(header, tactic, obligation, cert.evidence_tier)
 
+    if cert.evidence_tier == EvidenceTier.CAS_CHECKED.value:
+        if (
+            isinstance(cert.proof, Discharge)
+            and isinstance(cert.proof.justification, AlgebraicIdentity)
+            and isinstance(obligation.goal, Comparison)
+            and obligation.goal.operator == "=="
+        ):
+            tactic = "ring" if header.dialect == "mathlib-real" else "grind"
+            return _assemble_standalone_lean(header, tactic, obligation, cert.evidence_tier)
+
     raise UnsupportedTerm(
-        f"Lean replay supports 'egraph-proved', 'interval-proved', and 'numerically-tested' "
-        f"certificates, got evidence_tier={cert.evidence_tier!r}"
+        f"Lean replay supports 'egraph-proved', 'interval-proved', 'cas-checked' "
+        f"(AlgebraicIdentity), and 'numerically-tested' certificates, got "
+        f"evidence_tier={cert.evidence_tier!r}"
     )
 
 

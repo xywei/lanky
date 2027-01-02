@@ -30,6 +30,7 @@ from lanky.backends.lean.printer import UnsupportedTerm, lean_identifier
 from lanky.ir.nodes import (
     Abs,
     Add,
+    Call,
     Comparison,
     Elementary,
     LogicalAnd,
@@ -584,6 +585,19 @@ def _collect_quotient_denominators(expr: Any) -> list[tuple[Any, Any]]:
     return found
 
 
+def _unary_fn_arg(node: Any, names: tuple[str, ...]) -> tuple[str, Any] | None:
+    if isinstance(node, OpaqueCall) and node.symbol.name in names and len(node.arguments) == 1:
+        return node.symbol.name, node.arguments[0]
+    if (
+        isinstance(node, Call)
+        and isinstance(node.function, Var)
+        and node.function.name in names
+        and len(node.parameters) == 1
+    ):
+        return node.function.name, node.parameters[0]
+    return None
+
+
 def _has_trig_or_sqrt(expr: Any) -> tuple[bool, bool]:
     has_trig = False
     has_sqrt = False
@@ -594,7 +608,7 @@ def _has_trig_or_sqrt(expr: Any) -> tuple[bool, bool]:
             return
         if isinstance(node, Elementary) and node.function == "sqrt":
             has_sqrt = True
-        if isinstance(node, OpaqueCall) and node.symbol.name in ("sin", "cos"):
+        if _unary_fn_arg(node, ("sin", "cos", "tan", "sinh", "cosh", "tanh")) is not None:
             has_trig = True
         for child in node.children():
             _walk(child)
@@ -656,29 +670,49 @@ def _emit_cancellation_rewrite_tactic(
 
     if has_trig:
         if dialect != "mathlib-real":
-            raise UnsupportedTerm("trigonometric cancellation rewrite requires Mathlib dialect")
-        cos_arg: Any = None
+            raise UnsupportedTerm(
+                "trigonometric/hyperbolic cancellation rewrite requires Mathlib dialect"
+            )
+        found_fn: dict[str, Any] = {}
         stack: list[Any] = [goal.left, goal.right]
         while stack:
             cur = stack.pop()
-            if isinstance(cur, OpaqueCall) and cur.symbol.name == "cos" and len(cur.arguments) == 1:
-                cos_arg = cur.arguments[0]
-                break
+            hit = _unary_fn_arg(cur, ("cos", "sin", "cosh", "sinh"))
+            if hit is not None and hit[0] not in found_fn:
+                found_fn[hit[0]] = hit[1]
             if isinstance(cur, Term):
                 stack.extend(cur.children())
-        if cos_arg is None:
-            raise UnsupportedTerm("cannot locate cos(...) subterm for trigonometric rewrite replay")
-        u_s = render_term(cos_arg, dialect)
-        return "\n".join(
-            [
-                f"have hhalf : {u_s} = (2 : ℝ) * ({u_s} / (2 : ℝ)) := by ring",
-                f"have hcos_eq : Real.cos ({u_s}) = "
-                f"(1 : ℝ) - (2 : ℝ) * (Real.sin ({u_s} / (2 : ℝ))) ^ 2 := by",
-                "  conv_lhs => rw [hhalf, Real.cos_two_mul']",
-                f"  have hpy := Real.sin_sq_add_cos_sq ({u_s} / (2 : ℝ))",
-                "  linarith",
-                "linarith",
-            ]
+
+        if "cosh" in found_fn:
+            u_s = render_term(found_fn["cosh"], dialect)
+            return "\n".join(
+                [
+                    f"have hhalf : {u_s} = ({u_s} / (2 : ℝ)) + ({u_s} / (2 : ℝ)) := by ring",
+                    f"have hcosh_eq : Real.cosh ({u_s}) = "
+                    f"(1 : ℝ) + (2 : ℝ) * (Real.sinh ({u_s} / (2 : ℝ))) ^ 2 := by",
+                    "  conv_lhs => rw [hhalf, Real.cosh_add]",
+                    f"  have hhyp := Real.cosh_sq_sub_sinh_sq ({u_s} / (2 : ℝ))",
+                    "  nlinarith",
+                    f"have hhyp_u := Real.cosh_sq_sub_sinh_sq ({u_s})",
+                    "first | linarith | nlinarith",
+                ]
+            )
+        if "cos" in found_fn:
+            u_s = render_term(found_fn["cos"], dialect)
+            return "\n".join(
+                [
+                    f"have hhalf : {u_s} = (2 : ℝ) * ({u_s} / (2 : ℝ)) := by ring",
+                    f"have hcos_eq : Real.cos ({u_s}) = "
+                    f"(1 : ℝ) - (2 : ℝ) * (Real.sin ({u_s} / (2 : ℝ))) ^ 2 := by",
+                    "  conv_lhs => rw [hhalf, Real.cos_two_mul']",
+                    f"  have hpy_h := Real.sin_sq_add_cos_sq ({u_s} / (2 : ℝ))",
+                    "  linarith",
+                    f"have hpy := Real.sin_sq_add_cos_sq ({u_s})",
+                    "first | linarith | nlinarith",
+                ]
+            )
+        raise UnsupportedTerm(
+            "cannot locate cos(...)/cosh(...) subterm for trig/hyperbolic rewrite replay"
         )
 
     if has_sqrt:

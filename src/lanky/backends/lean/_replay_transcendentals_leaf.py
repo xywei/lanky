@@ -45,13 +45,29 @@ _TRIG_SIGNS = {
 }
 
 
+_EXTRA_TRANSCENDENTAL_NAMES = frozenset({"sin", "cos", "tan", "sinh", "cosh", "tanh"})
+
+
 def _has_transcendental(node: Any) -> bool:
-    """Return True if ``node`` contains ``exp``, ``log``, ``sqrt``, ``sin``, or ``cos``."""
-    from lanky.ir.nodes import Term
+    """Return True if ``node`` contains elementary, trig, or hyperbolic transcendentals."""
+    from lanky.ir.nodes import Call, OpaqueCall, Term, Var
 
     if not isinstance(node, Term):
         return False
     if _unwrap_transcendental_call(node) is not None:
+        return True
+    if (
+        isinstance(node, Call)
+        and isinstance(node.function, Var)
+        and node.function.name in _EXTRA_TRANSCENDENTAL_NAMES
+        and len(node.parameters) == 1
+    ):
+        return True
+    if (
+        isinstance(node, OpaqueCall)
+        and node.symbol.name in _EXTRA_TRANSCENDENTAL_NAMES
+        and len(node.arguments) == 1
+    ):
         return True
     return any(_has_transcendental(child) for child in node.children())
 
