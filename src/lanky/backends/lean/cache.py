@@ -8,7 +8,9 @@ import json
 import os
 import re
 import tempfile
+from pathlib import Path
 
+from lanky import audit
 from lanky import mathlib as mathlib_mode
 from lanky.audit import audited, declares
 from lanky.backends.lean.printer import default_proof_cache_dir
@@ -20,12 +22,25 @@ __all__ = [
 
 
 def _mathlib_key(directory: str | None) -> str | None:
-    """Cache key ``<toolchain>+mathlib@<revision>`` for a Mathlib project, or ``None``."""
-    if directory is None:
-        return None
-    version = mathlib_mode.toolchain(directory)
-    revision = mathlib_mode.revision(directory)
-    return f"{version}+mathlib@{revision}" if version and revision else None
+    """The key of a Mathlib project's answers (:func:`lanky.mathlib.build_key`), or ``None``."""
+    return None if directory is None else mathlib_mode.build_key(directory)
+
+
+def _judge() -> str:
+    """A digest of the code that says whether Lean's answer is a proof.
+
+    The cache keeps that verdict, and not what Lean said. So a correction to the audit
+    has to leave behind the verdicts given before it.
+    """
+    digest = hashlib.sha256()
+    here = Path(__file__)
+    for path in (Path(audit.__file__), here, here.with_name("session.py")):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+#: Read once, with the code it is the digest of.
+_JUDGE = _judge()
 
 
 _DECLARED = "\x00"
@@ -77,7 +92,7 @@ class ProofCache:
     def _path(self, version: str | None, source: str) -> str | None:
         if not self.directory:
             return None
-        key = hashlib.sha256(f"{version}\n{source}".encode()).hexdigest()
+        key = hashlib.sha256(f"{_JUDGE}\n{version}\n{source}".encode()).hexdigest()
         return os.path.join(self.directory, key[:2], f"{key}.json")
 
     def _read_json(self, version: str | None, text: str) -> dict | None:
@@ -132,7 +147,7 @@ class ProofCache:
         )
 
     def key(self, version: str | None, source: str) -> str | None:
-        """Cache file path for ``source`` under ``version``, or ``None``."""
+        """Where the answer to ``source`` under ``version`` is kept, or ``None``."""
         kept = _kept_under(source)
         return None if kept is None else self._path(version, kept[0])
 
@@ -148,7 +163,7 @@ class ProofCache:
         detail = str(record.get("detail", ""))
         if name is not None:
             detail = detail.replace(_DECLARED, audited(source)[0])
-        return bool(record.get("closed")), detail
+        return record.get("closed") is True, detail
 
     def put(self, version: str | None, source: str, closed: bool, detail: str) -> None:
         """Store Lean's answer for ``source`` under ``version``."""
