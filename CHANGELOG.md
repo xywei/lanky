@@ -6,26 +6,37 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.20.0] - 2027-01-02
+
 ### Added
 
 - **`lanky check --teeth FILE`** says which claims would also hold of a wrong function
-  (#341). It makes small changes to the functions a claim calls, such as a bound off
+  (#341, #347). It makes small changes to the functions a claim calls, such as a bound off
   by one or a term dropped, and checks the claims again under each. A claim that rejects
   none has no teeth, and a change no claim rejects is listed. `--budget` and `--seed`
   choose the changes, and `--strict` fails on a claim without teeth. From Python,
   `lanky.teeth.check_teeth(path)`. See `docs/teeth.md`.
 - **A step left open says what it needs.** `by(...)` in a written proof makes
   `lanky check` print the goal at that line, the facts known there by name and a line
-  to paste, with or without Lean (#344).
+  to paste, with or without Lean (#344, #345).
 - **`lanky check --only PREFIX`** checks the claims whose name starts with `PREFIX` and
-  the claims they use, and names what it left out (#344).
+  the claims they use, and names what it left out (#344, #345).
 - **`lanky check --report json`** prints the seconds and the budget each checker used on
-  each claim (#344).
-- **`LANKY_LEAN_HEARTBEATS`** sets how much work Lean may do on one attempt (#344).
-- **A skill for coding agents** (`skills/idiomatic-lanky`, #348): how to state a claim,
+  each claim (#344, #345).
+- **`LANKY_LEAN_HEARTBEATS`** sets how much work Lean may do on one attempt (#344, #345).
+- **A skill for coding agents** (`skills/idiomatic-lanky`, #348, #349): how to state a claim,
   check it, show that it has teeth, prove it, and read a failed check. The tests
   run its examples and compare what it shows with what `lanky check` prints. It
   is in the source distribution and not in the wheel.
+- **DAG/CSE-aware E-graph cost model & expanded cancellation rules (`lanky.egraph`)** (#350):
+  - Exported `CseCostModel` for shared-subexpression-aware DAG extraction.
+  - Expanded `CANCELLATION_RULES` with bidirectional `expm1_sub`, `log1p_one_plus`,
+    `diff_of_squares_pow_sub`, and `one_minus_cos_sub`, plus squared-difference and
+    norm-squared cancellation rules (`sq_sub_expand_cancel`, `sq_sub_mid_cancel`,
+    `sq_sub_mul_cancel`, `norm_sq_sub`).
+- **Batch Lean 4 replay and obligation proving (`lanky.backends.lean`)** (#350):
+  - Added `replay_certificates_in_lean()` (reusing a single `LeanSession` per dialect)
+    and `LeanOracle.prove_obligations()`.
 
 ### Changed
 
@@ -34,14 +45,35 @@ All notable changes to lanky are recorded here. The format follows
   five times as long as before: `LANKY_LEAN_TIMEOUT` is 300, `LANKY_LEAN_BUDGET` 600 and
   `LANKY_LEAN_VACUITY_BUDGET` 150. What one of them stopped, or a limit of seconds of
   SymPy, Maxima or the check of a claim's reading, is labelled
-  `timed out (machine-dependent)` (#344).
+  `timed out (machine-dependent)` (#344, #345).
 - **A file with an open step fails its check**: `lanky check` exits with status 1 where
   a proof has a `by(...)`, also when Lanky proved the claim without that proof, and
-  `--strict` names the claim (#344).
+  `--strict` names the claim (#344, #345).
+- **E-graph saturation & extraction speedups (2.5x–1,000x faster)** (#350):
+  - C-tuple `_hashcons` with zero `ENode` allocation on hits, pre-classified non-recursive
+    binary/nested-binary matchers, incremental `_dirty_ancestors` filtering, arity-specialized
+    pattern instantiation, and precomputed `OpCostModel._op_table`.
+  - Memoized `expr_of` and `_witness_tree_of_tid` (`O(|DAG|)` instead of `O(2^d)` — >1,000x
+    faster on deep DAGs) and reverse-adjacency min-heap Dijkstra `_compute_best_nodes`
+    (`O(|E| log |V|)` with deterministic earliest-`witness_tid` tie-breaking — 6.3x faster
+    extraction, 2.5x faster overall).
+- **Modular `< 1,000 LOC` architecture & zero import cycles** (#350):
+  - Decomposed all remaining `>= 1,000 LOC` source modules (22 -> 0 across `src/lanky/**/*.py`),
+    enforced by `MONOLITH_LOC_LIMIT = 1000` and an AST Tarjan SCC ratchet verifying 0 top-level
+    import cycles, while preserving 100% public/internal facade compatibility and zero eager
+    heavy imports.
+- **Lean subprocess probe caching & richer diagnostics** (#350):
+  - Cached `_lean_on_path_version()` and `_elan_versions()` probes in
+    `lanky.backends.lean.session` (reused in `witness._verify_via_cli`).
+  - Enriched single-line `unsolved goals` diagnostics in `LeanSession.answer_with_audit`
+    with the failing goal (`⊢ ...`).
+- **Documentation polish** (#350): updated `docs/egraph.md` (`CseCostModel`,
+  `replay_certificates_in_lean`, accurate `lemma_ref` names), wired `docs/teeth.md` into
+  `README.md`, and refreshed `docs/source-map.md`.
 
 ### Fixed
 
-- **A kept answer stands only for what it was given to** (#342):
+- **A kept answer stands only for what it was given to** (#342, #346):
   - `lanky check` compiles your files from their text. Python could take its old compiled
     copy after a quick edit that kept the length, and the check was then of the old text.
   - A file that is edited while it is checked gets no answer, and neither does one that
@@ -52,6 +84,16 @@ All notable changes to lanky are recorded here. The format follows
   - A change to the code that audits Lean's answers leaves the kept ones behind. So every
     answer kept before this version is asked again, once.
   - `docs/trust-boundary.md` says what this covers and what it does not.
+- **ABA-safe internal caches** (#350): eliminated long-lived `id()` cache keys across `Term`
+  evaluation (moved to per-`Term` `_eval_cache` slot), `lanky.intervals.core` (monotonic
+  `_uid` slot on `Interval` and `ComplexValue`), and `lanky.backends.lean._lower_scope`
+  (`WeakKeyDictionary` + strategy identity check).
+- **E-graph & Lean replay soundness fixes** (#350):
+  - Fixed backward `const_fold` proof-step replay in `replay_proof()`.
+  - Penalized negative numeric constants in `CancellationCostModel.local_cost` so
+    `1 + (-1)*cos(x)` cannot bypass `sub_cost`.
+  - Hardened Mathlib `sqrt`-rationalization replay in `lanky.backends.lean._replay_cancellation`
+    against commuted square-root arguments.
 
 ## [0.19.0] - 2026-12-30
 
