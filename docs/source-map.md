@@ -18,8 +18,9 @@ A map of the repository for someone about to change it. See
 | a claim's reading, checked by running its annotations again at drawn values | `src/lanky/faithful/` |
 | where the readings still differ: division by zero, `log`, `sqrt` | `src/lanky/semantics.py` |
 | lossless native symbolic AST (`TermIR`), evaluation, and pretty-printing | `src/lanky/ir/` |
+| pure-Python symbolic differentiation (`diff`, `grad`, `jacobian`, `hessian`, `laplacian`) and multivariate Taylor expansion (`taylor_expand`, `verify_taylor_identity`) | `src/lanky/calculus/` |
 | outward-rounded rational interval arithmetic and IEEE-754 `FloatFormatCert` (`f16`/`bf16`/`f32`/`f64`, FTZ) | `src/lanky/intervals/` |
-| proof-carrying E-graph saturation (`RING_RULES`, `HORNER_RULES`, `FMA_RULES`, `CANCELLATION_RULES`) | `src/lanky/egraph/` |
+| proof-carrying E-graph saturation (`RING_RULES`, `HORNER_RULES`, `FMA_RULES`, `CANCELLATION_RULES`, `RECURRENCE_RULES`, domain guards) | `src/lanky/egraph/` |
 | lazy bidirectional interop with `pymbolic` and pure-Python `Maxima` | `src/lanky/interop/` |
 | lazy domain-pack namespace (`lanky.libraries.hpc`, `.known`, `.algebra`, `.series_bounds`) | `src/lanky/libraries/` |
 | the Lean printer, core Lean's dialect and Mathlib's | `src/lanky/lean.py`, `src/lanky/backends/lean/` |

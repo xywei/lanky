@@ -14,6 +14,7 @@ from lanky.backends.lean.printer_statements import _lean_name, _refuse_free_name
 from lanky.ir.nodes import (
     Abs,
     Add,
+    Call,
     Comparison,
     Elementary,
     Forall,
@@ -21,6 +22,7 @@ from lanky.ir.nodes import (
     LogicalNot,
     LogicalOr,
     OpaqueCall,
+    OpaqueFunction,
     Power,
     Product,
     Quotient,
@@ -34,6 +36,45 @@ from lanky.proof_ir.lower import obligation_to_term
 from lanky.proof_ir.types import Certificate, Discharge, IntervalCert, Obligation, RoundingCert
 
 DialectKind = Literal["core-int", "core-rat", "mathlib-real"]
+
+_MATHLIB_REAL_UNARY = frozenset({"sin", "cos", "tan", "sinh", "cosh", "tanh"})
+_MATHLIB_UNARY_SYMBOLS: dict[str, OpaqueFunction] = {}
+
+
+def _mathlib_unary_symbol(name: str) -> OpaqueFunction:
+    sym = _MATHLIB_UNARY_SYMBOLS.get(name)
+    if sym is None:
+        from lanky.prelude import Fn, Real
+
+        sym = OpaqueFunction(
+            name=name,
+            signature=Fn[Real, Real],
+            evaluator=None,
+            sympy_name=name,
+            lean_name=f"Real.{name}",
+        )
+        _MATHLIB_UNARY_SYMBOLS[name] = sym
+    return sym
+
+
+def _lift_mathlib_unary_calls(expr: Any) -> Any:
+    """Lift ``Call(Var('cosh'|'sinh'|...), (u,))`` into Lean-named ``OpaqueCall`` nodes."""
+    if not isinstance(expr, Term):
+        return expr
+    if (
+        isinstance(expr, Call)
+        and isinstance(expr.function, Var)
+        and expr.function.name in _MATHLIB_REAL_UNARY
+        and len(expr.parameters) == 1
+    ):
+        arg = _lift_mathlib_unary_calls(expr.parameters[0])
+        return OpaqueCall(_mathlib_unary_symbol(expr.function.name), (arg,))
+    old_kids = expr.children()
+    new_kids = tuple(_lift_mathlib_unary_calls(c) for c in old_kids)
+    if all(a is b for a, b in zip(old_kids, new_kids, strict=True)):
+        return expr
+    return expr.with_children(new_kids)
+
 
 _LEAN_REL = {
     "==": "=",
@@ -267,14 +308,33 @@ def _render_term_dialect(expr: Any, dialect_kind: DialectKind) -> str:
             return "Real.pi"
     if isinstance(expr, OpaqueCall) and len(expr.arguments) == 1:
         lean_name = getattr(expr.symbol, "lean_name", None)
-        if expr.symbol.name in ("sin", "cos") or lean_name in ("Real.sin", "Real.cos"):
+        if expr.symbol.name in _MATHLIB_REAL_UNARY or lean_name in (
+            "Real.sin",
+            "Real.cos",
+            "Real.tan",
+            "Real.sinh",
+            "Real.cosh",
+            "Real.tanh",
+        ):
             if dialect_kind != "mathlib-real":
                 raise UnsupportedTerm(
-                    f"trigonometric function {expr.symbol.name!r} requires Mathlib dialect"
+                    f"trigonometric/hyperbolic function {expr.symbol.name!r} requires Mathlib"
                 )
             inner = _render_term_dialect(expr.arguments[0], dialect_kind)
             fn_lean = lean_name or f"Real.{expr.symbol.name}"
             return f"({fn_lean} {inner})"
+    if (
+        isinstance(expr, Call)
+        and isinstance(expr.function, Var)
+        and expr.function.name in _MATHLIB_REAL_UNARY
+        and len(expr.parameters) == 1
+    ):
+        if dialect_kind != "mathlib-real":
+            raise UnsupportedTerm(
+                f"trigonometric/hyperbolic function {expr.function.name!r} requires Mathlib"
+            )
+        inner = _render_term_dialect(expr.parameters[0], dialect_kind)
+        return f"(Real.{expr.function.name} {inner})"
     if isinstance(expr, Subscript):
         agg = _render_term_dialect(expr.aggregate, dialect_kind)
         if isinstance(expr.index, tuple):
@@ -346,6 +406,8 @@ def _build_theorem_header(
     raw_name = theorem_name or obligation.id or "lanky_replay"
     lean_name = _lean_name(raw_name)
     term = obligation_to_term(obligation)
+    if dialect_kind == "mathlib-real":
+        term = _lift_mathlib_unary_calls(term)
     _refuse_free_names(term)
 
     if dialect_kind != "core-rat":

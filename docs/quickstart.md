@@ -220,7 +220,8 @@ the rest of the notation.
 | [API cheatsheet & runnable recipes](cheatsheet.md) | Quick decision table, copy-pasteable recipes (`TermIR`, `Interval`, cancellation synthesis, `FloatFormatCert`, `ErrorBudgetCert`, Lean replay, interop, `ProofStatus` lattice, `ScheduleOrderObligation`, stateful `RankInvarianceObligation`), and trust boundary at a glance. |
 | [Trust boundary & Lean proof replay](trust-boundary.md) | De Bruijn / LCF trust layers, absorbing-`REFUTED` lattice, sealed `LeanProofWitness`, and `core-rat` / `mathlib-real` replay. |
 | [Counterexample diagnosis & cancellation synthesis](diagnose.md) | Boundary fuzzing, delta shrinking, arithmetic safety, `CancellationAudit`, and `synthesize_safe_piecewise` (`GuardedIf`/`GuardedBranch`). |
-| [Proof-carrying E-graph engine](egraph.md) | Equality saturation, `RING_RULES` / `HORNER_RULES` / `FMA_RULES` / `CANCELLATION_RULES`, and replayable rewrite proofs. |
+| [Proof-carrying E-graph engine](egraph.md) | Equality saturation, `RING_RULES` / `HORNER_RULES` / `FMA_RULES` / `CANCELLATION_RULES` / `RECURRENCE_RULES`, and replayable rewrite proofs. |
+| [Symbolic calculus & Taylor expansion](calculus.md) | Exact symbolic `diff`, `grad`, `jacobian`, `hessian`, `laplacian`, multivariate `taylor_expand`, and E-graph/Lean identity verification. |
 | [HPC indexing, octrees & distributed invariants](hpc.md) | Core-Lean HPC lemmas, `certify_csr_disjoint_writes`, `ScheduleOrderObligation`, and stateful `RankInvarianceObligation`. |
 | [Check a file and read the result](check.md) | Every word `lanky check` prints, how a statement's arithmetic is read, and how your annotations are checked. |
 | [Can your claim fail?](teeth.md) | `lanky check --teeth`: change the functions a claim is about, and see whether it notices. |

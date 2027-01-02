@@ -170,8 +170,13 @@ SPLIT_SUBMODULES: tuple[str, ...] = (
     "lanky.egraph._extract",
     "lanky.egraph.engine",
     "lanky.egraph.rules",
+    "lanky.egraph._domain_guards",
     "lanky.egraph.cancellation",
     "lanky.egraph",
+    "lanky.calculus._simplify",
+    "lanky.calculus.diff",
+    "lanky.calculus.taylor",
+    "lanky.calculus",
     "lanky.diagnose.core",
     "lanky.diagnose.shrink",
     "lanky.diagnose.fuzz",
@@ -357,7 +362,7 @@ def test_egraph_diagnose_intervals_testing_facade_identity(
         (
             "import lanky.egraph.types, lanky.egraph.interop, lanky.egraph._ematch, "
             "lanky.egraph._extract, lanky.egraph.engine, lanky.egraph.rules, "
-            "lanky.egraph.cancellation, lanky.egraph",
+            "lanky.egraph._domain_guards, lanky.egraph.cancellation, lanky.egraph",
             (
                 "pymbolic",
                 "numpy",

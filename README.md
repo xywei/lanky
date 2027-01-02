@@ -188,6 +188,7 @@ values, and the proof depends on that reading.
 | Understand the trust boundary, `LeanProofWitness` & Lean replay | [Trust boundary](https://github.com/xywei/lanky/blob/main/docs/trust-boundary.md) |
 | Diagnose counterexamples & synthesize cancellation-free branches | [Diagnosis & synthesis](https://github.com/xywei/lanky/blob/main/docs/diagnose.md) |
 | Rewrite expressions with proof-carrying E-graphs | [Proof-carrying E-graph](https://github.com/xywei/lanky/blob/main/docs/egraph.md) |
+| Differentiate terms & expand multivariate Taylor series | [Symbolic calculus & Taylor](https://github.com/xywei/lanky/blob/main/docs/calculus.md) |
 | Use HPC index, schedule & MPI rank-invariance tools | [HPC & distributed lemmas](https://github.com/xywei/lanky/blob/main/docs/hpc.md) |
 | Inspect Lean proofs & Mathlib worked examples | [Proofs checked by Lean](https://github.com/xywei/lanky/blob/main/docs/lean.md) |
 | Use facts that Lanky already knows | [What Lanky knows](https://github.com/xywei/lanky/blob/main/docs/known.md) |

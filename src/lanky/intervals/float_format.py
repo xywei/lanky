@@ -26,7 +26,7 @@ from lanky.intervals.core import (
     _enclosure,
     _rational,
 )
-from lanky.intervals.elem import _cos_sin, exp_value, log_value, power, sqrt_value
+from lanky.intervals.elem import _cos_sin, atan2_value, exp_value, log_value, power, sqrt_value
 from lanky.ir.errors import Undecided, UndefinedValue
 from lanky.ir.nodes import (
     Abs,
@@ -210,6 +210,22 @@ def _eval_call_interval(fn_name: str, args: Sequence[Any]) -> Any:
         return _cos_sin(args[0])[0]
     if fn_name == "sin" and len(args) == 1:
         return _cos_sin(args[0])[1]
+    if fn_name == "tan" and len(args) == 1:
+        c, s = _cos_sin(args[0])
+        return s / c
+    if fn_name == "sinh" and len(args) == 1:
+        return (exp_value(args[0]) - exp_value(-args[0])) / Fraction(2)
+    if fn_name == "cosh" and len(args) == 1:
+        return (exp_value(args[0]) + exp_value(-args[0])) / Fraction(2)
+    if fn_name == "tanh" and len(args) == 1:
+        ep, em = exp_value(args[0]), exp_value(-args[0])
+        return (ep - em) / (ep + em)
+    if fn_name == "hypot" and len(args) == 2:
+        return sqrt_value(args[0] * args[0] + args[1] * args[1])
+    if fn_name == "atan2" and len(args) == 2:
+        return atan2_value(args[0], args[1])
+    if fn_name == "atan" and len(args) == 1:
+        return atan2_value(args[0], Fraction(1))
     if fn_name == "fma" and len(args) == 3:
         return args[0] * args[1] + args[2]
     raise ValueError(f"unsupported function call in interval evaluator: {fn_name!r}")

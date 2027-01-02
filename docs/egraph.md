@@ -38,7 +38,8 @@ with `lanky.terms` and exact polynomial verification through
 | `RING_RULES` | Commutative ring identities, associativity, commutativity, negation, and distributivity | `ring.add_comm`, `ring.mul_assoc`, `ring.mul_distrib_left`, `ring.sub_self` |
 | `HORNER_RULES` | Polynomial Horner factoring and small-integer power lowering | `poly.horner_step`, `poly.pow_two`, `poly.pow_three` |
 | `FMA_RULES` | Fused multiply-add grouping and expansion (`a * b + c <-> fma(a, b, c)`) | `ring.fma_group`, `ring.fma_group_comm` |
-| `CANCELLATION_RULES` | Cancellation-avoiding identities (`a^2 - b^2 <-> (a-b)*(a+b)`, `expm1`, `log1p`, `sqrt(a+b)-sqrt(a)`, `1 - cos(x) <-> 2*sin(x/2)^2`, `a^2 + b^2 - 2*a*b <-> (a-b)^2`, `|x-y|^2`, reciprocal differences) | `ring.diff_of_squares`, `real.expm1_def`, `trig.one_minus_cos_half_angle`, `ring.sq_sub`, `real.norm_sq_sub` |
+| `CANCELLATION_RULES` | Cancellation-avoiding identities (`a^2 - b^2 <-> (a-b)*(a+b)`, `expm1`, `log1p`, guarded `sqrt(a) - sqrt(b) <-> (a-b)/(sqrt(a)+sqrt(b))`, `1 - cos(x) <-> 2*sin(x/2)^2`, `cosh(x) - 1 <-> 2*sinh(x/2)^2`, `1 - cos(x)^2 -> sin(x)^2`, `hypot`, `atan2`, `|x-y|^2`, reciprocal differences) | `ring.diff_of_squares`, `real.expm1_def`, `trig.one_minus_cos_half_angle`, `hyp.cosh_minus_one_half_angle`, `real.hypot_def`, `real.sqrt_diff_rationalize` |
+| `RECURRENCE_RULES` | Trigonometric/hyperbolic double-angle and polynomial/telescoping step recurrences | `trig.cos_double_angle`, `hyp.cosh_double_angle`, `poly.diff_sq_step`, `field.telescoping_inv` |
 
 ## Example
 

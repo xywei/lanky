@@ -150,6 +150,64 @@ FMA_RULES: tuple[RewriteRule, ...] = (
     ),
 )
 
+_cos_x = PatNode("call", (_x,), "cos")
+_sin_x = PatNode("call", (_x,), "sin")
+_cosh_x = PatNode("call", (_x,), "cosh")
+_sinh_x = PatNode("call", (_x,), "sinh")
+
+#: Verified trigonometric/hyperbolic double-angle and polynomial/telescoping recurrence rules.
+RECURRENCE_RULES: tuple[RewriteRule, ...] = (
+    RewriteRule(
+        "cos_double_angle",
+        PatNode("call", (_as_pattern(2) * _x,), "cos"),
+        _as_pattern(2) * (_cos_x**2) - 1,
+        lemma_ref="trig.cos_double_angle",
+        bidirectional=True,
+    ),
+    RewriteRule(
+        "sin_double_angle",
+        PatNode("call", (_as_pattern(2) * _x,), "sin"),
+        (_as_pattern(2) * _sin_x) * _cos_x,
+        lemma_ref="trig.sin_double_angle",
+        bidirectional=True,
+    ),
+    RewriteRule(
+        "cosh_double_angle",
+        PatNode("call", (_as_pattern(2) * _x,), "cosh"),
+        _as_pattern(2) * (_cosh_x**2) - 1,
+        lemma_ref="hyp.cosh_double_angle",
+        bidirectional=True,
+    ),
+    RewriteRule(
+        "sinh_double_angle",
+        PatNode("call", (_as_pattern(2) * _x,), "sinh"),
+        (_as_pattern(2) * _sinh_x) * _cosh_x,
+        lemma_ref="hyp.sinh_double_angle",
+        bidirectional=True,
+    ),
+    RewriteRule(
+        "diff_sq_step",
+        ((_a + 1) ** 2) - (_a**2),
+        _as_pattern(2) * _a + 1,
+        lemma_ref="poly.diff_sq_step",
+        bidirectional=True,
+    ),
+    RewriteRule(
+        "diff_cube_step",
+        ((_a + 1) ** 3) - (_a**3),
+        (_as_pattern(3) * (_a**2) + _as_pattern(3) * _a) + 1,
+        lemma_ref="poly.diff_cube_step",
+        bidirectional=True,
+    ),
+    RewriteRule(
+        "telescoping_inv_step",
+        _as_pattern(1) / (_a * (_a + 1)),
+        (_as_pattern(1) / _a) - (_as_pattern(1) / (_a + 1)),
+        lemma_ref="field.telescoping_inv",
+        bidirectional=True,
+    ),
+)
+
 
 def _dedup_rules(*packs: Sequence[RewriteRule]) -> tuple[RewriteRule, ...]:
     seen: set[tuple[Pattern, Pattern, bool]] = set()

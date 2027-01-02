@@ -821,6 +821,18 @@ def replay_proof_ir(
             session=session,
             timeout=timeout,
         )
+    if cls_name == "TaylorIdentityResult":
+        if cert_or_obj.status == "refuted":
+            return cert_or_obj.certificate
+        return replay_certificate_in_lean(
+            cert_or_obj.certificate,
+            cert_or_obj.obligation,
+            check_in_lean=check_in_lean,
+            theorem_name=theorem_name,
+            mathlib=mathlib,
+            session=session,
+            timeout=timeout,
+        )
     if cls_name in ("PiecewiseSynthesisResult", "PiecewiseSafeTerm", "PiecewiseProofBundle"):
         return replay_piecewise_synth_in_lean(
             cert_or_obj,
