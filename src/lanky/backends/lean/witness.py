@@ -185,11 +185,18 @@ def _verify_via_cli(
     if not names:
         return None, "Lean source missing '#print axioms _root_.<name>' audit lines", True
 
-    ver_proc = subprocess.run(
-        [lean_bin, "--version"], capture_output=True, text=True, timeout=30, check=False
-    )
-    ver_match = re.search(r"(\d+\.\d+\.\d+(?:-\w+)?)", ver_proc.stdout)
-    lean_version = f"v{ver_match.group(1)}" if ver_match else "unknown"
+    from lanky.backends.lean.session import _LEAN_VERSION_CACHE
+
+    if lean_bin in _LEAN_VERSION_CACHE:
+        lean_version = _LEAN_VERSION_CACHE[lean_bin] or "unknown"
+    else:
+        ver_proc = subprocess.run(
+            [lean_bin, "--version"], capture_output=True, text=True, timeout=30, check=False
+        )
+        ver_match = re.search(r"(\d+\.\d+\.\d+(?:-\w+)?)", ver_proc.stdout)
+        resolved = f"v{ver_match.group(1)}" if ver_match else None
+        _LEAN_VERSION_CACHE[lean_bin] = resolved
+        lean_version = resolved or "unknown"
 
     with tempfile.TemporaryDirectory(prefix="lanky_tcb_") as tmpdir:
         lean_file = Path(tmpdir) / "cert.lean"

@@ -2,18 +2,37 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import numbers
 from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
+from lanky.intervals._arith import (  # noqa: F401
+    _F0,
+    _F1,
+    _FROM_COPRIME,
+    _OBJ_NEW,
+    _SMALL_FRAC,
+    AGREEMENT,
+    PRECISION,
+    _add_round,
+    _div_round,
+    _dyadic,
+    _int_frac,
+    _make_frac,
+    _mul_round,
+    _power_bound,
+    _product,
+    _round,
+    _round_ratio,
+    _sub_round,
+)
 from lanky.ir.errors import Undecided, UnorderedComplex
 
 #: Significant bits for outward endpoint rounding (cheap yet far above draw needs).
-PRECISION = 128
 #: Agreement bits required for overlapping enclosures to count as evidence (:func:`agree`).
-AGREEMENT = 64
 #: Max argument magnitude enclosed for ``exp`` / trig; larger arguments stay undecided.
 EXP_LIMIT = 2**14
 #: Extra series guard bits beyond :data:`PRECISION` absorbed before outward rounding.
@@ -23,67 +42,18 @@ _GUARD = 20
 # {{{ rounding
 
 
-_OBJ_NEW = object.__new__
 
 
-def _make_frac(num: int, den: int) -> Fraction:
-    f = _OBJ_NEW(Fraction)
-    f._numerator = num
-    f._denominator = den
-    return f
 
 
-_FROM_COPRIME = _make_frac if hasattr(Fraction(1, 2), "_numerator") else getattr(
-    Fraction, "_from_coprime_ints", Fraction
-)
-_F0 = _FROM_COPRIME(0, 1)
-_F1 = _FROM_COPRIME(1, 1)
-_SMALL_FRAC: dict[int, Fraction] = {k: _FROM_COPRIME(k, 1) for k in range(-64, 65)}
 
 
-def _int_frac(n: int) -> Fraction:
-    return _SMALL_FRAC.get(n) or _FROM_COPRIME(n, 1)
 
 
-def _dyadic(mantissa: int, shift: int) -> Fraction:
-    """``mantissa / 2**shift`` reduced via trailing-zero bit-shift (no GCD)."""
-    if mantissa == 0:
-        return _F0
-    if shift <= 0:
-        return _FROM_COPRIME(mantissa << -shift, 1)
-    tz = (mantissa & -mantissa).bit_length() - 1
-    if tz >= shift:
-        return _FROM_COPRIME(mantissa >> shift, 1)
-    return _FROM_COPRIME(mantissa >> tz, 1 << (shift - tz))
 
 
-def _round_ratio(num: int, den: int, up: bool, bits: int = PRECISION) -> Fraction:
-    """Round ``num / den`` (``den > 0``) outward to ``bits`` significant bits without GCD."""
-    if num == 0:
-        return _F0
-    if den == 1:
-        return _FROM_COPRIME(num, 1)
-    if (den & (den - 1)) == 0:
-        s = den.bit_length() - 1
-        drop = num.bit_length() - bits
-        if drop <= 0:
-            return _dyadic(num, s)
-        m = -((-num) >> drop) if up else (num >> drop)
-        return _dyadic(m, s - drop)
-    shift = bits - (num.bit_length() - den.bit_length())
-    if up:
-        m = -((-num << shift) // den) if shift >= 0 else -(-num // (den << -shift))
-    else:
-        m = (num << shift) // den if shift >= 0 else num // (den << -shift)
-    return _dyadic(m, shift)
 
 
-def _round(q: Fraction, up: bool, bits: int = PRECISION) -> Fraction:
-    """Round ``q`` outward to ``bits`` significant bits (up when ``up``, else down)."""
-    num, den = q._numerator, q._denominator
-    if num.bit_length() + den.bit_length() <= 2 * bits + 2:
-        return q
-    return _round_ratio(num, den, up, bits)
 
 
 def describe(q: Any, spec: str = "") -> str:
@@ -273,20 +243,23 @@ def _enclosure(lo: Fraction, hi: Fraction, bits: int = PRECISION) -> Fraction | 
 _RESULTS: dict[tuple[Any, ...], tuple[Any, tuple[Any, ...]]] = {}
 _RESULTS_KEPT = 1 << 14
 _COMMUTATIVE = frozenset(("+", "*"))
+_INTERVAL_UID = itertools.count(1).__next__
 
 
 def _identity(value: Any) -> tuple[Any, ...]:
     cls = type(value)
     if cls is Interval:
-        return (0, id(value))
+        return (0, value._uid)
     if cls is Fraction:
         return (1, value.numerator, value.denominator)
     if cls is int:
         return (1, value, 1)
     if isinstance(value, Interval):
-        return (0, id(value))
+        return (0, value._uid)
+    if isinstance(value, ComplexValue):
+        return (3, value._uid)
     q = _rational(value)
-    return (1, q.numerator, q.denominator) if q is not None else (2, id(value))
+    return (1, q.numerator, q.denominator) if q is not None else (2, value)
 
 
 def _key2(operation: str, a: Any, b: Any) -> tuple[Any, ...]:
@@ -335,30 +308,12 @@ def _negates(a: Interval, b: Interval) -> bool:
     return found is not None and found[0] is b
 
 
-def _add_round(a: Fraction, b: Fraction, up: bool) -> Fraction:
-    an, ad, bn, bd = a._numerator, a._denominator, b._numerator, b._denominator
-    if ad == bd:
-        return _round_ratio(an + bn, ad, up)
-    return _round_ratio(an * bd + bn * ad, ad * bd, up)
 
 
-def _sub_round(a: Fraction, b: Fraction, up: bool) -> Fraction:
-    an, ad, bn, bd = a._numerator, a._denominator, b._numerator, b._denominator
-    if ad == bd:
-        return _round_ratio(an - bn, ad, up)
-    return _round_ratio(an * bd - bn * ad, ad * bd, up)
 
 
-def _mul_round(a: Fraction, b: Fraction, up: bool) -> Fraction:
-    return _round_ratio(a._numerator * b._numerator, a._denominator * b._denominator, up)
 
 
-def _div_round(a: Fraction, b: Fraction, up: bool) -> Fraction:
-    num = a._numerator * b._denominator
-    den = a._denominator * b._numerator
-    if den < 0:
-        num, den = -num, -den
-    return _round_ratio(num, den, up)
 
 
 def _enclosure_raw(lo: Fraction, hi: Fraction) -> Fraction | Interval:
@@ -367,6 +322,7 @@ def _enclosure_raw(lo: Fraction, hi: Fraction) -> Fraction | Interval:
     obj = _OBJ_NEW(Interval)
     obj.lo = lo
     obj.hi = hi
+    obj._uid = _INTERVAL_UID()
     return obj
 
 
@@ -403,32 +359,6 @@ def _enclosure_div(a0: Fraction, a1: Fraction, b0: Fraction, b1: Fraction) -> Fr
     return _enclosure(*_quotient((a0, a1), (b0, b1)))
 
 
-def _product(
-    a: tuple[Fraction, Fraction], b: tuple[Fraction, Fraction]
-) -> tuple[Fraction, Fraction]:
-    """The endpoints of the product of two enclosures."""
-    a0, a1 = a
-    b0, b1 = b
-    if a0.numerator >= 0 and b0.numerator >= 0:
-        return a0 * b0, a1 * b1
-    if a1.numerator <= 0 and b1.numerator <= 0:
-        return a1 * b1, a0 * b0
-    if a0.numerator >= 0 and b1.numerator <= 0:
-        return a1 * b0, a0 * b1
-    if a1.numerator <= 0 and b0.numerator >= 0:
-        return a0 * b1, a1 * b0
-    c0, c1, c2, c3 = a0 * b0, a0 * b1, a1 * b0, a1 * b1
-    lo = c0 if c0 < c1 else c1
-    if c2 < lo:
-        lo = c2
-    if c3 < lo:
-        lo = c3
-    hi = c0 if c0 > c1 else c1
-    if c2 > hi:
-        hi = c2
-    if c3 > hi:
-        hi = c3
-    return lo, hi
 
 
 def _quotient(
@@ -450,18 +380,6 @@ def _quotient(
     return _product(a, (rhi, rlo))
 
 
-def _power_bound(q: Fraction, k: int, up: bool) -> Fraction:
-    """A bound on ``q ** k`` for ``k >= 1``: from above when ``up``, from below otherwise."""
-    if q < 0 and k % 2:
-        return -_power_bound(-q, k, not up)
-    base, result = abs(q), Fraction(1)
-    while True:
-        if k & 1:
-            result = _round(result * base, up)
-        k >>= 1
-        if not k:
-            return result
-        base = _round(base * base, up)
 
 
 def _integer_power(bounds: tuple[Fraction, Fraction], k: int) -> Fraction | Interval:
@@ -504,13 +422,14 @@ class Interval:
     Trust / Evidence: ``interval-proved``; upgrade to ``lean-proved`` via ``replay_proof_ir``.
     """
 
-    __slots__ = ("hi", "lo")
+    __slots__ = ("_uid", "hi", "lo")
 
     def __init__(self, lo: Fraction, hi: Fraction) -> None:
         if lo.numerator * hi.denominator >= hi.numerator * lo.denominator:
             raise ValueError(f"an enclosure needs lo < hi, not [{lo}, {hi}]")
         self.lo = lo
         self.hi = hi
+        self._uid = _INTERVAL_UID()
 
     # {{{ arithmetic
 
@@ -521,7 +440,7 @@ class Interval:
         """Enclose ``self + other``: ``self`` plus ``0`` is itself, and plus ``-self`` is ``0``."""
         ot = type(other)
         if ot is Interval:
-            a, b_id = id(self), id(other)
+            a, b_id = self._uid, other._uid
             key: tuple[Any, ...] = (
                 ("+", (0, a), (0, b_id)) if a <= b_id else ("+", (0, b_id), (0, a))
             )
@@ -537,7 +456,7 @@ class Interval:
         if ot is int:
             if other == 0:
                 return self
-            key = ("+", (0, id(self)), (1, other, 1))
+            key = ("+", (0, self._uid), (1, other, 1))
             found = _RESULTS.get(key)
             if found is not None:
                 return found[0]
@@ -592,7 +511,7 @@ class Interval:
         """Enclose ``self * other``: ``self`` times ``1`` is itself, times ``-1`` is ``-self``."""
         ot = type(other)
         if ot is Interval:
-            a, b_id = id(self), id(other)
+            a, b_id = self._uid, other._uid
             key: tuple[Any, ...] = (
                 ("*", (0, a), (0, b_id)) if a <= b_id else ("*", (0, b_id), (0, a))
             )
@@ -624,7 +543,7 @@ class Interval:
         if other is self and not self.lo._numerator <= 0 <= self.hi._numerator:
             return _F1
         if type(other) is Interval:
-            key: tuple[Any, ...] = ("/", (0, id(self)), (0, id(other)))
+            key: tuple[Any, ...] = ("/", (0, self._uid), (0, other._uid))
             found = _RESULTS.get(key)
             if found is not None:
                 return found[0]
@@ -755,11 +674,12 @@ class Interval:
 class ComplexValue:
     """A complex number with exact parts, or an enclosure of one."""
 
-    __slots__ = ("imag", "real")
+    __slots__ = ("_uid", "imag", "real")
 
     def __init__(self, real: Any, imag: Any) -> None:
         self.real = real
         self.imag = imag
+        self._uid = _INTERVAL_UID()
 
     def __add__(self, other: Any) -> Any:
         """``self + other``."""

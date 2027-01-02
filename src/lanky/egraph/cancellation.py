@@ -67,12 +67,13 @@ _sin_half_x = PatNode("call", (_x / _as_pattern(2),), "sin")
 
 #: Sound cancellation-avoiding rewrite rules carrying explicit mathematical ``lemma_ref``s.
 CANCELLATION_RULES: tuple[RewriteRule, ...] = (
-    # exp(x) - 1 -> expm1(x) (both sub and add-with-neg-one forms)
+    # exp(x) - 1 <-> expm1(x) (both sub and add-with-neg-one forms)
     RewriteRule(
         "expm1_sub",
         _exp_x - 1,
         _expm1_x,
         lemma_ref="real.expm1_def",
+        bidirectional=True,
     ),
     RewriteRule(
         "expm1_add_neg_one",
@@ -92,12 +93,13 @@ CANCELLATION_RULES: tuple[RewriteRule, ...] = (
         -_expm1_x,
         lemma_ref="real.neg_expm1_def",
     ),
-    # log(1 + x) -> log1p(x)
+    # log(1 + x) <-> log1p(x)
     RewriteRule(
         "log1p_one_plus",
         _log_1px,
         _log1p_x,
         lemma_ref="real.log1p_def",
+        bidirectional=True,
     ),
     RewriteRule(
         "log1p_plus_one",
@@ -105,12 +107,13 @@ CANCELLATION_RULES: tuple[RewriteRule, ...] = (
         _log1p_x,
         lemma_ref="real.log1p_def",
     ),
-    # Difference of squares: a**2 - b**2 -> (a - b) * (a + b)
+    # Difference of squares: a**2 - b**2 <-> (a - b) * (a + b)
     RewriteRule(
         "diff_of_squares_pow_sub",
         (_a**2) - (_b**2),
         (_a - _b) * (_a + _b),
         lemma_ref="ring.diff_of_squares",
+        bidirectional=True,
     ),
     RewriteRule(
         "diff_of_squares_pow_add_neg",
@@ -129,6 +132,34 @@ CANCELLATION_RULES: tuple[RewriteRule, ...] = (
         (_a * _a) + (-(_b * _b)),
         (_a - _b) * (_a + _b),
         lemma_ref="ring.diff_of_squares",
+    ),
+    # Squared-distance / binomial cancellation: a**2 + b**2 - 2*a*b <-> (a - b)**2
+    RewriteRule(
+        "sq_sub_expand_cancel",
+        ((_a**2) + (_b**2)) - ((_as_pattern(2) * _a) * _b),
+        (_a - _b) ** 2,
+        lemma_ref="ring.sq_sub",
+        bidirectional=True,
+    ),
+    RewriteRule(
+        "sq_sub_mid_cancel",
+        ((_a**2) - ((_as_pattern(2) * _a) * _b)) + (_b**2),
+        (_a - _b) ** 2,
+        lemma_ref="ring.sq_sub",
+    ),
+    RewriteRule(
+        "sq_sub_mul_cancel",
+        ((_a * _a) + (_b * _b)) - ((_as_pattern(2) * _a) * _b),
+        (_a - _b) ** 2,
+        lemma_ref="ring.sq_sub",
+    ),
+    RewriteRule(
+        "norm_sq_sub",
+        ((PatNode("abs", (_a,)) ** 2) + (PatNode("abs", (_b,)) ** 2))
+        - ((_as_pattern(2) * _a) * _b),
+        PatNode("abs", (_a - _b,)) ** 2,
+        lemma_ref="real.norm_sq_sub",
+        bidirectional=True,
     ),
     # Square-root rationalization: sqrt(a + b) - sqrt(a) -> b / (sqrt(a + b) + sqrt(a))
     RewriteRule(
@@ -167,12 +198,13 @@ CANCELLATION_RULES: tuple[RewriteRule, ...] = (
         (_a - _b) / (_sqrt_a + _sqrt_b),
         lemma_ref="real.sqrt_diff_rationalize",
     ),
-    # Half-angle trigonometry: 1 - cos(x) -> 2 * sin(x / 2)**2
+    # Half-angle trigonometry: 1 - cos(x) <-> 2 * sin(x / 2)**2
     RewriteRule(
         "one_minus_cos_sub",
         _as_pattern(1) - _cos_x,
         _as_pattern(2) * (_sin_half_x**2),
         lemma_ref="trig.one_minus_cos_half_angle",
+        bidirectional=True,
     ),
     RewriteRule(
         "one_minus_cos_add_neg",
@@ -230,9 +262,31 @@ CANCELLATION_RULES: tuple[RewriteRule, ...] = (
 class CancellationCostModel(OpCostModel):
     """Cost model favoring cancellation-free primitives (``expm1``, ``log1p``, factored forms)."""
 
+    sub_cost: float = 16.0
+    neg_cost: float = 16.0
+    div_cost: float = 4.0
+    pow_cost: float = 7.0
     expm1_cost: float = 1.5
     log1p_cost: float = 1.5
+    sin_cost: float = 1.5
     elementary_cost: float = 3.0
+
+    def local_cost(self, node: ENode) -> float:
+        if node.op == "call":
+            if node.value == "expm1":
+                return self.expm1_cost
+            if node.value == "log1p":
+                return self.log1p_cost
+            if node.value == "sin":
+                return self.sin_cost
+        elif node.op == "elementary":
+            return self.elementary_cost
+        elif node.op == "const":
+            val = node.value
+            if not isinstance(val, (bool, complex)) and val is not None and val < 0:
+                return self.neg_cost
+            return self.const_cost
+        return self.op_cost(node.op)
 
     def node_cost(
         self,
@@ -240,14 +294,7 @@ class CancellationCostModel(OpCostModel):
         child_costs: tuple[float, ...],
         child_depths: tuple[int, ...] = (),
     ) -> float:
-        if node.op == "call" and node.value == "expm1":
-            base = self.expm1_cost + sum(child_costs)
-        elif node.op == "call" and node.value == "log1p":
-            base = self.log1p_cost + sum(child_costs)
-        elif node.op == "elementary":
-            base = self.elementary_cost + sum(child_costs)
-        else:
-            base = self.op_cost(node.op) + sum(child_costs)
+        base = self.local_cost(node) + sum(child_costs)
         if self.depth_weight:
             depth = 0 if not child_depths else 1 + max(child_depths)
             base += self.depth_weight * depth

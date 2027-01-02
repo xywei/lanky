@@ -38,15 +38,12 @@ from lanky.ir.errors import (  # noqa: F401
 )
 from lanky.ir.eval import (  # noqa: F401
     _COMPARISONS,
-    _EXACT_COMPILED_CACHE,
     _POINT_COUNTER,
     _POLAR,
-    _SEEN_EVAL,
     _SUB_NODES,
     _UNSET,
     LankyEvaluationMapper,
     OpenPoint,
-    _cache_finalize,
     _compile_expr_body,
     _compile_logical,
     _compile_quantifier,

@@ -1,7 +1,8 @@
-"""Global <1,500 LOC ratchet, facade API identity, and cold-import guards (#306)."""
+"""Global <1,000 LOC ratchet, acyclic layering, facade API identity, and cold-import guards."""
 
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import sys
@@ -12,14 +13,14 @@ import pytest
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 SRC_ROOT = SRC_DIR / "lanky"
-MONOLITH_LOC_LIMIT = 1500
+MONOLITH_LOC_LIMIT = 1000
 
 
-# {{{ 1. Global <1,500 LOC ratchet across src/lanky/**/*.py
+# {{{ 1. Global <1,000 LOC ratchet & acyclic top-level imports across src/lanky/**/*.py
 
 
 def test_no_source_module_reaches_monolith_loc_threshold() -> None:
-    """Ratchet: every Python module in ``src/lanky/**/*.py`` stays strictly < 1,500 LOC."""
+    """Ratchet: every Python module in ``src/lanky/**/*.py`` stays strictly < 1,000 LOC."""
     checked = sorted(SRC_ROOT.rglob("*.py"))
     assert len(checked) >= 70
     oversized: list[str] = []
@@ -28,9 +29,78 @@ def test_no_source_module_reaches_monolith_loc_threshold() -> None:
         if loc >= MONOLITH_LOC_LIMIT:
             oversized.append(f"{path.relative_to(SRC_DIR).as_posix()} ({loc} LOC)")
     assert not oversized, (
-        f"Source modules at or above {MONOLITH_LOC_LIMIT} LOC (blocked by #306 ratchet):\n"
+        f"Source modules at or above {MONOLITH_LOC_LIMIT} LOC (blocked by ratchet):\n"
         + "\n".join(oversized)
     )
+
+
+def test_source_top_level_imports_are_strictly_acyclic() -> None:
+    """Ratchet: top-level module imports across ``src/lanky/**/*.py`` form a DAG (zero cycles)."""
+    mods: dict[str, Path] = {}
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        rel = path.relative_to(SRC_DIR).with_suffix("")
+        parts = list(rel.parts)
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        mods[".".join(parts)] = path
+
+    graph: dict[str, set[str]] = {mod: set() for mod in mods}
+    for mod, path in mods.items():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name in graph and alias.name != mod:
+                        graph[mod].add(alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                if node.level == 0 and node.module:
+                    target = node.module
+                else:
+                    pkg = mod.split(".")[:-1] if path.name != "__init__.py" else mod.split(".")
+                    base = pkg[: len(pkg) - (node.level - 1)]
+                    target = ".".join(base + ([node.module] if node.module else []))
+                if target in graph and target != mod:
+                    graph[mod].add(target)
+                for alias in node.names:
+                    sub = f"{target}.{alias.name}" if target else alias.name
+                    if sub in graph and sub != mod:
+                        graph[mod].add(sub)
+
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    sccs: list[list[str]] = []
+    counter = 0
+
+    def strongconnect(v: str) -> None:
+        nonlocal counter
+        index[v] = low[v] = counter
+        counter += 1
+        stack.append(v)
+        on_stack.add(v)
+        for w in sorted(graph[v]):
+            if w not in index:
+                strongconnect(w)
+                low[v] = min(low[v], low[w])
+            elif w in on_stack:
+                low[v] = min(low[v], index[w])
+        if low[v] == index[v]:
+            comp: list[str] = []
+            while True:
+                w = stack.pop()
+                on_stack.remove(w)
+                comp.append(w)
+                if w == v:
+                    break
+            if len(comp) > 1:
+                sccs.append(sorted(comp))
+
+    for mod in sorted(graph):
+        if mod not in index:
+            strongconnect(mod)
+
+    assert not sccs, f"Top-level import cycle(s) detected in src/lanky: {sccs}"
 
 
 def test_split_facades_stay_thin_and_replaced_monoliths_are_removed() -> None:
@@ -60,41 +130,70 @@ def test_split_facades_stay_thin_and_replaced_monoliths_are_removed() -> None:
 SPLIT_SUBMODULES: tuple[str, ...] = (
     "lanky.backends.lean.printer_core",
     "lanky.backends.lean.printer_checks",
+    "lanky.backends.lean._printer_expr_kinds",
     "lanky.backends.lean.printer_expr",
     "lanky.backends.lean.printer_statements",
     "lanky.backends.lean.printer",
     "lanky.backends.lean._oracle_obligations",
     "lanky.backends.lean.oracle",
+    "lanky.backends.lean._lower_emit_leaf",
     "lanky.backends.lean.lower_emit",
+    "lanky.backends.lean._lower_scope",
     "lanky.backends.lean.lower",
+    "lanky.backends.lean._tactics_family",
+    "lanky.backends.lean.tactics",
+    "lanky.backends.lean._replay_render",
+    "lanky.backends.lean.replay",
+    "lanky.backends.lean._replay_rounding_horner",
+    "lanky.backends.lean._replay_rounding",
+    "lanky.backends.lean._replay_transcendentals_leaf",
+    "lanky.backends.lean._replay_transcendentals",
     "lanky.proof_ir.types",
     "lanky.proof_ir.serde",
     "lanky.proof_ir.lower",
     "lanky.proof_ir",
+    "lanky.oracles._intervals_taylor",
     "lanky.oracles.intervals",
+    "lanky.oracles._known_proofs_extra",
+    "lanky.oracles.known",
     "lanky.proofs._trace_ir",
     "lanky.proofs._trace_inspect",
     "lanky.proofs._trace_finalize",
+    "lanky.proofs._trace_run",
     "lanky.proofs.trace",
     "lanky.proofs._compile_ir",
     "lanky.proofs._compile_emit",
     "lanky.proofs.compile",
     "lanky.egraph.types",
     "lanky.egraph.interop",
+    "lanky.egraph._ematch",
+    "lanky.egraph._extract",
     "lanky.egraph.engine",
     "lanky.egraph.rules",
+    "lanky.egraph.cancellation",
     "lanky.egraph",
     "lanky.diagnose.core",
     "lanky.diagnose.shrink",
     "lanky.diagnose.fuzz",
     "lanky.diagnose.safety",
     "lanky.diagnose",
+    "lanky.intervals._arith",
     "lanky.intervals.core",
     "lanky.intervals.elem",
     "lanky.intervals.rounding",
     "lanky.intervals",
     "lanky._testing_sampling",
     "lanky.testing",
+    "lanky._check_load",
+    "lanky._cli_verbs",
+    "lanky._explain_model",
+    "lanky._hyp_facts",
+    "lanky._ledger_types",
+    "lanky._matching_affine",
+    "lanky._obligations_types",
+    "lanky.backends.lean._obligations_scripts",
+    "lanky._outline_render",
+    "lanky._theory_helpers",
 )
 
 
@@ -256,8 +355,9 @@ def test_egraph_diagnose_intervals_testing_facade_identity(
     ("stmt", "forbidden"),
     [
         (
-            "import lanky.egraph.types, lanky.egraph.interop, lanky.egraph.engine, "
-            "lanky.egraph.rules, lanky.egraph",
+            "import lanky.egraph.types, lanky.egraph.interop, lanky.egraph._ematch, "
+            "lanky.egraph._extract, lanky.egraph.engine, lanky.egraph.rules, "
+            "lanky.egraph.cancellation, lanky.egraph",
             (
                 "pymbolic",
                 "numpy",

@@ -707,12 +707,13 @@ def _emit_cancellation_rewrite_tactic(
                 f"first | positivity | {pos_tries} | (exact ne_of_gt (by linarith)) | linarith"
             )
             lines.append("rw [eq_div_iff hden_ne]")
+            sq_first_two = sq_hyps[:2]
             lines.append(
                 f"have hexp : ({lhs_s}) * ({den_s}) = "
                 + " - ".join(f"(Real.sqrt {render_term(a, dialect)}) ^ 2" for a in sqrt_args[:2])
-                + " := by ring"
+                + " := by first | ring | (ring_nf; ring)"
             )
-            lines.append(f"rw [hexp, {', '.join(sq_hyps)}]")
+            lines.append(f"rw [hexp, {', '.join(sq_first_two)}]")
             lines.append("try ring")
         else:
             lines.append(f"field_simp; nlinarith [{', '.join(sq_hyps)}]")

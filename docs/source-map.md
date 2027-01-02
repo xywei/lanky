@@ -24,7 +24,7 @@ A map of the repository for someone about to change it. See
 | lazy domain-pack namespace (`lanky.libraries.hpc`, `.known`, `.algebra`, `.series_bounds`) | `src/lanky/libraries/` |
 | the Lean printer, core Lean's dialect and Mathlib's | `src/lanky/lean.py`, `src/lanky/backends/lean/` |
 | unified backend-agnostic `ProofIR` & `ObligationIR`: `Obligation`, `Certificate`, `ErrorBudgetCert`, absorbing-`REFUTED` `ProofStatus` lattice (`lattice.py`), `ScheduleOrderObligation` (`schedule.py`), and stateful `RankInvarianceObligation` (`rank_invariance.py`, `_rank_invariance_stateful.py`) | `src/lanky/proof_ir/` |
-| sealed unforgeable `LeanProofWitness` capability token, unified `replay_proof_ir` (`core-int` / `core-rat` / `mathlib-real`), and standalone `.lean` export (`lanky export-lean`) | `src/lanky/backends/lean/witness.py`, `replay.py`, `_replay_num_certs.py`, `_replay_tcb.py` |
+| sealed unforgeable `LeanProofWitness` capability token, unified `replay_proof_ir` / `replay_certificates_in_lean` (`core-int` / `core-rat` / `mathlib-real`), and standalone `.lean` export (`lanky export-lean`) | `src/lanky/backends/lean/witness.py`, `replay.py`, `_replay_render.py`, `_replay_num_certs.py`, `_replay_tcb.py` |
 | de Bruijn / LCF trust boundary specification | `docs/trust-boundary.md` |
 | high-density API cheatsheet & verified runnable recipes | `docs/cheatsheet.md` |
 | Mathlib mode: the pinned project and its setup | `src/lanky/mathlib/`, `src/lanky/mathlib-project/` |
