@@ -22,6 +22,10 @@ All notable changes to lanky are recorded here. The format follows
 - **`lanky check --report json`** prints the seconds and the budget each checker used on
   each claim (#344).
 - **`LANKY_LEAN_HEARTBEATS`** sets how much work Lean may do on one attempt (#344).
+- **A skill for coding agents** (`skills/idiomatic-lanky`, #348): how to state a claim,
+  check it, show that it has teeth, prove it, and read a failed check. The tests
+  run its examples and compare what it shows with what `lanky check` prints. It
+  is in the source distribution and not in the wheel.
 
 ### Changed
 
