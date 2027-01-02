@@ -26,25 +26,48 @@ __all__ = ["check_claims", "main", "reading_as"]
 
 
 @contextlib.contextmanager
-def reading_as(path: Path, source: str) -> Iterator[None]:
-    """Have an import of ``path``, and whoever asks for its lines, read ``source``."""
+def reading_as(path: Path, source: str) -> Iterator[list[Path]]:
+    """Have an import of ``path``, and whoever asks for its lines, read ``source``.
+
+    Gives a list that names the file once its text was compiled. An import that never
+    reads ``source`` would check the file as it is, and find every claim without teeth.
+    """
     loader = importlib.machinery.SourceFileLoader
-    original = loader.get_code
-
-    def get_code(self: Any, fullname: str) -> Any:
-        if Path(self.path).resolve() != path:
-            return original(self, fullname)
-        return compile(source, self.path, "exec", dont_inherit=True)
-
+    plain = {name: getattr(loader, name) for name in ("path_stats", "get_data", "source_to_code")}
     found = path.stat()
     name = str(path)
     # with the size and time of the file, so that linecache keeps the entry
-    linecache.cache[name] = (found.st_size, found.st_mtime, source.splitlines(True), name)
-    loader.get_code = get_code  # type: ignore[method-assign]
+    lines = (found.st_size, found.st_mtime, source.splitlines(True), name)
+    read: list[Path] = []
+
+    def path_stats(self: Any, file: str) -> Any:
+        if Path(file).resolve() == path:
+            raise OSError("a changed file has no compiled copy")
+        return plain["path_stats"](self, file)
+
+    def get_data(self: Any, file: str) -> bytes:
+        if Path(file).resolve() == path:
+            return source.encode()
+        return plain["get_data"](self, file)
+
+    def source_to_code(self: Any, *args: Any, **options: Any) -> Any:
+        code = plain["source_to_code"](self, *args, **options)
+        if Path(self.path).resolve() == path:
+            linecache.cache[name] = lines
+            read.append(path)
+        return code
+
+    own = {name: vars(loader).get(name) for name in plain}
+    for patched in (path_stats, get_data, source_to_code):
+        setattr(loader, patched.__name__, patched)
     try:
-        yield
+        yield read
     finally:
-        loader.get_code = original  # type: ignore[method-assign]
+        for name_, was in own.items():
+            if was is None:
+                delattr(loader, name_)
+            else:
+                setattr(loader, name_, was)
         linecache.cache.pop(name, None)
 
 
@@ -59,13 +82,15 @@ def check_claims(path: Path, task: dict[str, Any], before: dict[str, Any]) -> di
     from lanky.proofs import check_written_proofs
     from lanky.theory import Claim
 
-    with reading_as(path, task["source"]):
+    with reading_as(path, task["source"]) as read:
         with registry.collecting() as decorated:
             try:
                 module = import_path(path)
             except (Exception, SystemExit) as exc:  # noqa: BLE001 - the change did this
                 told = f"{type(exc).__name__}: {str(exc).strip()}".partition("\n")[0]
                 return {"error": told if len(told) <= 120 else told[:117] + "..."}
+        if not read:
+            return {"error": "the import did not read the changed text"}
         wanted = task.get("claims")
         ledger = Ledger()
         kept: list[Any] = []
@@ -93,10 +118,16 @@ def check_claims(path: Path, task: dict[str, Any], before: dict[str, Any]) -> di
 
 def _same_statement(fact: Any, task: dict[str, Any], before: dict[str, Any]) -> bool:
     """Whether the change left the statement as it was, so that the claim cannot see it."""
-    if before.get(fact.id) != fact.statement:
+    if before.get(fact.id) != _stated(fact):
         return False
-    # a function with a name of its own in statements is named there, not unfolded
-    return not re.search(rf"\b{re.escape(task['owner'])}\(", fact.statement)
+    # a function with a name of its own in statements is named there, not unfolded, and
+    # so hides a change to it or to a function it calls
+    return not any(re.search(rf"\b{re.escape(name)}\b", fact.statement) for name in task["hiding"])
+
+
+def _stated(fact: Any) -> str:
+    """The statement and its term, which holds what a condition named in it says."""
+    return re.sub(r" at 0x[0-9a-fA-F]+", "", f"{fact.statement}\n{fact.term!r}")
 
 
 def _outcome(fact: Any) -> dict[str, Any]:
@@ -105,7 +136,7 @@ def _outcome(fact: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         "owner": fact.owner or fact.id,
         "status": fact.status.value,
-        "statement": fact.statement,
+        "statement": _stated(fact),
     }
     if fact.is_cited:
         out["cited"] = True

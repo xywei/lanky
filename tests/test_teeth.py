@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 
 from lanky import cli
-from lanky.teeth import check_teeth
+from lanky.teeth import Change, ClaimTeeth, check_teeth
 from lanky.teeth._changes import changes_to, choose
+from lanky.teeth._worker import check_claims
 
 HEAD = """\
 from __future__ import annotations
@@ -174,7 +175,7 @@ def test_a_survivor_is_listed_and_may_be_equivalent(tmp_path: Path) -> None:
         "return w", "return h", "return w + h",
     }  # fmt: skip
     assert grows.verdict == "NO TEETH"
-    assert "Survived, may be equivalent (3). No claim rejects:" in str(report)
+    assert "Survived, may be equivalent (3). No claim judged here rejects:" in str(report)
 
 
 def test_a_change_no_statement_shows_is_not_counted(tmp_path: Path) -> None:
@@ -219,6 +220,62 @@ def test_a_change_the_file_does_not_import_under_is_not_counted(tmp_path: Path) 
     report = check_teeth(path)
     assert [why for _change, why in report.not_tried] == ["IndexError: tuple index out of range"]
     assert report.claims[0].verdict == "teeth"
+
+
+def _rejected(path: Path, body: str) -> dict[str, tuple[str, int]]:
+    path.write_text(HEAD.replace("claim,", "claim, condition,") + body, encoding="utf-8")
+    report = check_teeth(path, budget=100)
+    return {claim.name: (claim.verdict, len(claim.rejected)) for claim in report.claims}
+
+
+def test_a_change_to_a_condition_is_seen(tmp_path: Path) -> None:
+    # the statement says "under small (ok)", which does not show the bound
+    found = _rejected(
+        tmp_path / "under.py",
+        "def limit():\n    return 2\n\n\n"
+        "@condition\ndef small(x: Nat, ok: x < limit()):\n    pass\n\n\n"
+        "with small as (x, ok):\n\n"
+        "    @claim\n    def fits(y: Nat) -> x + y <= y + 1:\n        pass\n",
+    )
+    assert found == {"fits": ("teeth", 1)}
+
+
+def test_a_change_is_seen_through_a_value_of_the_module(tmp_path: Path) -> None:
+    found = _rejected(
+        tmp_path / "value.py",
+        "def last():\n    return 5\n\n\nLAST = last()\n\n\n"
+        "@claim\ndef five(x: Nat) -> x + LAST == x + 5:\n    pass\n",
+    )
+    assert found == {"five": ("teeth", 2)}
+
+
+def test_a_claim_it_cannot_follow_is_not_said_to_call_nothing(tmp_path: Path) -> None:
+    path = tmp_path / "hidden.py"
+    path.write_text(
+        HEAD
+        + "def f(x):\n    return x + 1\n\n\n"
+        + "if True:\n\n    @claim\n    def c(x: Nat) -> f(x) == x + 1:\n        pass\n",
+        encoding="utf-8",
+    )
+    (claim,) = check_teeth(path).claims
+    assert claim.not_judged.startswith("its functions were not found")
+
+
+def test_few_answers_beside_undecided_ones_are_unclear() -> None:
+    change = Change("f", 1, "off by one", "1", "2", "")
+    assert ClaimTeeth("c", passed=(change,)).verdict == "NO TEETH"
+    assert ClaimTeeth("c", passed=(change,), undecided=(change,)).verdict == "unclear"
+
+
+def test_an_import_that_misses_the_change_is_refused(energy: Path, monkeypatch) -> None:
+    import types
+
+    from lanky import check
+
+    stale = types.ModuleType("stale")
+    monkeypatch.setattr(check, "import_path", lambda _path: stale)
+    said = check_claims(energy, {"source": ENERGY, "hiding": []}, {})
+    assert said == {"error": "the import did not read the changed text"}
 
 
 @pytest.mark.parametrize(

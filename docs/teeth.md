@@ -44,7 +44,7 @@ A claim with no teeth also holds of a changed function:
     - return sum(u[i] ** 2 for i in Fin[n]) / 2
     + return sum(u[i] ** 2 for i in Fin[n]) * 2
 
-Survived, may be equivalent (5). No claim rejects:
+Survived, may be equivalent (5). No claim judged here rejects:
   line 8, energy: an operator changed
     - return sum(u[i] ** 2 for i in Fin[n]) / 2
     + return sum(u[i] ** 2 for i in Fin[n]) * 2
@@ -80,10 +80,10 @@ def one_more_value(n: Nat, u: Fn[Nat, Real]) -> (
 | Line | What it says |
 | --- | --- |
 | `teeth` | The claim rejected at least one change. |
-| `NO TEETH` | The claim held, or passed its tests, under every change it was checked under. |
-| `unclear` | No change was rejected, and too few were tried or decided to say more. |
+| `NO TEETH` | No change was rejected, and the claim held, or passed its tests, under at least one. |
+| `unclear` | No change was rejected. The claim held under fewer than three, and others that reach it were not tried or not decided. |
 | `not judged` | The claim could not take part. The line gives the reason. |
-| `Survived, may be equivalent` | No claim rejects this change. Either your claims leave it open, or it changes nothing that matters. |
+| `Survived, may be equivalent` | No claim judged here rejects this change. Either your claims leave it open, or it changes nothing that matters. |
 | `Not counted` | The change did not reach any statement, or the file could not be checked under it. |
 
 A change is **rejected** when Lanky finds a counterexample to the claim, or when a step of
@@ -91,13 +91,14 @@ the claim's written proof is false.
 
 Some changes leave the meaning as it was. Adding the terms of a sum in another order is
 one. Lanky leaves out a change that compiles to the same program, and does not count one
-that leaves a claim's statement the same. It cannot recognise the rest, so read a survivor
-as a question and not as a fault.
+that leaves a claim's statement and its conditions the same. It cannot recognise the rest,
+so read a survivor as a question and not as a fault. A claim can be marked `NO TEETH`
+because none of the changes tried matters to it, so look at the changes listed.
 
 ## What is changed
 
-Only the plain functions of the file that a claim calls, directly or through another
-function. The claim, its conditions and its proof stay as they are. So a claim that calls
+Only the plain functions of the file that a claim calls, directly, through another
+function, or through a value of the module. They stand at the top level of the file. The claim, its conditions and its proof stay as they are. So a claim that calls
 no function of the file is not judged.
 
 One change is made at a time: a number or a bound off by one, `+` for `-`, a term or a
@@ -108,12 +109,14 @@ arguments swapped, `min` for `max`, or an update dropped.
 
 - `--budget N` tries at most `N` changes a file. The default is 24, spread over the
   functions and the kinds of change. The first line says how many there are.
-- `--seed N` picks another selection. The same seed gives the same report.
+- `--seed N` picks another selection. The same seed picks the same changes.
 - `-k NAME` keeps the claims whose name contains `NAME`.
 - `--strict` exits with 1 when a claim has no teeth. Use it in a test run.
 - `--json OUT` writes the report as data.
 
-A change is given up after 20 seconds. Your file is not written to.
+A change is given up after 20 seconds, so a slow machine may decide fewer. Your file is
+not written to. The changed functions do run, in a process of their own, so do not try this
+on a file whose functions delete or overwrite things.
 
 From Python:
 

@@ -33,8 +33,8 @@ __all__ = ["Change", "ClaimTeeth", "TeethReport", "check_teeth"]
 
 #: How many changes are tried when nobody says.
 BUDGET = 24
-#: How many changes a claim has to let pass before it is called toothless, where the
-#: budget left out others it is about.
+#: How many changes a claim has to let pass before it is called toothless, where there
+#: are others it is about that gave no answer.
 ENOUGH = 3
 #: How long the claims may take under one change, in seconds.
 SECONDS = 20.0
@@ -54,7 +54,7 @@ class ClaimTeeth:
     undecided: tuple[Change, ...] = ()
     #: Why the claim was not judged, or the empty string.
     not_judged: str = ""
-    #: Whether changes it is about were left out by the budget.
+    #: Whether changes it is about were left out by the budget, or could not be checked.
     more: bool = False
 
     @property
@@ -69,7 +69,7 @@ class ClaimTeeth:
             return "not judged"
         if self.rejected:
             return "teeth"
-        few = self.more and len(self.passed) < ENOUGH
+        few = (self.more or self.undecided) and len(self.passed) < ENOUGH
         return "NO TEETH" if self.passed and not few else "unclear"
 
 
@@ -143,7 +143,7 @@ class TeethReport:
                 line += f"rejected {len(claim.rejected)} of {claim.tried}"
                 if claim.undecided:
                     line += f", no verdict on {len(claim.undecided)}"
-                if claim.verdict == "unclear" and claim.more:
+                if claim.verdict == "unclear" and len(self.tried) < self.possible:
                     line += "; a larger --budget tries more"
             out.append(line)
         if self.toothless:
@@ -151,9 +151,10 @@ class TeethReport:
             for claim in self.toothless:
                 out.append(claim.passed[0].told(f"{claim.name} still passes"))
         if self.survived:
+            count = len(self.survived)
             out += [
                 "",
-                f"Survived, may be equivalent ({len(self.survived)}). No claim rejects:",
+                f"Survived, may be equivalent ({count}). No claim judged here rejects:",
                 *map(str, self.survived),
             ]
         if self.unclaimed:
@@ -189,13 +190,14 @@ def check_teeth(
     if budget < 1:
         raise ValueError(f"budget is a number of changes, at least 1, not {budget}")
     source = path.read_text(encoding="utf-8")
-    reached = _functions_of_claims(ast.parse(source))
+    tree = ast.parse(source)
+    reached, callers = _functions_of_claims(tree)
     spec = {
         "file": str(path),
         "no_cas": no_cas,
         "statements": {},
         "path": [os.fsdecode(entry) for entry in sys.path if isinstance(entry, str | bytes)],
-        "tasks": [{"source": source, "owner": ""}],
+        "tasks": [{"source": source, "hiding": []}],
     }
     (before,) = _run(spec, seconds)
     if "claims" not in before:
@@ -214,7 +216,11 @@ def check_teeth(
             excused[identifier] = "it fails before anything is changed"
         elif said["outcome"] == "undecided":
             excused[identifier] = "nothing here decides it without Lean"
-        elif not reached.get(name):
+        elif name not in reached:
+            excused[identifier] = (
+                "its functions were not found: put it, as @claim, at the top level"
+            )
+        elif not reached[name]:
             excused[identifier] = "it calls no function of this file"
     judged = {key: name for key, name in claims.items() if key not in excused}
     owners = {owner for name in judged.values() for owner in reached[name]}
@@ -224,7 +230,7 @@ def check_teeth(
     spec["tasks"] = [
         {
             "source": change.source,
-            "owner": change.owner,
+            "hiding": sorted(callers[change.owner]),
             "claims": [key for key, name in judged.items() if change.owner in reached[name]],
         }
         for change in tried
@@ -234,7 +240,6 @@ def check_teeth(
     lists: dict[str, dict[str, list[Change]]] = {
         key: {"rejected": [], "passed": [], "undecided": []} for key in judged
     }
-    left_out = {change.owner for change in set(every) - set(tried)}
     survived, unseen, not_tried = [], [], []
     for change, answer in zip(tried, answers, strict=True):
         if "claims" not in answer:
@@ -252,6 +257,8 @@ def check_teeth(
             not_tried.append((change, "the claims could not be read under it"))
         elif "rejected" not in outcomes:
             survived.append(change)
+    tried_out = set(tried) - {change for change, _why in not_tried}
+    left_out = {change.owner for change in set(every) - tried_out}
     return TeethReport(
         path=str(path),
         seed=seed,
@@ -266,7 +273,7 @@ def check_teeth(
         survived=tuple(survived),
         unseen=tuple(unseen),
         not_tried=tuple(not_tried),
-        unclaimed=_unclaimed(ast.parse(source), reached),
+        unclaimed=_unclaimed(tree, reached, set(claims.values())),
     )
 
 
@@ -279,9 +286,13 @@ def _judged(name: str, lists: dict[str, list[Change]], *, more: bool) -> ClaimTe
 # {{{ which functions a claim is about
 
 
-def _functions_of_claims(tree: ast.Module) -> dict[str, set[str]]:
-    """The plain functions of the file that each ``@claim`` calls, directly or through others."""
+def _functions_of_claims(tree: ast.Module) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """The plain functions each ``@claim`` leads to, and those that lead to each function.
+
+    A name leads to what its definition names: a function, or a value of the module.
+    """
     plain: dict[str, ast.AST] = {}
+    values: dict[str, list[ast.AST]] = {}
     stated: dict[str, list[ast.AST]] = {}
 
     def visit(body: list[ast.stmt], around: list[ast.AST], prefix: str) -> None:
@@ -297,17 +308,20 @@ def _functions_of_claims(tree: ast.Module) -> dict[str, set[str]]:
                     parts = [node.args, *node.decorator_list, *around]
                     if node.returns is not None:
                         parts.append(node.returns)
-                    stated[prefix + node.name] = parts
+                    stated.setdefault(prefix + node.name, []).extend(parts)
                 elif not prefix and not around:
                     plain[node.name] = node
+            elif not prefix and not around:
+                for name in ast.walk(node):
+                    if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
+                        values.setdefault(name.id, []).append(node)
 
     visit(tree.body, [], "")
 
     def names(nodes: list[ast.AST]) -> set[str]:
         return {name.id for node in nodes for name in ast.walk(node) if isinstance(name, ast.Name)}
 
-    reached: dict[str, set[str]] = {}
-    for claim, parts in stated.items():
+    def led_to(parts: list[ast.AST]) -> set[str]:
         pending, seen = names(parts), set()
         while pending:
             name = pending.pop()
@@ -318,8 +332,15 @@ def _functions_of_claims(tree: ast.Module) -> dict[str, set[str]]:
                 pending |= names([plain[name]])
             elif name in stated:
                 pending |= names(stated[name])
-        reached[claim] = seen & set(plain)
-    return reached
+            elif name in values:
+                pending |= names(values[name])
+        return seen & set(plain)
+
+    callers = {name: {name} for name in plain}
+    for caller, node in plain.items():
+        for name in led_to([node]):
+            callers[name].add(caller)
+    return {claim: led_to(parts) for claim, parts in stated.items()}, callers
 
 
 def _is_statement(node: ast.FunctionDef) -> bool:
@@ -332,14 +353,14 @@ def _is_statement(node: ast.FunctionDef) -> bool:
     return False
 
 
-def _unclaimed(tree: ast.Module, reached: dict[str, set[str]]) -> tuple[str, ...]:
+def _unclaimed(tree: ast.Module, reached: dict[str, set[str]], claims: set[str]) -> tuple[str, ...]:
     called = set().union(*reached.values()) if reached else set()
     return tuple(
         node.name
         for node in tree.body
         if isinstance(node, ast.FunctionDef)
         and not _is_statement(node)
-        and node.name not in called
+        and node.name not in called | claims
         and node.name != "main"
         and not node.name.startswith("_")
     )
