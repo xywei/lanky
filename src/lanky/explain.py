@@ -1103,6 +1103,9 @@ def _extract_lean_stop(
         return LeanStopInfo(
             status="left open",
             reason=f"written proof has open holes at {holes} (by(...))",
+            residual_goal=next(
+                (str(step["goal"]) for step in proof.get("open_steps") or ()), None
+            ),
         )
 
     if isinstance(proof, dict) and proof.get("closed") is None and proof.get("reason"):
@@ -1391,7 +1394,9 @@ def _has_proof_failure(fact: Fact) -> bool:
     if isinstance(prov.get("tactic_refused"), dict):
         return True
     proof = prov.get("proof")
-    return isinstance(proof, dict) and proof.get("closed") is False
+    return isinstance(proof, dict) and (
+        proof.get("closed") is False or bool(proof.get("holes"))
+    )
 
 
 def _fact_filter_for_query(fact: str | int | None) -> str | None:

@@ -13,6 +13,8 @@ from multiprocessing.connection import Connection, Pipe
 from pathlib import Path
 from typing import Any
 
+from lanky.deadline import TIMED_OUT
+
 
 def _wire(value: Any, *, decode: bool = False) -> Any:
     """Keep exact witnesses, including rational numbers and integer table keys, as plain data."""
@@ -127,10 +129,12 @@ def isolated(
         send.close()
         label = None
         try:
+            late = True
             while receive.poll(max(seconds, 5.0) if label is None else seconds + 0.1):
                 try:
                     kind, value = marshal.loads(receive.recv_bytes(8 * 1024**2))
                 except EOFError:
+                    late = False
                     break
                 value = _wire(value, decode=True)
                 if kind == "draw":
@@ -140,9 +144,12 @@ def isolated(
                 elif kind == "error":
                     raise ValueError(value)
             if label is None or label in skipped:
-                raise ValueError("the isolated reader stopped while making a draw")
+                why = TIMED_OUT if late else "stopped"
+                raise ValueError(f"the isolated reader {why} while making a draw")
             skipped[label] = (
-                f"the isolated reader exceeded {seconds:g} seconds or its memory budget"
+                f"the isolated reader took more than {seconds:g} seconds"
+                if late
+                else "the isolated reader stopped, as it does when it runs out of memory"
             )
         finally:
             receive.close()

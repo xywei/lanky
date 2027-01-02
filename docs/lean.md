@@ -363,8 +363,9 @@ the CAS oracle decided them in a second. The check takes about a minute, most
 of it importing Mathlib and asking Lean whether the last two rows'
 hypotheses are inconsistent and their goals' domains empty, which they are
 not. Each
-ladder has a budget, `LANKY_LEAN_BUDGET` (120 s) for a claim and
-`LANKY_LEAN_VACUITY_BUDGET` (30 s) for each of those two questions, which
+ladder ends after sixteen attempts that used up their heartbeats, and has a guard of
+seconds besides, `LANKY_LEAN_BUDGET` (600 s) for a claim and
+`LANKY_LEAN_VACUITY_BUDGET` (150 s) for each of those two questions, which
 also leave out the attempts that cannot show `False`, such as the
 inductions; the search for the induction's multipliers counts against the
 claim's.

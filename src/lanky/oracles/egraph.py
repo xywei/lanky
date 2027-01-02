@@ -214,6 +214,10 @@ class EGraphOracle:
             return False, "disabled by LANKY_EGRAPH_DISABLE"
         return True, "proof-carrying e-graph"
 
+    def limits(self) -> dict[str, int]:
+        """What one search may use, for ``--report json``: counts, and no clock."""
+        return {"iterations": self.max_iters, "nodes": self.max_nodes}
+
     def can_establish(self, fact: Fact, /) -> bool:
         """Whether ``fact`` asserts algebraic equalities accepted by the E-graph engine."""
         if fact.term is None:

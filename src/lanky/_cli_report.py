@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from lanky.deadline import TIMED_OUT
 from lanky.definitions import rounded_pi
 from lanky.ledger import Fact, Ledger, Status, sides
 from lanky.outline import proof_lines, step_lines
@@ -14,6 +15,8 @@ from lanky.plugins import DiagnosticOracle, oracle_availability, registry
 __all__ = [
     "decline_lines",
     "export_lean_certificate",
+    "left_open",
+    "open_step_lines",
     "refutation_lines",
     "report_citations",
     "report_declines",
@@ -22,11 +25,13 @@ __all__ = [
     "report_known",
     "report_lean",
     "report_missing",
+    "report_open_steps",
     "report_proofs",
     "report_proved",
     "report_raised",
     "report_refused",
     "report_steps",
+    "report_timed_out",
     "report_unproved",
     "report_unresolved",
     "report_written",
@@ -42,9 +47,62 @@ def _strict_unproved(ledger: Ledger) -> list[Fact]:
         if fact.is_reading or fact.is_condition:
             if fact.status is Status.ASSUMED:
                 unproved.append(fact)
-        elif fact.status not in (Status.PROVED, Status.CERTIFIED):
+        elif fact.status not in (Status.PROVED, Status.CERTIFIED) or left_open(fact):
             unproved.append(fact)
     return unproved
+
+
+def left_open(fact: Fact) -> list[str]:
+    """The lines at which a claim's written proof leaves a step open, ``by(...)``."""
+    proof = fact.provenance.get("proof") if isinstance(fact.provenance, dict) else None
+    return [str(hole) for hole in proof.get("holes") or ()] if isinstance(proof, dict) else []
+
+
+def report_open_steps(ledger: Ledger) -> bool:
+    """For each step left open, what it needs, what is known there and a line to paste.
+
+    Not for a claim that is false: no line finishes its proof.
+    """
+    steps = [
+        (fact, step)
+        for fact in ledger
+        if left_open(fact) and fact.status is not Status.REFUTED
+        for step in fact.provenance["proof"].get("open_steps") or ()
+    ]
+    for fact, step in steps:
+        print()
+        print("\n".join(open_step_lines(fact, step)))
+    for fact in ledger:
+        raised = left_open(fact) and fact.provenance["proof"].get("open_steps_raised")
+        if raised:
+            print()
+            print(f"LEFT OPEN in {fact.owner}: lanky cannot say what the step needs: {raised}")
+    return bool(steps)
+
+
+def open_step_lines(fact: Fact, step: Mapping[str, Any]) -> list[str]:
+    """The block ``lanky check`` prints for one step left open."""
+    lines = [f"LEFT OPEN at {step['where']}, in {fact.owner}:", "", f"    {step['source']}", ""]
+    when = step.get("when") or ()
+    if when:
+        cases = " and ".join(str(said) for said, _ in when)
+        places = ", ".join(dict.fromkeys(str(where) for _, where in when))
+        lines.append(f"  It is to show, when {cases} ({places}):")
+    else:
+        lines.append("  It is to show:")
+    lines += [f"    {step['goal']}", ""]
+    known = step.get("known") or ()
+    if known:
+        width = max(len(str(name)) for name, _ in known)
+        lines.append("  Known here:")
+        lines += [f"    {str(name):<{width}}  {said}" for name, said in known]
+        lines.append("")
+    if step.get("enough"):
+        lines.append("  Paste this in its place. By sympy's algebra it is enough; check it again:")
+    else:
+        lines.append("  A line to start from. Keep the facts it needs, and add what is missing:")
+    lines.append(f"    {step['paste']}")
+    return lines
 
 
 def _count(number: int, noun: str) -> str:
@@ -120,6 +178,27 @@ def report_declines(ledger: Ledger) -> None:
         print(f"DECLINED {fact.owner} at {fact.where}: {fact.statement}")
         for line in decline_lines(fact):
             print(f"  {line}")
+
+
+def report_timed_out(ledger: Ledger) -> None:
+    """Name what a clock stopped: another machine may answer, so it is no verdict."""
+    late = [
+        (fact, entries)
+        for fact in ledger
+        if fact.status is not Status.REFUTED
+        and (
+            entries := [
+                *(fact.provenance.get("timed_out") or ()),
+                *(fact.provenance.get("vacuity_timed_out") or ()),
+            ]
+        )
+    ]
+    if late:
+        print()
+    for fact, entries in late:
+        print(f"{TIMED_OUT.upper()} {fact.owner} at {fact.where}: {fact.statement}")
+        for entry in entries:
+            print(f"  {entry}")
 
 
 def report_hypotheses(ledger: Ledger) -> bool:

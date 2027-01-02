@@ -317,6 +317,9 @@ def test_budget_and_seed_go_with_teeth(energy: Path, capsys) -> None:
     assert cli.main(["check", "--budget", "4", str(energy)]) == 2
     assert "--budget goes with --teeth" in capsys.readouterr().out
     assert cli.main(["check", "--teeth", "--budget", "0", str(energy)]) == 2
+    capsys.readouterr()
+    assert cli.main(["check", "--teeth", "--only", "agrees", str(energy)]) == 2
+    assert "--teeth takes -k NAME and not --only" in capsys.readouterr().out
 
 
 def test_a_file_that_does_not_import_is_said(tmp_path: Path, capsys) -> None:

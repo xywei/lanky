@@ -56,7 +56,17 @@ from lanky.terms import (
     render,
 )
 
+#: The heartbeats of a step's own search, twice an attempt's.
 STEP_HEARTBEATS = 400000
+
+
+def step_heartbeats() -> int:
+    """:data:`STEP_HEARTBEATS`, or more where ``LANKY_LEAN_HEARTBEATS`` gives an attempt more."""
+    from lanky.backends.lean.session import heartbeats
+
+    return max(STEP_HEARTBEATS, 2 * heartbeats())
+
+
 _LEAN_RELATION = {"==": "=", "<=": "≤", "<": "<", ">=": "≥", ">": ">", "!=": "≠"}
 _RINGS = {"Int": 1, "_root_.Int": 1, "ℝ": 2, "ℂ": 3}
 _ORIGINAL_COMBINATION = "LANKY_ORIGINAL_COMBINATION"
@@ -734,7 +744,7 @@ class _CompilerEmitMixin:
         )
         holes = ", ".join("?_" for _ in conjuncts(claim))
         return [
-            _Line(f"set_option maxHeartbeats {STEP_HEARTBEATS} in", origin),
+            _Line(f"set_option maxHeartbeats {step_heartbeats()} in", origin),
             _Line(f"refine ⟨{holes}⟩", origin),
             _Line(f"all_goals first | {' | '.join(f'({arm})' for arm in arms)}", origin),
         ]

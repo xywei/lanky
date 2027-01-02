@@ -94,6 +94,8 @@ Common `lanky check` / `lanky explain` flags:
 - `-k SUBSTRING` / `--fact SUBSTRING`: filter facts before oracle dispatch (in `lanky check`) or select matching facts (in `lanky explain`).
 - `--explain`: print reverse-mapped diagnostics and missing-hypothesis suggestions for failing or open facts directly from the checked ledger without re-running oracles.
 - `--no-lean` / `--no-cas`: disable the Lean or SymPy oracle for a single invocation.
+- `--only PREFIX`: check only the claims whose name starts with `PREFIX`, and the claims they use ([Check one claim again](check.md#check-one-claim-again)).
+- `--report json`: print what checking each claim cost, as JSON ([What a check cost](check.md#what-a-check-cost)).
 - `--strict`: exit non-zero in `lanky check` if any claim remains `assumed` or unproved (in addition to refuted or vacuous claims).
 
 Environment variables recognized by the built-in oracles:
@@ -106,13 +108,16 @@ Environment variables recognized by the built-in oracles:
 | `LANKY_LEAN_JOBS` | up to `4` | Max concurrent Lean REPL sessions. |
 | `LANKY_LEAN_MATHLIB_JOBS` | `2` | Max concurrent Mathlib REPL sessions (capped by `LANKY_LEAN_JOBS`). |
 | `LANKY_LEAN_SESSION_MEMORY` | `512` | Restart a Lean REPL after it grows by this many MiB (`0` disables). |
-| `LANKY_LEAN_TIMEOUT` | `60` | Per-attempt Lean tactic timeout in seconds. |
-| `LANKY_LEAN_BUDGET` | `120` | Total Lean tactic-ladder budget per claim in seconds. |
-| `LANKY_LEAN_VACUITY_BUDGET` | `30` | Lean budget for vacuity/guard-emptiness checks in seconds. |
+| `LANKY_LEAN_HEARTBEATS` | `200000` | Lean's own count of the work of one attempt. It stops at the same place on every machine, so this is the limit to raise first. |
+| `LANKY_LEAN_TIMEOUT` | `300` | Last resort: seconds for one attempt. |
+| `LANKY_LEAN_BUDGET` | `600` | Last resort: seconds for all attempts at a claim (`0` for no limit). |
+| `LANKY_LEAN_VACUITY_BUDGET` | `150` | Last resort: seconds for each question whether a claim's conditions can be met. |
 | `LANKY_LEAN_VERSION` | auto | Pin the Lean toolchain version and skip probing `PATH`. |
 | `LANKY_LEAN_CACHE_DIR` | XDG cache | Directory for Lean REPL build artifacts. |
 | `LANKY_LEAN_PROOF_CACHE` | XDG cache | Proof cache directory, or `off` to disable caching. |
-| `LANKY_CAS_TIMEOUT` | `60` | Per-fact SymPy timeout in seconds. |
+| `LANKY_CAS_TIMEOUT` | `60` | Seconds for SymPy on one fact; it counts no steps, so this is its only limit. |
+
+What a limit of seconds stopped is labelled [timed out (machine-dependent)](check.md#timed-out).
 
 ## Read a claim file
 

@@ -9,6 +9,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from lanky.deadline import ON_WRITTEN_PROOF, TIMED_OUT
+
 if TYPE_CHECKING:
     from fractions import Fraction
 
@@ -179,6 +181,8 @@ class Ledger:
     def __init__(self, facts: Any = ()) -> None:
         self._facts: dict[str, Fact] = {}
         self._circles: frozenset[str] | None = None
+        #: The claims of the file that ``--only`` left out, by name.
+        self.left_out: list[str] = []
         for fact in facts:
             self.add(fact)
 
@@ -453,7 +457,25 @@ class Ledger:
         said = self._said(fact)
         if fact.provenance.get("duplicate_claims"):
             said += " Another claim of the same name was not checked."
-        return f"{self._name(fact)} {said}"
+        return f"{self._name(fact)} {said}{self._late(fact, said)}"
+
+    def _late(self, fact: Fact, said: str) -> str:
+        """What a clock stopped on ``fact``, after ``said``; empty for nothing, or a refutation."""
+        if fact.status is Status.REFUTED:
+            return ""
+        entries = list(fact.provenance.get("timed_out") or ())
+        if TIMED_OUT in said:  # the line of its written proof says it already
+            entries = [entry for entry in entries if not str(entry).endswith(ON_WRITTEN_PROOF)]
+        reading = self._facts.get(str(fact.provenance.get("faithful")))
+        if reading is not None:
+            entries += reading.provenance.get("timed_out") or ()
+        line = ""
+        if entries:
+            line += f" {_named_late(entries)} {TIMED_OUT}."
+        vacuity = fact.provenance.get("vacuity_timed_out")
+        if vacuity:
+            line += f" {_named_late(vacuity)} {TIMED_OUT} on whether its conditions can be met."
+        return line
 
     def _name(self, fact: Fact) -> str:
         """What a line calls a fact: its owner, and its statement where the owner has several."""
@@ -501,9 +523,9 @@ class Ledger:
         proved = fact.status in (Status.PROVED, Status.CERTIFIED)
         if proof.get("closed") is False and not proved:
             return f"is not proved: {_failed_step(proof)}."
-        if proof.get("closed") == "holes" and not proved:
-            holes = ", ".join(map(str, proof.get("holes") or ()))
-            return f"is not proved: its proof is left open at {holes}."
+        left_open = ", ".join(map(str, proof.get("holes") or ()))
+        if left_open and not proved:
+            return f"is not proved: its proof is left open at {left_open}."
         if said.get("semantics_disagreement"):
             point = said.get("semantics_counterexample")
             at = f" at {_point(point)}" if isinstance(point, dict) and point else ""
@@ -526,6 +548,8 @@ class Ledger:
                 done += ", but no input tried here meets its conditions"
             if proof.get("closed") is False:
                 done += f", but not by the proof written here: {_failed_step(proof)}"
+            elif left_open:
+                done += f", but the proof written here is left open at {left_open}"
             return f"holds: {done}."
         if unmet:
             return "is not proved: no input tried here meets its conditions."
@@ -646,6 +670,15 @@ def _unknown(fact: Fact) -> str:
         return unknown_names(fact.term)
     except Exception:  # noqa: BLE001 - a line of help is never worth failing a report over
         return ""
+
+
+def _named_late(entries: list[str]) -> str:
+    """The checkers of ``timed_out`` entries, as the start of a sentence."""
+    names = dict.fromkeys(str(entry).split(":", 1)[0] for entry in entries)
+    line = " and ".join(
+        _WHO.get(name, "its reading" if name == "python" else name) for name in names
+    )
+    return line[:1].upper() + line[1:]
 
 
 def _failed_step(proof: dict) -> str:

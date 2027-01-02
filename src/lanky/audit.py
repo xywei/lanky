@@ -259,8 +259,8 @@ def _fix_for_word(word: str) -> str:
     """What to write instead of a refused word, in a clause that follows ``Fix:``."""
     if word == "set_option":
         return (
-            "take set_option out; to give the claim more time, set LANKY_LEAN_BUDGET "
-            "to the seconds it needs"
+            "take set_option out; to give each attempt more steps, set LANKY_LEAN_HEARTBEATS, "
+            "and for more seconds, set LANKY_LEAN_BUDGET"
         )
     if word in _DECLARING:
         return (

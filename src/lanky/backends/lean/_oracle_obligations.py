@@ -32,6 +32,7 @@ from lanky.backends.lean.tactics import (
     _nonzero,
 )
 from lanky.citations import restatements
+from lanky.deadline import ran_late
 from lanky.ledger import Fact, Status
 from lanky.obligations import (
     attempts,
@@ -367,8 +368,11 @@ class _LeanObligationMixin:
                     rests_on=tuple(dict.fromkeys((*fact.rests_on, *obligation.rests_on))),
                 )
             return result
+        reason = _missed_text(records)
+        if any(record.get("timed_out") for record in records):
+            common |= ran_late(fact.provenance, self.name, reason)
         return fact.with_status(
-            fact.status, lean_tried=len(records), lean_reason=_missed_text(records), **common
+            fact.status, lean_tried=len(records), lean_reason=reason, **common
         )
 
     def _pool_error(self) -> str:
@@ -787,6 +791,7 @@ class _LeanObligationMixin:
                 ),
                 "lean_counterexample_detail": last,
                 "lean_refutation": sources[-1][1],
+                **ran_late(fact.provenance, self.name, "no answer about the counterexample"),
             }
         else:
             outcome = {

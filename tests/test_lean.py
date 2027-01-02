@@ -1969,7 +1969,7 @@ def test_the_budget_is_read_when_a_fact_is_offered(monkeypatch) -> None:
     oracle = LeanOracle()
     monkeypatch.delenv("LANKY_LEAN_BUDGET", raising=False)
     monkeypatch.delenv("LANKY_LEAN_VACUITY_BUDGET", raising=False)
-    assert (DEFAULT_BUDGET, DEFAULT_VACUITY_BUDGET) == (120, 30)
+    assert (DEFAULT_BUDGET, DEFAULT_VACUITY_BUDGET) == (600, 150)
     assert oracle._budget(stated) == DEFAULT_BUDGET
     assert oracle._budget(question) == DEFAULT_VACUITY_BUDGET
     monkeypatch.setenv("LANKY_LEAN_BUDGET", "45")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -12,12 +13,13 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from lanky import _subproc
+from lanky import _subproc, costs
 from lanky._cli_report import (
     _count,
     _print_detail,
     _strict_unproved,
     decline_lines,
+    left_open,
     refutation_lines,
     report_citations,
     report_declines,
@@ -26,16 +28,18 @@ from lanky._cli_report import (
     report_known,
     report_lean,
     report_missing,
+    report_open_steps,
     report_proofs,
     report_proved,
     report_raised,
     report_refused,
     report_steps,
+    report_timed_out,
     report_unproved,
     report_unresolved,
     report_written,
 )
-from lanky.check import check_path, oracle_env, oracle_lines, source_roots
+from lanky.check import NoSuchClaim, check_path, oracle_env, oracle_lines, source_roots
 from lanky.ledger import Ledger, Status
 from lanky.mistakes import plain
 from lanky.plugins import registry
@@ -129,6 +133,24 @@ class CheckVerb:
             help="only check facts whose owner, id, label, or statement contains SUBSTRING",
         )
         parser.add_argument(
+            "--only",
+            default=None,
+            metavar="PREFIX",
+            help=(
+                "check only the claims whose name starts with PREFIX, and the claims "
+                "they use; the rest of the file is left out"
+            ),
+        )
+        parser.add_argument(
+            "--report",
+            choices=("json",),
+            default=None,
+            help=(
+                "print what checking each claim cost, its seconds and how much of each "
+                "budget it used, as JSON and nothing else; the usual lines go to stderr"
+            ),
+        )
+        parser.add_argument(
             "--explain",
             action="store_true",
             help="print reverse-mapped diagnostics and fix suggestions for failing or open facts",
@@ -173,6 +195,17 @@ class CheckVerb:
 
     def run(self, args: argparse.Namespace, /) -> int:
         """Check each file, print its ledger, and report refutations."""
+        if getattr(args, "report", None) is None:
+            return self._run(args, None)
+        bills: list[dict] = []
+        with contextlib.redirect_stdout(sys.stderr):
+            code = self._run(args, bills)
+            report = costs.document(bills)
+        print(json.dumps(report, indent=2))
+        return code
+
+    def _run(self, args: argparse.Namespace, bills: list[dict] | None) -> int:
+        """:meth:`run`, adding to ``bills`` what each file's claims cost when it is a list."""
         files = getattr(args, "files", None)
         files = [*(files if files is not None else [args.file]), *_files_given_as_text(args)]
         files = _in_the_order_given(files, getattr(args, "argv", None))
@@ -190,6 +223,10 @@ class CheckVerb:
                 print(f"lanky check: no such file: {file}")
             return 2
         if getattr(args, "teeth", False):
+            for option, instead in (("only", "-k NAME"), ("report", "--json OUT")):
+                if getattr(args, option, None) is not None:
+                    print(f"lanky check: --teeth takes {instead} and not --{option}")
+                    return 2
             return _report_teeth(files, args)
         for option in ("budget", "seed"):
             if getattr(args, option, None) is not None:
@@ -200,6 +237,7 @@ class CheckVerb:
         fact_filter = getattr(args, "fact_filter", None)
         explain = bool(getattr(args, "explain", False))
         strict = bool(getattr(args, "strict", False))
+        only = getattr(args, "only", None)
         with oracle_env(no_lean=no_lean, no_cas=no_cas):
             if args.verbose:
                 for line in oracle_lines():
@@ -214,6 +252,8 @@ class CheckVerb:
                 "explain": explain,
                 "strict": strict,
                 "table": bool(getattr(args, "table", False)),
+                "only": only,
+                "bills": bills,
             }
             if len(groups) == 1:
                 code, checked, facts = self._check_files(
@@ -233,6 +273,8 @@ class CheckVerb:
                 )
         if args.json and checked:
             Path(args.json).write_text(json.dumps(facts, indent=2, default=str), encoding="utf-8")
+        if only is not None and not checked and not code:
+            return 2  # no file has a claim of that name
         return code
 
     @classmethod
@@ -249,8 +291,11 @@ class CheckVerb:
         explain: bool = False,
         strict: bool = False,
         table: bool = False,
+        only: str | None = None,
+        bills: list[dict] | None = None,
     ) -> tuple[int, int, list[dict]]:
         """Check files in this process, printing each ledger as it is done."""
+        measuring = costs.collecting if bills is not None else contextlib.nullcontext
         code = 0
         checked = 0
         facts: list[dict] = []
@@ -260,12 +305,22 @@ class CheckVerb:
                     print()
                 print(f"==> {file} <==")
             try:
-                ledger = check_path(file, verbose=verbose, fact_filter=fact_filter)
+                with measuring() as spent:
+                    ledger = check_path(
+                        file, verbose=verbose, fact_filter=fact_filter, only=only
+                    )
+                if bills is not None:
+                    bills.append(spent.account(file, ledger))
+            except NoSuchClaim as exc:
+                print(f"lanky check: {exc}")
+                continue
             except Exception as exc:  # noqa: BLE001 - the file is the user's, so show why
                 said = plain(exc)
                 print(f"lanky check: {said or f'{file} could not be imported'}")
                 if said is None:
                     print(traceback.format_exc().rstrip())
+                if bills is not None:
+                    bills.append({"file": file, "error": said or f"{type(exc).__name__}: {exc}"})
                 code = 1
                 continue
             checked += 1
@@ -296,6 +351,8 @@ class CheckVerb:
         explain: bool = False,
         strict: bool = False,
         table: bool = False,
+        only: str | None = None,
+        bills: list[dict] | None = None,
     ) -> tuple[int, int, list[dict]]:
         """Check each group of files in a child process of its own, one after another."""
         code = 0
@@ -317,6 +374,8 @@ class CheckVerb:
                     "explain": explain,
                     "strict": strict,
                     "table": table,
+                    "only": only,
+                    "costs": bills is not None,
                     "facts": facts_wanted,
                     "results": str(results),
                     "path": [os.fsdecode(entry) for entry in sys.path if _is_path(entry)],
@@ -329,20 +388,28 @@ class CheckVerb:
                 try:
                     child = _start_child(spec_path)
                 except OSError as exc:
-                    print(f"lanky check: could not start a process to check {named}: {exc}")
+                    said = f"could not start a process to check {named}: {exc}"
+                    print(f"lanky check: {said}")
+                    if bills is not None:
+                        bills.append({"file": named, "error": said})
                     code = 1
                     continue
                 returncode = _follow(child)
                 report = _read_report(results)
                 if report is None:
-                    print(
-                        f"lanky check: the process checking {named} stopped with "
+                    said = (
+                        f"the process checking {named} stopped with "
                         f"{_how_it_ended(returncode)} before it reported"
                     )
+                    print(f"lanky check: {said}")
+                    if bills is not None:
+                        bills.append({"file": named, "error": said})
                     code = 1
                     continue
                 checked += report["checked"]
                 facts.extend(report["facts"])
+                if bills is not None:
+                    bills.extend(report.get("costs") or ())
                 if report["code"] != returncode:
                     print(
                         f"lanky check: the process checking {named} ended with "
@@ -369,6 +436,11 @@ class CheckVerb:
             CheckVerb._report_table(ledger, verbose=verbose)
         else:
             print(ledger)
+        report_open_steps(ledger)
+        if ledger.left_out:
+            left = _count(len(ledger.left_out), "other claim")
+            print()
+            print(f"--only left {left} out: {', '.join(ledger.left_out)}")
         if proofs is not None:
             report_proofs(ledger, proofs)
         if steps is not None:
@@ -398,6 +470,7 @@ class CheckVerb:
         report_missing(ledger)
         CheckVerb._report_citations(ledger)
         CheckVerb._report_declines(ledger)
+        report_timed_out(ledger)
         report_raised(ledger)
         CheckVerb._report_unproved(ledger, verbose=verbose)
         report_known(ledger)
@@ -727,6 +800,7 @@ def _failed(ledger: Ledger) -> bool:
     return bool(ledger.vacuous() or ledger.duplicated()) or any(
         fact.status is Status.REFUTED
         or isinstance(fact.provenance.get("tactic_refused"), dict)
+        or left_open(fact)
         or (
             isinstance(proof := fact.provenance.get("proof"), dict)
             and proof.get("closed") is False
@@ -862,8 +936,11 @@ def _check_in_child(spec: dict[str, Any]) -> int:
     _PARENT_COLUMNS = spec.get("columns")
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
+    bills: list[dict] | None = [] if spec.get("costs") else None
     code, checked, facts = CheckVerb._check_files(
         spec["files"],
+        only=spec.get("only"),
+        bills=bills,
         verbose=spec["verbose"],
         headings=True,
         show_lean=spec.get("show_lean"),
@@ -874,7 +951,12 @@ def _check_in_child(spec: dict[str, Any]) -> int:
         strict=bool(spec.get("strict", False)),
         table=bool(spec.get("table", False)),
     )
-    report = {"code": code, "checked": checked, "facts": facts if spec["facts"] else []}
+    report = {
+        "code": code,
+        "checked": checked,
+        "facts": facts if spec["facts"] else [],
+        "costs": bills,
+    }
     Path(spec["results"]).write_text(json.dumps(report, default=str), encoding="utf-8")
     return code
 
