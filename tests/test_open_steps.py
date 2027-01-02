@@ -143,7 +143,8 @@ def test_a_false_claim_gets_its_counterexample_and_no_line_to_paste(
 ) -> None:
     path = tmp_path / "false_open.py"
     path.write_text(
-        "from lanky import by, claim\nfrom lanky.prelude import Int\n\n\n@claim\n"
+        "from __future__ import annotations\nfrom lanky import by, claim\n"
+        "from lanky.prelude import Int\n\n\n@claim\n"
         "def squares(n: Int) -> n * n == n:\n    assert n == 1, by(...)\n    return by()\n"
     )
     assert cli.main(["check", str(path)]) == 1
