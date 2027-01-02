@@ -10,7 +10,7 @@ import os
 import sys
 import time
 import types
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -143,6 +143,38 @@ def _only(
         for obj, facts in groups
     ]
     return kept, [owner for owner in owners if owner not in wanted]
+
+
+def _record_only(
+    groups: list[tuple[Any, list[Fact]]],
+    prefix: str,
+    file: Any,
+    ledger: Ledger,
+    record: Callable[[Fact], None],
+    fact_filter: str | None,
+) -> None:
+    """Record the claims ``prefix`` names and what they use, and name the rest in ``ledger``.
+
+    A checker may say only in its answer what the answer rests on, as the rules of a
+    rewrite do, so the facts an answer names are added after it.
+    """
+    kept, left_out = _only(groups, prefix, file)
+    for _obj, facts in kept:
+        for fact in _filter_facts(facts, fact_filter):
+            record(fact)
+    while True:
+        needed = {entry for fact in ledger for entry in fact.rests_on if entry not in ledger}
+        owners = {
+            fact.owner or fact.id for _, facts in groups for fact in facts if fact.id in needed
+        } & set(left_out)
+        if not owners:
+            break
+        left_out = [owner for owner in left_out if owner not in owners]
+        for _obj, facts in groups:
+            for fact in facts:
+                if (fact.owner or fact.id) in owners:
+                    record(fact)
+    ledger.left_out = left_out
 
 
 def _stated(theory: Any, obj: Any) -> list[Fact]:
@@ -1035,7 +1067,10 @@ def check(
             claimed.append(item)
             groups.append((item, item_facts))
         if only is not None:
-            groups, ledger.left_out = _only(groups, only, "what lanky.check() was given")
+            _record_only(
+                groups, only, "what lanky.check() was given", ledger, record, fact_filter
+            )
+            groups = []
         for _item, item_facts in groups:
             for fact in _filter_facts(item_facts, fact_filter):
                 record(fact)
@@ -1131,10 +1166,7 @@ def _check_imported(
         if isinstance(theory, ModuleFactProvider):
             keep(None, list(theory.module_facts(module)))
     if only is not None:
-        groups, ledger.left_out = _only(groups, only, path.name)
-        for _obj, facts in groups:
-            for fact in _filter_facts(facts, fact_filter):
-                record(fact)
+        _record_only(groups, only, path.name, ledger, record, fact_filter)
     return ledger, claimed
 
 

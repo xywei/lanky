@@ -13,10 +13,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-__all__ = ["TIMED_OUT", "Expired", "deadline", "ran_late"]
+__all__ = ["ON_WRITTEN_PROOF", "TIMED_OUT", "Expired", "deadline", "ran_late"]
 
 #: The label of a verdict that a clock decided: another machine may give another.
 TIMED_OUT = "timed out (machine-dependent)"
+#: What the mark of a written proof says it ran out of time on.
+ON_WRITTEN_PROOF = "on its written proof"
 
 
 def ran_late(provenance: dict[str, Any], checker: str, said: str) -> dict[str, list[str]]:

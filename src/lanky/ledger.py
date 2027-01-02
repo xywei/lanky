@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from lanky.deadline import TIMED_OUT
+from lanky.deadline import ON_WRITTEN_PROOF, TIMED_OUT
 
 if TYPE_CHECKING:
     from fractions import Fraction
@@ -457,26 +457,25 @@ class Ledger:
         said = self._said(fact)
         if fact.provenance.get("duplicate_claims"):
             said += " Another claim of the same name was not checked."
-        late = self._late(fact)
-        if late:
-            said += f" {late} {TIMED_OUT}."
-        return f"{self._name(fact)} {said}"
+        return f"{self._name(fact)} {said}{self._late(fact, said)}"
 
-    def _late(self, fact: Fact) -> str:
-        """Who a clock stopped on ``fact`` or on its reading; empty for nobody, or a refutation."""
+    def _late(self, fact: Fact, said: str) -> str:
+        """What a clock stopped on ``fact``, after ``said``; empty for nothing, or a refutation."""
         if fact.status is Status.REFUTED:
             return ""
-        entries = [
-            *(fact.provenance.get("timed_out") or ()),
-            *(fact.provenance.get("vacuity_timed_out") or ()),
-        ]
+        entries = list(fact.provenance.get("timed_out") or ())
+        if TIMED_OUT in said:  # the line of its written proof says it already
+            entries = [entry for entry in entries if not str(entry).endswith(ON_WRITTEN_PROOF)]
         reading = self._facts.get(str(fact.provenance.get("faithful")))
         if reading is not None:
             entries += reading.provenance.get("timed_out") or ()
-        names = dict.fromkeys(str(entry).split(":", 1)[0] for entry in entries)
-        said = [_WHO.get(name, "its reading" if name == "python" else name) for name in names]
-        line = " and ".join(said)
-        return line[:1].upper() + line[1:]
+        line = ""
+        if entries:
+            line += f" {_named_late(entries)} {TIMED_OUT}."
+        vacuity = fact.provenance.get("vacuity_timed_out")
+        if vacuity:
+            line += f" {_named_late(vacuity)} {TIMED_OUT} on whether its conditions can be met."
+        return line
 
     def _name(self, fact: Fact) -> str:
         """What a line calls a fact: its owner, and its statement where the owner has several."""
@@ -671,6 +670,15 @@ def _unknown(fact: Fact) -> str:
         return unknown_names(fact.term)
     except Exception:  # noqa: BLE001 - a line of help is never worth failing a report over
         return ""
+
+
+def _named_late(entries: list[str]) -> str:
+    """The checkers of ``timed_out`` entries, as the start of a sentence."""
+    names = dict.fromkeys(str(entry).split(":", 1)[0] for entry in entries)
+    line = " and ".join(
+        _WHO.get(name, "its reading" if name == "python" else name) for name in names
+    )
+    return line[:1].upper() + line[1:]
 
 
 def _failed_step(proof: dict) -> str:

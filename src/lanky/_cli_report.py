@@ -59,11 +59,14 @@ def left_open(fact: Fact) -> list[str]:
 
 
 def report_open_steps(ledger: Ledger) -> bool:
-    """For each step left open, what it needs, what is known there and a line to paste."""
+    """For each step left open, what it needs, what is known there and a line to paste.
+
+    Not for a claim that is false: no line finishes its proof.
+    """
     steps = [
         (fact, step)
         for fact in ledger
-        if left_open(fact)
+        if left_open(fact) and fact.status is not Status.REFUTED
         for step in fact.provenance["proof"].get("open_steps") or ()
     ]
     for fact, step in steps:

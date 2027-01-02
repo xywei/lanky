@@ -12,7 +12,7 @@ from typing import Any
 from lanky import costs
 from lanky._term_ops import unrefined
 from lanky.citations import Citation
-from lanky.deadline import TIMED_OUT, ran_late
+from lanky.deadline import ON_WRITTEN_PROOF, TIMED_OUT, ran_late
 from lanky.ledger import Fact, Ledger, Status
 from lanky.proofs.compile import Command, compile_proof
 from lanky.proofs.report import CLOSED_WITH_HOLES, Failure, failure_of, fix_for, read, verdict
@@ -309,7 +309,7 @@ def _prove(theorem: Any, fact: Fact, traced: Proof | None) -> Fact:
                 "LANKY_LEAN_BUDGET gives it more seconds",
             )
             fact = fact.with_status(
-                fact.status, **ran_late(fact.provenance, oracle.name, "on its written proof")
+                fact.status, **ran_late(fact.provenance, oracle.name, ON_WRITTEN_PROOF)
             )
             return _failed(fact, where, command, [failure], theorem.path)
         return _not_checked(fact, where, said or "Lean did not answer")

@@ -147,7 +147,9 @@ def isolated(
                 why = TIMED_OUT if late else "stopped"
                 raise ValueError(f"the isolated reader {why} while making a draw")
             skipped[label] = (
-                f"the isolated reader exceeded {seconds:g} seconds or its memory budget"
+                f"the isolated reader took more than {seconds:g} seconds"
+                if late
+                else "the isolated reader stopped, as it does when it runs out of memory"
             )
         finally:
             receive.close()

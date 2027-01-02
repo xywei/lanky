@@ -70,6 +70,15 @@ def test_only_keeps_the_claims_a_written_proof_cites(file) -> None:
     assert all(whole[fact.id] is fact.status for fact in ledger)
 
 
+def test_only_adds_what_an_answer_says_it_rests_on() -> None:
+    """The rules a rewrite was decided by are known from the answer, not from its statement."""
+    path = Path(__file__).parents[1] / "examples" / "pytential_skie.py"
+    ledger = check_path(path, only="laplace_dirichlet_dlp")
+    assert set(_owners(ledger)) == {"laplace_dirichlet_dlp", "jump_D", "compact_D"}
+    assert "jump_S" in ledger.left_out and "jump_D" not in ledger.left_out
+    assert all(entry in ledger for fact in ledger for entry in fact.rests_on)
+
+
 def test_only_is_a_prefix_of_a_name_and_no_part_of_a_statement(file) -> None:
     with pytest.raises(NoSuchClaim, match="double_is_even, double_is_a_sum, four_times"):
         check_path(file, only="even")

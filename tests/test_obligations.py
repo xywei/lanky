@@ -1377,6 +1377,24 @@ def test_what_the_clock_stopped_is_labelled_and_a_proof_is_not(
     assert "timed out" not in Ledger([refuted]).sentence(refuted)
 
 
+def test_a_proved_claim_says_what_the_clock_stopped_and_only_that() -> None:
+    """A time-out over its conditions or its written proof does not read as one of its proof."""
+    from lanky.ledger import Ledger
+
+    proved = _claim_fact(claim((n,), [n >= 0], n + 1 > n)).with_status(Status.PROVED, "lean")
+    asked = proved.with_status(proved.status, vacuity_timed_out=["lean: no answer"])
+    assert Ledger([asked]).sentence(asked).endswith(
+        "proved it. Lean timed out (machine-dependent) on whether its conditions can be met."
+    )
+    failure = {"kind": "time", "headline": "Lean timed out (machine-dependent) on the proof"}
+    written = proved.with_status(
+        proved.status,
+        timed_out=["lean: on its written proof"],
+        proof={"closed": False, "where": "m.py:3", "failures": [failure]},
+    )
+    assert Ledger([written]).sentence(written).count("timed out") == 1
+
+
 def test_another_count_of_heartbeats_asks_lean_again(
     no_session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

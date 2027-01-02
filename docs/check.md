@@ -269,7 +269,9 @@ labelled, in the claim's line and under the table, and another machine may settl
 parabola is not proved: true at all 200 points tried here. Lean timed out (machine-dependent).
 ```
 
-A claim Lean or a counterexample did settle carries no label. SymPy and Maxima count no
+Where Lean or a counterexample settled the claim, no label is put on that verdict. One can
+still follow about the written proof, or about whether the claim's conditions can be met.
+SymPy and Maxima count no
 steps, so their only limit is a clock. The limits are in
 [Setup](setup.md#cli-flags-and-environment-variables).
 

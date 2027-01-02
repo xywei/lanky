@@ -138,6 +138,20 @@ def test_a_claim_the_ladder_proves_still_has_its_open_step(tmp_path, capsys, mon
     assert cli._strict_unproved(ledger) == [fact]
 
 
+def test_a_false_claim_gets_its_counterexample_and_no_line_to_paste(
+    no_lean, tmp_path, capsys
+) -> None:
+    path = tmp_path / "false_open.py"
+    path.write_text(
+        "from lanky import by, claim\nfrom lanky.prelude import Int\n\n\n@claim\n"
+        "def squares(n: Int) -> n * n == n:\n    assert n == 1, by(...)\n    return by()\n"
+    )
+    assert cli.main(["check", str(path)]) == 1
+    printed = capsys.readouterr().out
+    assert "squares is false" in printed
+    assert "LEFT OPEN" not in printed
+
+
 def test_lean_accepts_the_proof_once_the_line_is_pasted(tmp_path, monkeypatch) -> None:
     pytest.importorskip("sympy")
     import os

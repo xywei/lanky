@@ -293,7 +293,8 @@ does the algebra, so without it there is always a line to start from and never m
 
 **A proof with an open step never counts as a proof.** The command exits with status 1,
 also where Lanky proved the claim alone, and the line then says that it holds *but the
-proof written here is left open*.
+proof written here is left open*. For a claim that is false, the check prints the input
+that breaks it and no line to paste.
 
 ## When a step fails
 
