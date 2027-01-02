@@ -23,7 +23,7 @@ def _blocks(page: str, fence: str) -> list[str]:
 # The page's examples and answers, in the order it shows them.
 TOO_WIDE, HEAT, OFFSETS = _blocks(PAGE, "python")
 BREAKS, TESTED, TEETH, PROVED = _blocks(PAGE, "console")
-FALSE, FALSE_STEP, LOOSE_STEP = _blocks(FAILURES, "console")
+FALSE, FALSE_STEP, LOOSE_STEP, LEFT_OPEN = _blocks(FAILURES, "console")
 
 
 def _check(directory: Path, source: str, shown: str, capsys) -> int:
@@ -82,7 +82,7 @@ def test_every_option_it_names_exists(capsys) -> None:
         cli.main(["check", "--help"])
     options = capsys.readouterr().out
     named = set(re.findall(r"(?<![-\w])--?[a-z][a-z-]*", " ".join(re.findall(r"`[^`\n]+`", PAGE))))
-    assert {"--strict", "--no-lean", "--table", "--steps", "-k"} <= named
+    assert {"--strict", "--no-lean", "--table", "--steps", "--only", "--teeth"} <= named
     for option in named:
         assert option in options, option
 
@@ -117,6 +117,35 @@ def test_a_loose_claim_passes_for_a_wrong_scheme(tmp_path, capsys, no_lean) -> N
         path.parent.mkdir()
         path.write_text(source, encoding="utf-8")
         assert cli.main(["check", str(path)]) == code, name
+
+
+def test_lanky_breaks_the_formula_itself(tmp_path, capsys, no_lean) -> None:
+    """Rule 5: ``--teeth`` changes the functions of the file, and only those."""
+    head, formula = "@claim\n", "u + r * (left - 2 * u + right)"
+    step = f"def heat_step(left, u, right, r):\n    return {formula}\n\n\n"
+    path = tmp_path / "heat.py"
+    path.write_text(TOO_WIDE, encoding="utf-8")
+    assert cli.main(["check", "--teeth", str(path)]) == 0
+    assert "not judged  no_new_maximum" in capsys.readouterr().out
+    called = _edit(TOO_WIDE, formula, "heat_step(left, u, right, r)")
+    called = _edit(called, "r: Real)", "r: Real, stable: 0 <= r <= 1 / 2)")
+    path.write_text(_edit(called, head, step + head), encoding="utf-8")
+    assert cli.main(["check", "--teeth", "--strict", str(path)]) == 0
+    assert "  teeth       no_new_maximum  rejected " in capsys.readouterr().out
+
+
+def test_an_open_step_shows_its_goal(tmp_path, capsys, no_lean) -> None:
+    """``by(...)`` fails the check, and prints what is left to show."""
+    last = "by(step[r - 1], offsets_not_negative.conclusion[r - 1])"
+    command, answer = LEFT_OPEN.splitlines()
+    path = tmp_path / "offsets.py"
+    path.write_text(_edit(OFFSETS, last, "by(...)"), encoding="utf-8")
+    assert command == "$ lanky check --no-lean offsets.py"
+    assert cli.main(["check", "--no-lean", str(path)]) == 1
+    said = capsys.readouterr().out
+    assert said.splitlines()[0] == answer
+    for part in ("It is to show", "offset[r] >= 0", "Known here:", "yield by(start, step)"):
+        assert part in said
 
 
 def test_a_tested_claim_does_not_pass_strict(tmp_path, no_lean) -> None:

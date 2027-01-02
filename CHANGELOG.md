@@ -8,10 +8,50 @@ All notable changes to lanky are recorded here. The format follows
 
 ### Added
 
+- **`lanky check --teeth FILE`** says which claims would also hold of a wrong function
+  (#341). It makes small changes to the functions a claim calls, such as a bound off
+  by one or a term dropped, and checks the claims again under each. A claim that rejects
+  none has no teeth, and a change no claim rejects is listed. `--budget` and `--seed`
+  choose the changes, and `--strict` fails on a claim without teeth. From Python,
+  `lanky.teeth.check_teeth(path)`. See `docs/teeth.md`.
+- **A step left open says what it needs.** `by(...)` in a written proof makes
+  `lanky check` print the goal at that line, the facts known there by name and a line
+  to paste, with or without Lean (#344).
+- **`lanky check --only PREFIX`** checks the claims whose name starts with `PREFIX` and
+  the claims they use, and names what it left out (#344).
+- **`lanky check --report json`** prints the seconds and the budget each checker used on
+  each claim (#344).
+- **`LANKY_LEAN_HEARTBEATS`** sets how much work Lean may do on one attempt (#344).
 - **A skill for coding agents** (`skills/idiomatic-lanky`, #348): how to state a claim,
   check it, show that it has teeth, prove it, and read a failed check. The tests
   run its examples and compare what it shows with what `lanky check` prints. It
   is in the source distribution and not in the wheel.
+
+### Changed
+
+- **The same verdict on a slow and on a fast machine.** Lean's attempts at a claim end
+  after sixteen that used up their heartbeats. The limits in seconds are a last resort and
+  five times as long as before: `LANKY_LEAN_TIMEOUT` is 300, `LANKY_LEAN_BUDGET` 600 and
+  `LANKY_LEAN_VACUITY_BUDGET` 150. What one of them stopped, or a limit of seconds of
+  SymPy, Maxima or the check of a claim's reading, is labelled
+  `timed out (machine-dependent)` (#344).
+- **A file with an open step fails its check**: `lanky check` exits with status 1 where
+  a proof has a `by(...)`, also when Lanky proved the claim without that proof, and
+  `--strict` names the claim (#344).
+
+### Fixed
+
+- **A kept answer stands only for what it was given to** (#342):
+  - `lanky check` compiles your files from their text. Python could take its old compiled
+    copy after a quick edit that kept the length, and the check was then of the old text.
+  - A file that is edited while it is checked gets no answer, and neither does one that
+    imports a module this process knows in an older form. `lanky.check.unchanged` does this
+    for other tools.
+  - In Mathlib mode an answer is kept under the Mathlib that the running Lean imported, the
+    trace of its build (`lanky.mathlib.build_key`) and the origin of the toolchain.
+  - A change to the code that audits Lean's answers leaves the kept ones behind. So every
+    answer kept before this version is asked again, once.
+  - `docs/trust-boundary.md` says what this covers and what it does not.
 
 ## [0.19.0] - 2026-12-30
 

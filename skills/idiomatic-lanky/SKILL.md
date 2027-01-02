@@ -72,10 +72,12 @@ It does, so the condition is needed and the check can see when it is missing. Pu
 ## The rules
 
 1. **State the claim first.** Write it as the problem says it, before you look for a proof. Read it aloud. If an engineer could not tell what it says, rewrite it.
-2. **Check after every edit.** Change one thing, then run `lanky check FILE`. Add `--no-lean` for a quick answer, and `-k NAME` for one claim of a long file.
-3. **Say which answer you need, and check for that one.** `lanky check` exits 1 when a claim is false, or when a written proof fails. It exits 0 when a claim is only tested, or when nothing could settle it. So read the line of each claim. If the claim must be proved, done means `lanky check --strict FILE` exits 0.
+2. **Check after every edit.** Change one thing, then run `lanky check FILE`. Add `--no-lean` for a quick answer, and `--only NAME` for one claim of a long file, with the claims it uses.
+3. **Say which answer you need, and check for that one.** `lanky check` exits 1 when a claim is false, when a written proof fails, or when a `by(...)` in it is left open. It exits 0 when a claim is only tested, or when nothing could settle it. So read the line of each claim. If the claim must be proved, done means `lanky check --strict FILE` exits 0.
 4. **Never buy a pass.** Do not weaken a claim, add a condition, write `cite=`, or leave `by(...)` in a proof to make the check quiet. A condition belongs in the claim only if the problem has it. If a claim stays open, leave it as it is, and report which goal is open, what the check said and what you tried.
 5. **Show that the claim has teeth.** Break the formula, a coefficient or a condition on purpose. The check has to fail. If it still passes, the claim says too little: with `+ 1000` on the right side, `no_new_maximum` holds for every wrong scheme you will ever write.
+
+   Lanky can do the breaking too. Put the formula in a plain function that the claim calls, as in `heat_step(left, u, right, r) <= max(left, u, right)`. Then `lanky check --teeth FILE` changes the function in small ways, and lists the changes each claim rejects. `NO TEETH` means the claim rejected none of them. A claim that calls no function of the file is `not judged`. [Can your claim fail?](https://github.com/xywei/lanky/blob/main/docs/teeth.md) reads the report.
 6. **Do not say more than the check said.** `tested` is not proved. A claim about `Real` says nothing of rounding. A claim about a formula says nothing of the program that uses it.
 
 ## Read the answer
@@ -159,6 +161,7 @@ offsets_not_negative holds: Lean proved it.
 | `name.conclusion[r - 1]` | The claim itself at an earlier point. |
 
 - Every case ends with a closing line.
+- Not sure what to cite? Write `by(...)`, with the three dots. The check then prints the goal at that line, the facts you have, and often a line to start from. It exits 1 until you fill the dots in, even if Lean proves the claim by itself.
 - A claim never calls itself. A variable you argue along, such as `r` here, belongs in the `for` of the conclusion.
 - Common facts are in `lanky.known`, such as `exp_of_a_sum`. Import the one you need and name it in `by(...)`.
 - `lanky check --steps FILE` prints the proof step by step, and the point at which each fact was used.

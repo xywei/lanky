@@ -1,4 +1,9 @@
-"""A deadline for Python work an oracle does, kept by an interval timer."""
+"""What a clock stops, and the label of every verdict it leaves.
+
+A checker stops at a count of steps where it has one: Lean's heartbeats, the e-graph's
+iterations and nodes, the points of a draw. Such a stop is the same on every machine. A
+clock is the last resort, and :data:`TIMED_OUT` marks what it left unsettled.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,19 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-__all__ = ["Expired", "deadline"]
+__all__ = ["ON_WRITTEN_PROOF", "TIMED_OUT", "Expired", "deadline", "ran_late"]
+
+#: The label of a verdict that a clock decided: another machine may give another.
+TIMED_OUT = "timed out (machine-dependent)"
+#: What the mark of a written proof says it ran out of time on.
+ON_WRITTEN_PROOF = "on its written proof"
+
+
+def ran_late(provenance: dict[str, Any], checker: str, said: str) -> dict[str, list[str]]:
+    """The mark for a fact on which ``checker`` ran out of time, beside the marks it has."""
+    entry = f"{checker}: {said}"
+    before = list(provenance.get("timed_out") or ())
+    return {"timed_out": before if entry in before else [*before, entry]}
 
 
 class Expired(BaseException):

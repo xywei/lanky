@@ -10,6 +10,7 @@ your task, copy a self-contained recipe, and read the exact trust label it emits
 | What problem are you solving? | Exact `lanky` API | Emitted `evidence_tier` |
 | --- | --- | --- |
 | Write & check math claims in Python | `@claim`, `@condition`, `lanky check` | `numerically-tested` / `decided` / `lean-proved` |
+| Find claims that would also hold of a wrong function | `lanky check --teeth FILE`, `lanky.teeth.check_teeth` | none: a report on the claims ([Can your claim fail?](teeth.md)) |
 | Build lossless symbolic ASTs (zero silent folding) | `lanky.ir` (`Var`, `Quotient`, `Comparison`, `TermKey`, `structurally_equal`) | Untrusted IR (outside TCB) |
 | Index bounded loops/sums concretely or symbolically | `lanky.prelude.Fin` (`Fin[4]` concrete vs `Fin[n]` symbolic) | Domain guard (`0 <= i < n`) into `Obligation`/Lean |
 | Compute outward-rounded rational bounds | `lanky.intervals.Interval`, `compare` | `interval-proved` |

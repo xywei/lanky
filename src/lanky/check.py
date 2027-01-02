@@ -8,12 +8,14 @@ import importlib.util
 import keyword
 import os
 import sys
+import time
 import types
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from lanky import costs
 from lanky.ledger import STATUS_STRENGTH, Fact, Ledger, Status
 from lanky.plugins import (
     TRUST_STRENGTH,
@@ -23,8 +25,10 @@ from lanky.plugins import (
     oracle_availability,
     registry,
 )
+from lanky.sources import SourceLoader, unchanged
 
 __all__ = [
+    "NoSuchClaim",
     "check",
     "check_path",
     "establish",
@@ -36,6 +40,7 @@ __all__ = [
     "oracle_env",
     "oracle_lines",
     "source_roots",
+    "unchanged",
 ]
 
 
@@ -77,6 +82,109 @@ def _matches_filter(fact: Fact, pattern: str) -> bool:
         str(provenance.get("label", "")),
     )
     return any(pattern in field for field in fields)
+
+
+class NoSuchClaim(LookupError):
+    """``--only PREFIX`` names no claim of a file."""
+
+    def __init__(self, file: Any, prefix: str, names: Sequence[str]) -> None:
+        #: The names the file does have, in its order.
+        self.names = list(names)
+        known = ", ".join(self.names) or "no claims at all"
+        super().__init__(f"{file} has no claim whose name starts with {prefix!r}; it has {known}")
+
+
+def _named(owner: str, prefix: str) -> bool:
+    """Whether ``owner``, or a part of it after a dot, starts with ``prefix``."""
+    parts = owner.split(".")
+    return any(".".join(parts[at:]).startswith(prefix) for at in range(len(parts)))
+
+
+def _only(
+    groups: list[tuple[Any, list[Fact]]], prefix: str, file: Any
+) -> tuple[list[tuple[Any, list[Fact]]], list[str]]:
+    """The facts of the claims ``prefix`` names and of what those use, and the names left out.
+
+    What a claim uses is what its written proof cites and the facts its own rest on, so
+    the answer for it is the one the whole file would give.
+    """
+    from lanky.proofs import trace_proof, written_lines
+
+    owners = list(dict.fromkeys(f.owner or f.id for _, facts in groups for f in facts))
+    wanted = {owner for owner in owners if _named(owner, prefix)}
+    if not prefix or not wanted:
+        raise NoSuchClaim(file, prefix, [owner.rsplit("<locals>.", 1)[-1] for owner in owners])
+    of_fact = {f.id: f.owner or f.id for _, facts in groups for f in facts}
+    objects = {
+        fact.owner or fact.id: obj for obj, facts in groups for fact in facts if obj is not None
+    }
+    pending = list(wanted)
+    while pending:
+        owner = pending.pop()
+        used = [
+            entry
+            for _, facts in groups
+            for fact in facts
+            if (fact.owner or fact.id) == owner
+            for entry in fact.rests_on
+        ]
+        fn = getattr(objects.get(owner), "fn", None)
+        if fn is not None and written_lines(fn) is not None:
+            try:
+                cited = trace_proof(objects[owner]).cited
+            except Exception:  # noqa: BLE001 - the check says why the proof cannot be read
+                cited = ()
+            used += [getattr(claim, "fact_id", None) for claim in cited]
+        for entry in used:
+            other = of_fact.get(entry)
+            if other is not None and other not in wanted:
+                wanted.add(other)
+                pending.append(other)
+    kept = [
+        (obj, [fact for fact in facts if (fact.owner or fact.id) in wanted])
+        for obj, facts in groups
+    ]
+    return kept, [owner for owner in owners if owner not in wanted]
+
+
+def _record_only(
+    groups: list[tuple[Any, list[Fact]]],
+    prefix: str,
+    file: Any,
+    ledger: Ledger,
+    record: Callable[[Fact], None],
+    fact_filter: str | None,
+) -> None:
+    """Record the claims ``prefix`` names and what they use, and name the rest in ``ledger``.
+
+    A checker may say only in its answer what the answer rests on, as the rules of a
+    rewrite do, so the facts an answer names are added after it.
+    """
+    kept, left_out = _only(groups, prefix, file)
+    for _obj, facts in kept:
+        for fact in _filter_facts(facts, fact_filter):
+            record(fact)
+    while True:
+        needed = {entry for fact in ledger for entry in fact.rests_on if entry not in ledger}
+        owners = {
+            fact.owner or fact.id for _, facts in groups for fact in facts if fact.id in needed
+        } & set(left_out)
+        if not owners:
+            break
+        left_out = [owner for owner in left_out if owner not in owners]
+        for _obj, facts in groups:
+            for fact in facts:
+                if (fact.owner or fact.id) in owners:
+                    record(fact)
+    ledger.left_out = left_out
+
+
+def _stated(theory: Any, obj: Any) -> list[Fact]:
+    """The facts ``theory`` reads in ``obj``, with the seconds that took."""
+    started = time.perf_counter()
+    facts = list(theory.facts(obj))
+    costs.read(facts, time.perf_counter() - started)
+    return facts
 
 
 def _filter_facts(facts: list[Fact], pattern: str | None) -> list[Fact]:
@@ -178,7 +286,7 @@ def _refuse_a_package_imported_elsewhere(path: Path, package: str, root: Path) -
 
 
 def import_path(path: str | Path) -> Any:
-    """Import a file as a module, without making it ``__main__``."""
+    """Import a file as a module, from its text as it is now, and not as ``__main__``."""
     path = Path(path).resolve()
     if not path.is_file():
         raise FileNotFoundError(str(path))
@@ -186,6 +294,8 @@ def import_path(path: str | Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot import {path}")
+    if type(spec.loader) is importlib.machinery.SourceFileLoader:
+        spec.loader = SourceLoader(name, str(path))
     package = _package_of(path)
     if package is not None:
         _refuse_a_package_imported_elsewhere(path, *package)
@@ -198,7 +308,8 @@ def import_path(path: str | Path) -> Any:
     previous = sys.modules.get(name)
     sys.modules[name] = module
     try:
-        spec.loader.exec_module(module)
+        with unchanged(path):
+            spec.loader.exec_module(module)
     finally:
         for entry in added:
             sys.path.remove(entry)
@@ -215,10 +326,26 @@ def import_path(path: str | Path) -> Any:
     return module
 
 
+def _asked(oracle: Any, question: Fact) -> Fact | None:
+    """What ``oracle`` says of ``question``, its seconds and its draws counted."""
+    with costs.spending(oracle.name):
+        result = oracle.establish(question)
+        if result is not None and oracle.trust_class() == "test":
+            samples = result.provenance.get("samples")
+            if type(samples) is int:
+                costs.count(oracle.name, samples=samples)
+    return result
+
+
 def establish(fact: Fact, verbose: bool = False) -> Fact:
     """Offer one fact to the oracles, strongest trust class first."""
     if fact.is_reading:
         return fact
+    with costs.spending(fact=fact.id):
+        return _establish(fact, verbose)
+
+
+def _establish(fact: Fact, verbose: bool) -> Fact:
     if fact.provenance.get("unfaithful"):
         if verbose:
             print("  not offered to the oracles: its term is not what the annotations compute")
@@ -243,7 +370,7 @@ def establish(fact: Fact, verbose: bool = False) -> Fact:
             if not oracle.can_establish(fact):
                 fact = _not_taken(oracle, fact)
                 continue
-            result = oracle.establish(fact)
+            result = _asked(oracle, fact)
         except Exception as exc:  # noqa: BLE001 - one oracle must not stop the rest
             fact = _with_raise(fact, oracle, exc, verbose=verbose)
             continue
@@ -253,6 +380,12 @@ def establish(fact: Fact, verbose: bool = False) -> Fact:
         result = _with_raised(result, _declines(fact.provenance.get("raised")))
         if _settles(oracle, fact, result):
             result = result.with_status(result.status, trust_class=oracle.trust_class())
+            if result.status in (Status.PROVED, Status.CERTIFIED, Status.REFUTED):
+                # settled without the checker that ran out of time
+                result = replace(
+                    result,
+                    provenance={k: v for k, v in result.provenance.items() if k != "timed_out"},
+                )
             fact = _cross_check(
                 result, gaps, handed=fact, verbose=verbose, settled_by=oracle
             )
@@ -374,7 +507,7 @@ def _examine_axiom(fact: Fact, verbose: bool = False) -> Fact:
         try:
             if not oracle.can_establish(fact):
                 continue
-            result = oracle.establish(fact)
+            result = _asked(oracle, fact)
         except Exception as exc:  # noqa: BLE001 - one oracle must not stop the rest
             fact = _with_raise(fact, oracle, exc, verbose=verbose)
             continue
@@ -416,7 +549,7 @@ def _examine_condition(fact: Fact, verbose: bool = False) -> Fact:
         try:
             if not oracle.can_establish(fact):
                 continue
-            result = oracle.establish(fact)
+            result = _asked(oracle, fact)
         except Exception as exc:  # noqa: BLE001 - one oracle must not stop the rest
             fact = _with_raise(fact, oracle, exc, verbose=verbose)
             continue
@@ -517,7 +650,7 @@ def _cross_check(
         try:
             if not oracle.can_establish(sampled):
                 continue
-            result = oracle.establish(sampled)
+            result = _asked(oracle, sampled)
         except Exception as exc:  # noqa: BLE001 - a cross-check must not fail a check
             fact = _with_raise(
                 fact, oracle, exc, verbose=verbose, context="while it sampled the claim again"
@@ -600,8 +733,9 @@ def _examine_vacuity(fact: Fact, verbose: bool = False) -> Fact:
             unsatisfied_detail=_skipped(fact.provenance),
         )
     raised: list[str] = []
-    found = _inconsistency(fact, verbose=verbose, raised=raised)
-    fact = _with_raised(fact, raised)
+    late: list[str] = []
+    found = _inconsistency(fact, verbose=verbose, raised=raised, late=late)
+    fact = _with_late(_with_raised(fact, raised), late)
     if found is None:
         return fact
     name, result = found
@@ -660,8 +794,11 @@ def _examine_goal_guard(fact: Fact, verbose: bool = False) -> Fact:
         if unreached:
             fact = fact.with_status(fact.status, goal_unreached=unreached)
     raised: list[str] = []
-    found = _stronger_than_a_heuristic(goal_guard_fact(fact), verbose=verbose, raised=raised)
-    fact = _with_raised(fact, raised)
+    late: list[str] = []
+    found = _stronger_than_a_heuristic(
+        goal_guard_fact(fact), verbose=verbose, raised=raised, late=late
+    )
+    fact = _with_late(_with_raised(fact, raised), late)
     if found is None:
         return fact
     name, result = found
@@ -723,15 +860,28 @@ def goal_guard_fact(fact: Fact) -> Fact:
     )
 
 
+def _with_late(fact: Fact, entries: list[str]) -> Fact:
+    """``fact``, with what ran out of time over whether its conditions can be met."""
+    return fact.with_status(fact.status, vacuity_timed_out=entries) if entries else fact
+
+
 def _inconsistency(
-    fact: Fact, verbose: bool = False, raised: list[str] | None = None
+    fact: Fact,
+    verbose: bool = False,
+    raised: list[str] | None = None,
+    late: list[str] | None = None,
 ) -> tuple[str, Fact] | None:
     """The first decision procedure or kernel that proves the hypotheses inconsistent."""
-    return _stronger_than_a_heuristic(hypotheses_fact(fact), verbose=verbose, raised=raised)
+    return _stronger_than_a_heuristic(
+        hypotheses_fact(fact), verbose=verbose, raised=raised, late=late
+    )
 
 
 def _stronger_than_a_heuristic(
-    question: Fact, verbose: bool = False, raised: list[str] | None = None
+    question: Fact,
+    verbose: bool = False,
+    raised: list[str] | None = None,
+    late: list[str] | None = None,
 ) -> tuple[str, Fact] | None:
     """The first decision procedure or kernel that establishes ``question``."""
     for oracle in registry.sorted_oracles():
@@ -743,7 +893,7 @@ def _stronger_than_a_heuristic(
         try:
             if not oracle.can_establish(question):
                 continue
-            result = oracle.establish(question)
+            result = _asked(oracle, question)
         except Exception as exc:  # noqa: BLE001 - one oracle must not stop the rest
             entry = _raise_entry(oracle, exc, f"while it was asked whether {question.statement}")
             if verbose:
@@ -754,7 +904,14 @@ def _stronger_than_a_heuristic(
         if result is None:
             continue
         if STATUS_STRENGTH.get(result.status, 0) > STATUS_STRENGTH[Status.TESTED]:
+            if late is not None:
+                late.clear()
             return oracle.name, result
+        if late is not None:
+            late.extend(
+                f"{entry}, asked whether {question.statement}"
+                for entry in result.provenance.get("timed_out") or ()
+            )
     return None
 
 
@@ -811,14 +968,27 @@ def check_path(
     verbose: bool = False,
     *,
     fact_filter: str | None = None,
+    only: str | None = None,
 ) -> Ledger:
-    """Check one file and return the ledger of the claims it defines."""
+    """Check one file and return the ledger of the claims it defines.
+
+    With ``only``, of the claims whose name starts with it, and of what those use;
+    :class:`NoSuchClaim` when there are none.
+    """
     import lanky.oracles  # noqa: F401 - registers the built-in oracles
 
     refuse_optimized()
     registry.load_entry_points()
     path = Path(path).resolve()
+    # an edit while the check runs leaves it with an answer for a text that is gone
+    with unchanged(path):
+        return _check_file(path, verbose, fact_filter, only)
 
+
+def _check_file(
+    path: Path, verbose: bool, fact_filter: str | None, only: str | None = None
+) -> Ledger:
+    """The ledger of the file at ``path``, as :func:`check_path` returns it."""
     with registry.collecting() as decorated:
         try:
             module = import_path(path)
@@ -833,7 +1003,7 @@ def check_path(
     refused = _collect_refused_scripts()
     try:
         ledger, claimed = _check_imported(
-            path, module, decorated, refused, verbose, fact_filter=fact_filter
+            path, module, decorated, refused, verbose, fact_filter=fact_filter, only=only
         )
     finally:
         _forget_oracle_scripts(refused)
@@ -852,6 +1022,7 @@ def check(
     *,
     verbose: bool = False,
     fact_filter: str | None = None,
+    only: str | None = None,
     no_lean: bool = False,
     no_cas: bool = False,
     no_egraph: bool = False,
@@ -864,7 +1035,7 @@ def check(
         target = [claim for claim in named if claim.__module__ == target.__name__]
     with oracle_env(no_lean=no_lean, no_cas=no_cas, no_egraph=no_egraph):
         if isinstance(target, str | os.PathLike):
-            return check_path(target, verbose=verbose, fact_filter=fact_filter)
+            return check_path(target, verbose=verbose, fact_filter=fact_filter, only=only)
 
         import lanky.oracles  # noqa: F401 - registers the built-in oracles
 
@@ -890,23 +1061,30 @@ def check(
                 print(f"{fact.where} {fact.owner}: {fact.statement}")
             ledger.add(establish(fact, verbose=verbose))
 
+        groups: list[tuple[Any, list[Fact]]] = []
         for item in items:
             if isinstance(item, Fact):
-                for fact in _filter_facts([item], fact_filter):
-                    record(fact)
+                groups.append((None, [item]))
                 continue
             if id(item) in seen_objs:
                 continue
             seen_objs.add(id(item))
             item_facts: list[Fact] = []
             for theory in registry.theories:
-                item_facts.extend(theory.facts(item))
+                item_facts.extend(_stated(theory, item))
             if not item_facts:
                 raise TypeError(
                     f"lanky.check() cannot check {type(item).__name__}: expected a Claim, "
                     "Condition, Rewrite, Fact, sequence of them, or file path"
                 )
             claimed.append(item)
+            groups.append((item, item_facts))
+        if only is not None:
+            _record_only(
+                groups, only, "what lanky.check() was given", ledger, record, fact_filter
+            )
+            groups = []
+        for _item, item_facts in groups:
             for fact in _filter_facts(item_facts, fact_filter):
                 record(fact)
 
@@ -947,6 +1125,7 @@ def _check_imported(
     verbose: bool,
     *,
     fact_filter: str | None = None,
+    only: str | None = None,
 ) -> tuple[Ledger, list[Any]]:
     """The ledger of what importing ``path`` decorated, and the objects it claimed (see above)."""
     ledger = Ledger()
@@ -972,6 +1151,15 @@ def _check_imported(
             established = established.with_status(established.status, tactic_refused=said)
         ledger.add(established)
 
+    groups: list[tuple[Any, list[Fact]]] = []
+
+    def keep(obj: Any, facts: list[Fact]) -> None:
+        if only is None:
+            for fact in _filter_facts(facts, fact_filter):
+                record(fact)
+        else:
+            groups.append((obj, facts))
+
     for obj in decorated:
         if id(obj) in collected:
             continue
@@ -983,15 +1171,15 @@ def _check_imported(
         for theory in registry.theories:
             owned_facts = [
                 fact
-                for fact in theory.facts(obj)
+                for fact in _stated(theory, obj)
                 if not (owned is None and not _recorded_in(fact, path))
             ]
-            for fact in _filter_facts(owned_facts, fact_filter):
-                record(fact)
+            keep(obj, owned_facts)
     for theory in registry.theories:
         if isinstance(theory, ModuleFactProvider):
-            for fact in _filter_facts(list(theory.module_facts(module)), fact_filter):
-                record(fact)
+            keep(None, list(theory.module_facts(module)))
+    if only is not None:
+        _record_only(groups, only, path.name, ledger, record, fact_filter)
     return ledger, claimed
 
 
@@ -1045,6 +1233,7 @@ class _CallableCheckModule(types.ModuleType):
         *,
         verbose: bool = False,
         fact_filter: str | None = None,
+        only: str | None = None,
         no_lean: bool = False,
         no_cas: bool = False,
         no_egraph: bool = False,
@@ -1054,6 +1243,7 @@ class _CallableCheckModule(types.ModuleType):
             target,
             verbose=verbose,
             fact_filter=fact_filter,
+            only=only,
             no_lean=no_lean,
             no_cas=no_cas,
             no_egraph=no_egraph,

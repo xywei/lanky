@@ -441,6 +441,7 @@ def test_the_deadline_declines_a_simplification_that_runs_long(cas, monkeypatch)
     assert time.monotonic() - started < 10
     assert result.status is Status.ASSUMED
     assert result.provenance["declined"] == "cas: sympy did not finish within 0.2 s"
+    assert result.provenance["timed_out"] == ["cas: sympy did not finish within 0.2 s"]
 
 
 def test_a_deadline_set_around_the_oracle_is_raised_again(cas, monkeypatch) -> None:

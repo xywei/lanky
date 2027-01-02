@@ -513,7 +513,7 @@ def test_check_identity_maxima_mocked_timeout_and_missing_binary(
     assert cert.status == "declined"
     assert cert.evidence_tier is None
     assert cert.metadata["timed_out"] is True
-    assert "timed out" in cert.metadata["reason"]
+    assert "timed out (machine-dependent)" in cert.metadata["reason"]
 
     # Invalid timeout rejected
     with pytest.raises(ValueError, match="timeout"):

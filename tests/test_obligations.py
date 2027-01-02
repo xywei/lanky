@@ -1325,6 +1325,95 @@ def test_a_claim_whose_budget_ran_out_is_left_open_again_without_lean(
     }
 
 
+_STEPS_SPENT = (False, "(deterministic) timeout at `whnf`, maximum number of heartbeats", True)
+
+
+def test_a_ladder_stops_at_a_count_of_steps_and_reads_the_same_from_the_cache(
+    no_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lean's heartbeats stop an attempt, and a count of such stops the ladder: no clock.
+
+    The verdict is the one a slower or a faster machine gives, so it has no time label.
+    """
+    from lanky.backends.lean import limits
+
+    monkeypatch.setattr(limits, "EXHAUSTED_ATTEMPTS", 3)
+    monkeypatch.delenv("LANKY_LEAN_MATHLIB", raising=False)
+    monkeypatch.delenv("LANKY_LEAN_HEARTBEATS", raising=False)
+    oracle, started = no_session
+    asked = _answering(monkeypatch, [_STEPS_SPENT] * 100)
+    term = claim((n,), [n >= 0], n * n + 1 > n)
+    cold = oracle.establish(_claim_fact(term))
+    assert len(asked) == 3
+    assert cold.status is Status.ASSUMED
+    assert "timed_out" not in cold.provenance
+    said = cold.provenance["lean_reason"]
+    assert said.startswith("3 of the first 3 attempts used up their 200000 heartbeats"), said
+    warm = _second_check(monkeypatch, oracle).establish(_claim_fact(term))
+    assert started == []
+    assert len(asked) == 3
+    assert warm.provenance["lean_reason"] == said
+    assert "timed_out" not in warm.provenance
+
+
+def test_what_the_clock_stopped_is_labelled_and_a_proof_is_not(
+    no_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A spent budget of seconds marks the fact, cold and from the cache, and its line says so."""
+    from lanky.ledger import Ledger
+
+    monkeypatch.delenv("LANKY_LEAN_MATHLIB", raising=False)
+    oracle, _started = no_session
+    _answering(monkeypatch, [(False, "no", True)])
+    term = claim((n,), [n >= 0], n + 1 > n)
+    cold = oracle.establish(_claim_fact(term))
+    warm = _second_check(monkeypatch, oracle).establish(_claim_fact(term))
+    for fact in (cold, warm):
+        (entry,) = fact.provenance["timed_out"]
+        assert entry.startswith("lean: the ladder's budget of 600 s ran out"), entry
+        line = Ledger([fact]).sentence(fact)
+        assert line.endswith("Lean timed out (machine-dependent)."), line
+    refuted = cold.with_status(Status.REFUTED, "property-test")
+    assert "timed out" not in Ledger([refuted]).sentence(refuted)
+
+
+def test_a_proved_claim_says_what_the_clock_stopped_and_only_that() -> None:
+    """A time-out over its conditions or its written proof does not read as one of its proof."""
+    from lanky.ledger import Ledger
+
+    proved = _claim_fact(claim((n,), [n >= 0], n + 1 > n)).with_status(Status.PROVED, "lean")
+    asked = proved.with_status(proved.status, vacuity_timed_out=["lean: no answer"])
+    assert Ledger([asked]).sentence(asked).endswith(
+        "proved it. Lean timed out (machine-dependent) on whether its conditions can be met."
+    )
+    failure = {"kind": "time", "headline": "Lean timed out (machine-dependent) on the proof"}
+    written = proved.with_status(
+        proved.status,
+        timed_out=["lean: on its written proof"],
+        proof={"closed": False, "where": "m.py:3", "failures": [failure]},
+    )
+    assert Ledger([written]).sentence(written).count("timed out") == 1
+
+
+def test_another_count_of_heartbeats_asks_lean_again(
+    no_session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What Lean could not do in one count of steps it may do in a larger one."""
+    monkeypatch.delenv("LANKY_LEAN_MATHLIB", raising=False)
+    monkeypatch.delenv("LANKY_LEAN_HEARTBEATS", raising=False)
+    oracle, _started = no_session
+    asked = _answering(monkeypatch, [_STEPS_SPENT] * 100)
+    term = claim((n,), [n >= 0], n * n + 1 > n)
+    oracle.establish(_claim_fact(term))
+    first = len(asked)
+    monkeypatch.setenv("LANKY_LEAN_HEARTBEATS", "400000")
+    oracle.establish(_claim_fact(term))
+    assert len(asked) == 2 * first
+    monkeypatch.setenv("LANKY_LEAN_HEARTBEATS", "many")
+    refused = oracle.establish(_claim_fact(term))
+    assert "not a whole number above 0" in refused.provenance["declined"]
+
+
 def test_more_time_asks_lean_again(no_session, monkeypatch: pytest.MonkeyPatch) -> None:
     """A larger budget, or a larger timeout, may answer what the cold check could not."""
     monkeypatch.delenv("LANKY_LEAN_MATHLIB", raising=False)

@@ -32,6 +32,7 @@ from lanky.backends.lean.tactics import (
     _nonzero,
 )
 from lanky.citations import restatements
+from lanky.deadline import ran_late
 from lanky.ledger import Fact, Status
 from lanky.obligations import (
     attempts,
@@ -279,7 +280,7 @@ class _LeanObligationMixin:
         owner = fact.owner or fact.id
         directory = self.session.mathlib if reals else None
         version = self._cache_version()
-        real_key = _mathlib_key(directory) if reals else None
+        real_key = self._answer_key(self.session) if reals else None
         records: list[dict] | None = None
         pending = obligation.parts
         cached: list[dict | None] = [None] * len(pending)
@@ -367,8 +368,11 @@ class _LeanObligationMixin:
                     rests_on=tuple(dict.fromkeys((*fact.rests_on, *obligation.rests_on))),
                 )
             return result
+        reason = _missed_text(records)
+        if any(record.get("timed_out") for record in records):
+            common |= ran_late(fact.provenance, self.name, reason)
         return fact.with_status(
-            fact.status, lean_tried=len(records), lean_reason=_missed_text(records), **common
+            fact.status, lean_tried=len(records), lean_reason=reason, **common
         )
 
     def _pool_error(self) -> str:
@@ -596,6 +600,10 @@ class _LeanObligationMixin:
     @staticmethod
     def _answer_key(session: LeanSession) -> str | None:
         if session.mathlib is not None:
+            imported = getattr(session, "imported", None)
+            if imported is not None:
+                # what the running Lean imported, whatever the project's files say now
+                return imported[0]
             found = _mathlib_key(session.mathlib)
             if found is None and session.version and session.mathlib_revision:
                 found = f"{session.version}+mathlib@{session.mathlib_revision}"
@@ -783,6 +791,7 @@ class _LeanObligationMixin:
                 ),
                 "lean_counterexample_detail": last,
                 "lean_refutation": sources[-1][1],
+                **ran_late(fact.provenance, self.name, "no answer about the counterexample"),
             }
         else:
             outcome = {

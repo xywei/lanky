@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from importlib.util import find_spec
 from typing import Any
 
+from lanky import costs
 from lanky import mathlib as mathlib_mode
 from lanky.audit import audit_failure, audited, axioms_of
 from lanky.plugins import registry
@@ -27,6 +28,7 @@ __all__ = [
     "BUILD_LOCK",
     "DEFAULT_MATHLIB_JOBS",
     "DEFAULT_SESSION_MEMORY",
+    "DEFAULT_HEARTBEATS",
     "DEFAULT_TIMEOUT",
     "MATHLIB_IMPORT_TIMEOUT",
     "MATHLIB_PROBE",
@@ -36,11 +38,17 @@ __all__ = [
     "LeanSession",
     "candidate_versions",
     "default_cache_dir",
+    "heartbeats",
     "kill_servers",
+    "out_of_heartbeats",
 ]
 
 
-DEFAULT_TIMEOUT = float(os.environ.get("LANKY_LEAN_TIMEOUT", "60"))
+#: Lean's own count of steps for one attempt, which stops it at the same point on every
+#: machine. ``LANKY_LEAN_HEARTBEATS`` gives an attempt more.
+DEFAULT_HEARTBEATS = 200_000
+#: Seconds for one attempt: a guard for a tactic that does not count its heartbeats.
+DEFAULT_TIMEOUT = float(os.environ.get("LANKY_LEAN_TIMEOUT", "300"))
 BUDGET_SPENT = "the budget ran out before the attempt was sent"
 DEFAULT_SESSION_MEMORY = 512.0
 MATHLIB_IMPORT_TIMEOUT = float(os.environ.get("LANKY_LEAN_MATHLIB_IMPORT_TIMEOUT", "600"))
@@ -129,6 +137,21 @@ def _spent(until: float | None) -> bool:
 
 def _out_of_time(detail: str) -> bool:
     return detail == BUDGET_SPENT or detail.startswith("TimeoutError")
+
+
+def heartbeats() -> int:
+    """How many heartbeats Lean gives one attempt (``LANKY_LEAN_HEARTBEATS``)."""
+    text = os.environ.get("LANKY_LEAN_HEARTBEATS")
+    if text is None or not text.strip():
+        return DEFAULT_HEARTBEATS
+    if not text.strip().isdecimal() or int(text) == 0:
+        raise ValueError(f"LANKY_LEAN_HEARTBEATS is {text!r}, which is not a whole number above 0")
+    return int(text)
+
+
+def out_of_heartbeats(detail: str) -> bool:
+    """Whether Lean stopped an attempt at its heartbeats, as it would on any machine."""
+    return "deterministic" in detail and "timeout" in detail
 
 
 # {{{ choosing a Lean version
@@ -268,6 +291,9 @@ class LeanSession:
         self.error: str | None = None
         self.environment: int | None = None
         self.mathlib_revision: str | None = None
+        #: The key of the Mathlib this process imported, in a tuple of its own: ``None``
+        #: before an import, and ``(None,)`` where no key names what was imported.
+        self.imported: tuple[str | None] | None = None
         self._group: int | None = None
         self._config: Any = None
         self._held_at_start: float | None = None
@@ -398,6 +424,10 @@ class LeanSession:
 
         import_timeout = MATHLIB_IMPORT_TIMEOUT
         probe_cmd = MATHLIB_PROBE
+        # Read before and after: a project changed in between has no key here, and a
+        # project changed later is not what this process answers from.
+        self.imported = (None,)
+        key = mathlib_mode.build_key(self.mathlib)
         try:
             response = self.server.run(Command(cmd="import Mathlib"), timeout=import_timeout)
         except TimeoutError:
@@ -443,16 +473,21 @@ class LeanSession:
                 )
             return False
         self.environment = self._quieted(environment)
+        if key is not None and key == mathlib_mode.build_key(self.mathlib):
+            self.imported = (key,)
         return True
 
     def _quieted(self, environment: int | None) -> int | None:
         try:
             from lean_interact import Command
 
+            options = QUIET_LINTERS
+            if (given := heartbeats()) != DEFAULT_HEARTBEATS:
+                options += f"\nset_option maxHeartbeats {given}"
             command = (
-                Command(cmd=QUIET_LINTERS)
+                Command(cmd=options)
                 if environment is None
-                else Command(cmd=QUIET_LINTERS, env=environment)
+                else Command(cmd=options, env=environment)
             )
             response = self.server.run(command, timeout=max(self.timeout, QUIET_TIMEOUT))
         except Exception:  # noqa: BLE001
@@ -521,6 +556,7 @@ class LeanSession:
         """Stop the Lean process if running."""
         self._forget()
         self._quiet = None
+        self.imported = None
         server, self.server = self.server, None
         if server is not None:
             with contextlib.suppress(Exception):
@@ -557,6 +593,7 @@ class LeanSession:
             if environment is not None
             else Command(cmd=source)
         )
+        costs.count("lean", attempts=1)
         try:
             response = self.server.run(command, timeout=timeout)
         except Exception as exc:  # noqa: BLE001
@@ -567,6 +604,8 @@ class LeanSession:
         message = getattr(response, "message", None)
         if message is not None:
             return None, str(message)
+        if any(out_of_heartbeats(said) for said in _errors(response)):
+            costs.count("lean", out_of_heartbeats=1)
         return response, ""
 
     def run(self, source: str, until: float | None = None) -> tuple[bool, str]:

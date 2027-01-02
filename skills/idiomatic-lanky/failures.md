@@ -35,6 +35,15 @@ offsets_not_negative holds: Lean proved it, but not by the proof written here: a
 
 The step is true at the numbers tried, and the facts in its `by(...)` do not give it. Here the case `r > 0` named `step[r - 1]` and forgot the claim at `r - 1`. The check exits 1, even where Lean proved the claim in another way. `lanky check --table offsets.py` says what each fact gives, what is left over, and often the fact that is missing. This needs Lean.
 
+## A step is left open
+
+```console
+$ lanky check --no-lean offsets.py
+offsets_not_negative is not proved: its proof is left open at offsets.py:20.
+```
+
+The line has `by(...)` with the three dots. Below this the check prints what the line is to show and the facts you can name there. Put those facts in place of the dots. The line it offers to start from is a guess: here it leaves out the claim at the row before. If you cannot close the step, leave the dots and report the goal as printed.
+
 ## Nothing settled it
 
 | The line says | Why | What to do |
