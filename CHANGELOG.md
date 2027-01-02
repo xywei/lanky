@@ -6,6 +6,13 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A skill for coding agents** (`skills/idiomatic-lanky`, #348): how to state a claim,
+  check it, show that it has teeth, prove it, and read a failed check. The tests
+  run its examples and compare what it shows with what `lanky check` prints. It
+  is in the source distribution and not in the wheel.
+
 ## [0.19.0] - 2026-12-30
 
 ### Added

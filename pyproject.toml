@@ -66,8 +66,8 @@ lanky = "lanky.cli:main"
 lanky = "lanky.pytest_plugin"
 
 # The sdist is the source a downstream packager builds and tests from: the
-# package, its tests, the examples and the documentation the tests compare with
-# a real run. Named rather than left to the default, which takes every file
+# package, its tests, the examples, the documentation the tests compare with
+# a real run, and the skill for coding agents, which is not part of the wheel. Named rather than left to the default, which takes every file
 # git does not ignore, so that a stray file in a checkout never ships.
 # (pyproject.toml, the README and the license file go in regardless.)
 [tool.hatch.build.targets.sdist]
@@ -76,6 +76,7 @@ include = [
     "/tests",
     "/examples",
     "/docs",
+    "/skills",
     "/CHANGELOG.md",
     "/CITATION.cff",
     "/CONTRIBUTING.md",
