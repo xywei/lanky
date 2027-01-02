@@ -170,6 +170,28 @@ class CheckVerb:
             action="store_true",
             help="exit non-zero if any fact remains assumed or unproved",
         )
+        parser.add_argument(
+            "--teeth",
+            action="store_true",
+            help=(
+                "change the functions of each file in small ways instead, and say which "
+                "claims notice (with --strict, exit non-zero if one does not)"
+            ),
+        )
+        parser.add_argument(
+            "--budget",
+            type=int,
+            default=None,
+            metavar="N",
+            help="with --teeth: try at most N changes a file (default: 24)",
+        )
+        parser.add_argument(
+            "--seed",
+            type=int,
+            default=None,
+            metavar="N",
+            help="with --teeth: which changes the budget picks (default: 0)",
+        )
 
     def run(self, args: argparse.Namespace, /) -> int:
         """Check each file, print its ledger, and report refutations."""
@@ -200,6 +222,16 @@ class CheckVerb:
             for file in missing:
                 print(f"lanky check: no such file: {file}")
             return 2
+        if getattr(args, "teeth", False):
+            for option, instead in (("only", "-k NAME"), ("report", "--json OUT")):
+                if getattr(args, option, None) is not None:
+                    print(f"lanky check: --teeth takes {instead} and not --{option}")
+                    return 2
+            return _report_teeth(files, args)
+        for option in ("budget", "seed"):
+            if getattr(args, option, None) is not None:
+                print(f"lanky check: --{option} goes with --teeth")
+                return 2
         no_lean = bool(getattr(args, "no_lean", False))
         no_cas = bool(getattr(args, "no_cas", False))
         fact_filter = getattr(args, "fact_filter", None)
@@ -802,6 +834,40 @@ def terminal_columns() -> int | None:
     except (AttributeError, ValueError):
         return None
     return shutil.get_terminal_size().columns
+
+
+def _report_teeth(files: list[str], args: argparse.Namespace) -> int:
+    """``--teeth``: which claims of each file notice a small change to its functions."""
+    from lanky.teeth import BUDGET, check_teeth
+
+    budget = BUDGET if (given := getattr(args, "budget", None)) is None else given
+    if budget < 1:
+        print("lanky check: --budget is a number of changes, at least 1")
+        return 2
+    code = 0
+    reports = []
+    for index, file in enumerate(files):
+        if index:
+            print()
+        try:
+            report = check_teeth(
+                file,
+                budget=budget,
+                seed=getattr(args, "seed", None) or 0,
+                only=getattr(args, "fact_filter", None),
+                no_cas=bool(getattr(args, "no_cas", False)),
+            )
+        except (RuntimeError, SyntaxError) as exc:
+            print(f"lanky check: {exc}")
+            code = 1
+            continue
+        reports.append(report.to_dict())
+        print(report)
+        if report.toothless and getattr(args, "strict", False):
+            code = 1
+    if getattr(args, "json", None):
+        Path(args.json).write_text(json.dumps(reports, indent=2), encoding="utf-8")
+    return code
 
 
 def _files_given_as_text(args: argparse.Namespace) -> list[str]:

@@ -8,6 +8,12 @@ All notable changes to lanky are recorded here. The format follows
 
 ### Added
 
+- **`lanky check --teeth FILE`** says which claims would also hold of a wrong function
+  (#341). It makes small changes to the functions a claim calls, such as a bound off
+  by one or a term dropped, and checks the claims again under each. A claim that rejects
+  none has no teeth, and a change no claim rejects is listed. `--budget` and `--seed`
+  choose the changes, and `--strict` fails on a claim without teeth. From Python,
+  `lanky.teeth.check_teeth(path)`. See `docs/teeth.md`.
 - **A step left open says what it needs.** `by(...)` in a written proof makes
   `lanky check` print the goal at that line, the facts known there by name and a line
   to paste, with or without Lean (#344).
