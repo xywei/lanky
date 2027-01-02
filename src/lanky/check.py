@@ -982,10 +982,12 @@ def check_path(
     path = Path(path).resolve()
     # an edit while the check runs leaves it with an answer for a text that is gone
     with unchanged(path):
-        return _check_file(path, verbose, fact_filter)
+        return _check_file(path, verbose, fact_filter, only)
 
 
-def _check_file(path: Path, verbose: bool, fact_filter: str | None) -> Ledger:
+def _check_file(
+    path: Path, verbose: bool, fact_filter: str | None, only: str | None = None
+) -> Ledger:
     """The ledger of the file at ``path``, as :func:`check_path` returns it."""
     with registry.collecting() as decorated:
         try:
