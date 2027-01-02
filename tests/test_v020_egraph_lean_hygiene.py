@@ -273,7 +273,7 @@ def test_lean_oracle_prove_obligations_batch_dispatches_all(
     assert len(disabled) == 3
     assert all(c.status == "declined" for c in disabled)
 
-    # When enabled, dispatches each obligation through prove_obligation.
+    # When enabled and available, dispatches each obligation through prove_obligation.
     monkeypatch.delenv("LANKY_LEAN_DISABLE", raising=False)
     fake_certs = [
         Certificate(
@@ -284,7 +284,10 @@ def test_lean_oracle_prove_obligations_batch_dispatches_all(
         )
         for ob in obs
     ]
-    with patch.object(oracle, "prove_obligation", side_effect=fake_certs) as mocked:
+    with (
+        patch.object(oracle, "availability", return_value=(True, "")),
+        patch.object(oracle, "prove_obligation", side_effect=fake_certs) as mocked,
+    ):
         result = oracle.prove_obligations(obs)
     assert result == tuple(fake_certs)
     assert mocked.call_count == 3
