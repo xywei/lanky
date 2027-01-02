@@ -223,6 +223,7 @@ the rest of the notation.
 | [Proof-carrying E-graph engine](egraph.md) | Equality saturation, `RING_RULES` / `HORNER_RULES` / `FMA_RULES` / `CANCELLATION_RULES`, and replayable rewrite proofs. |
 | [HPC indexing, octrees & distributed invariants](hpc.md) | Core-Lean HPC lemmas, `certify_csr_disjoint_writes`, `ScheduleOrderObligation`, and stateful `RankInvarianceObligation`. |
 | [Check a file and read the result](check.md) | Every word `lanky check` prints, how a statement's arithmetic is read, and how your annotations are checked. |
+| [Can your claim fail?](teeth.md) | `lanky check --teeth`: change the functions a claim is about, and see whether it notices. |
 | [Name a condition](conditions.md) | `@condition`, and what `with` can assume. |
 | [Write a proof](proofs.md) | The whole notation on one card, what a failing step prints, and what Lanky refuses. |
 | [What Lanky knows](known.md) | The facts that ship with Lanky, and how a proof cites them. |
