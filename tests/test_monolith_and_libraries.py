@@ -12,14 +12,14 @@ from pathlib import Path
 import pytest
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "lanky"
-MONOLITH_LOC_LIMIT = 1500
+MONOLITH_LOC_LIMIT = 1000
 
 
 # {{{ modularity & line-count guards
 
 
 def test_ir_and_faithful_submodules_stay_below_monolith_threshold() -> None:
-    """Every file in ``ir/``, ``faithful/``, ``libraries/``, and ``terms.py`` is < 1,500 LOC."""
+    """Every file in ``ir/``, ``faithful/``, ``libraries/``, and ``terms.py`` is < 1,000 LOC."""
     ir_files = sorted((SRC_ROOT / "ir").glob("*.py"))
     faithful_files = sorted((SRC_ROOT / "faithful").glob("*.py"))
     libraries_files = sorted((SRC_ROOT / "libraries").glob("*.py"))
@@ -64,6 +64,8 @@ def test_ir_and_faithful_submodules_stay_below_monolith_threshold() -> None:
 
 _ISOLATED_SUBMODULES: tuple[str, ...] = (
     "lanky.ir",
+    "lanky.ir._base",
+    "lanky.ir._eval_compile",
     "lanky.ir.errors",
     "lanky.ir.ops",
     "lanky.ir.nodes",
@@ -73,6 +75,7 @@ _ISOLATED_SUBMODULES: tuple[str, ...] = (
     "lanky.ir.eval",
     "lanky.terms",
     "lanky.faithful",
+    "lanky.faithful._runner_ops",
     "lanky.faithful.runner",
     "lanky.faithful.snapshot",
     "lanky.faithful.draw",

@@ -224,14 +224,14 @@ class EGraphOracle:
             return False
         return _extract_problem(fact.term) is not None
 
-    def establish(self, fact: Fact, /) -> Fact | None:
-        """Return ``DECIDED`` with proof provenance when every equation saturates & replays."""
-        if fact.term is None:
-            return None
-        problem = _extract_problem(fact.term)
-        if problem is None:
-            return None
-
+    def _prove_equation(
+        self,
+        lhs: Expr,
+        rhs: Expr,
+        hyps: Sequence[tuple[Expr, Expr]],
+        uses_nat: bool,
+    ) -> tuple[EquivalenceProof | None, str, str]:
+        """Saturate and independently replay one equation; return ``(proof, ruleset, reason)``."""
         from lanky.egraph import (
             DEFAULT_RULES,
             SEMIRING_RULES,
@@ -240,56 +240,70 @@ class EGraphOracle:
             replay_proof,
         )
 
+        if self.rules is not None:
+            active_rules = self.rules
+            ruleset_name = "custom"
+        else:
+            active_rules = SEMIRING_RULES if uses_nat else DEFAULT_RULES
+            ruleset_name = "semiring" if uses_nat else "default"
+
+        eg = EGraph()
+        lhs_id = eg.add_expr(lhs)
+        rhs_id = eg.add_expr(rhs)
+
+        hyp_rules: list[RewriteRule] = []
+        for idx, (h_lhs, h_rhs) in enumerate(hyps):
+            hl_id = eg.add_expr(h_lhs)
+            hr_id = eg.add_expr(h_rhs)
+            rname = f"hyp_eq_{idx}"
+            lref = f"hypothesis.eq_{idx}"
+            eg.union(hl_id, hr_id, rule_name=rname, lemma_ref=lref)
+            hyp_rules.append(
+                RewriteRule(
+                    rname,
+                    _expr_to_ground_pattern(h_lhs),
+                    _expr_to_ground_pattern(h_rhs),
+                    lemma_ref=lref,
+                    bidirectional=True,
+                )
+            )
+
+        eg.rebuild()
+        if not eg.equivalent(lhs_id, rhs_id):
+            eg.saturate(
+                active_rules,
+                max_iters=self.max_iters,
+                max_nodes=self.max_nodes,
+                fold_constants=self.fold_constants,
+                stop_when=lambda g, a=lhs_id, b=rhs_id: g.equivalent(a, b),
+            )
+
+        if not eg.equivalent(lhs_id, rhs_id):
+            return None, ruleset_name, "E-graph saturation did not equate sides within budget"
+
+        proof = eg.explain(lhs_id, rhs_id)
+        replay_rules = (*active_rules, *hyp_rules) if hyp_rules else active_rules
+        if not replay_proof(proof, replay_rules):
+            return None, ruleset_name, "E-graph proof failed independent replay verification"
+        return proof, ruleset_name, ""
+
+    def establish(self, fact: Fact, /) -> Fact | None:
+        """Return ``DECIDED`` with proof provenance when every equation saturates & replays."""
+        if fact.term is None:
+            return None
+        problem = _extract_problem(fact.term)
+        if problem is None:
+            return None
+
         started = time.monotonic()
         proofs: list[EquivalenceProof] = []
         all_lemmas: set[str] = set()
         total_steps = 0
 
         for lhs, rhs, hyps, uses_nat in problem:
-            if self.rules is not None:
-                active_rules = self.rules
-            else:
-                active_rules = SEMIRING_RULES if uses_nat else DEFAULT_RULES
-
-            eg = EGraph()
-            lhs_id = eg.add_expr(lhs)
-            rhs_id = eg.add_expr(rhs)
-
-            hyp_rules: list[RewriteRule] = []
-            for idx, (h_lhs, h_rhs) in enumerate(hyps):
-                hl_id = eg.add_expr(h_lhs)
-                hr_id = eg.add_expr(h_rhs)
-                rname = f"hyp_eq_{idx}"
-                lref = f"hypothesis.eq_{idx}"
-                eg.union(hl_id, hr_id, rule_name=rname, lemma_ref=lref)
-                hyp_rules.append(
-                    RewriteRule(
-                        rname,
-                        _expr_to_ground_pattern(h_lhs),
-                        _expr_to_ground_pattern(h_rhs),
-                        lemma_ref=lref,
-                        bidirectional=True,
-                    )
-                )
-
-            eg.rebuild()
-            if not eg.equivalent(lhs_id, rhs_id):
-                eg.saturate(
-                    active_rules,
-                    max_iters=self.max_iters,
-                    max_nodes=self.max_nodes,
-                    fold_constants=self.fold_constants,
-                    stop_when=lambda g, a=lhs_id, b=rhs_id: g.equivalent(a, b),
-                )
-
-            if not eg.equivalent(lhs_id, rhs_id):
+            proof, _ruleset, _reason = self._prove_equation(lhs, rhs, hyps, uses_nat)
+            if proof is None:
                 return None
-
-            proof = eg.explain(lhs_id, rhs_id)
-            replay_rules = (*active_rules, *hyp_rules) if hyp_rules else active_rules
-            if not replay_proof(proof, replay_rules):
-                return None
-
             proofs.append(proof)
             all_lemmas.update(proof.lemmas_used)
             total_steps += len(proof.steps)
@@ -308,13 +322,6 @@ class EGraphOracle:
 
     def prove_obligation(self, obligation: Obligation, /) -> Certificate:
         """Attempt to discharge ``obligation`` via proof-carrying E-graph saturation."""
-        from lanky.egraph import (
-            DEFAULT_RULES,
-            SEMIRING_RULES,
-            EGraph,
-            RewriteRule,
-            replay_proof,
-        )
         from lanky.ir.nodes import Comparison
         from lanky.proof_ir.lower import obligation_to_term
         from lanky.proof_ir.types import (
@@ -348,45 +355,8 @@ class EGraphOracle:
         total_steps = 0
 
         for lhs, rhs, hyps, uses_nat in problem:
-            if self.rules is not None:
-                active_rules = self.rules
-                ruleset_name = "custom"
-            else:
-                active_rules = SEMIRING_RULES if uses_nat else DEFAULT_RULES
-                ruleset_name = "semiring" if uses_nat else "default"
-
-            eg = EGraph()
-            lhs_id = eg.add_expr(lhs)
-            rhs_id = eg.add_expr(rhs)
-
-            hyp_rules: list[RewriteRule] = []
-            for idx, (h_lhs, h_rhs) in enumerate(hyps):
-                hl_id = eg.add_expr(h_lhs)
-                hr_id = eg.add_expr(h_rhs)
-                rname = f"hyp_eq_{idx}"
-                lref = f"hypothesis.eq_{idx}"
-                eg.union(hl_id, hr_id, rule_name=rname, lemma_ref=lref)
-                hyp_rules.append(
-                    RewriteRule(
-                        rname,
-                        _expr_to_ground_pattern(h_lhs),
-                        _expr_to_ground_pattern(h_rhs),
-                        lemma_ref=lref,
-                        bidirectional=True,
-                    )
-                )
-
-            eg.rebuild()
-            if not eg.equivalent(lhs_id, rhs_id):
-                eg.saturate(
-                    active_rules,
-                    max_iters=self.max_iters,
-                    max_nodes=self.max_nodes,
-                    fold_constants=self.fold_constants,
-                    stop_when=lambda g, a=lhs_id, b=rhs_id: g.equivalent(a, b),
-                )
-
-            if not eg.equivalent(lhs_id, rhs_id):
+            proof, ruleset_name, reason = self._prove_equation(lhs, rhs, hyps, uses_nat)
+            if proof is None:
                 return Certificate(
                     obligation_id=obligation.id,
                     status="unproved",
@@ -395,26 +365,10 @@ class EGraphOracle:
                     backend=self.name,
                     metadata={
                         "obligation_digest": obligation.digest(),
-                        "reason": "E-graph saturation did not equate sides within budget",
+                        "reason": reason,
                         "egraph_seconds": round(time.monotonic() - started, 4),
                     },
                 )
-
-            proof = eg.explain(lhs_id, rhs_id)
-            replay_rules = (*active_rules, *hyp_rules) if hyp_rules else active_rules
-            if not replay_proof(proof, replay_rules):
-                return Certificate(
-                    obligation_id=obligation.id,
-                    status="unproved",
-                    evidence_tier=None,
-                    proof=None,
-                    backend=self.name,
-                    metadata={
-                        "obligation_digest": obligation.digest(),
-                        "reason": "E-graph proof failed independent replay verification",
-                    },
-                )
-
             proofs.append((proof, ruleset_name))
             all_lemmas.update(proof.lemmas_used)
             total_steps += len(proof.steps)

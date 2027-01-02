@@ -184,6 +184,7 @@ values, and the proof depends on that reading.
 | Learn it in one sitting | [Quickstart](https://github.com/xywei/lanky/blob/main/docs/quickstart.md) |
 | See worked files, from the easiest on | [Examples](https://github.com/xywei/lanky/blob/main/examples/README.md) |
 | Write a proof in Python | [Write a proof](https://github.com/xywei/lanky/blob/main/docs/proofs.md) |
+| Check whether your claims could fail (`--teeth`) | [Can your claim fail?](https://github.com/xywei/lanky/blob/main/docs/teeth.md) |
 | Understand the trust boundary, `LeanProofWitness` & Lean replay | [Trust boundary](https://github.com/xywei/lanky/blob/main/docs/trust-boundary.md) |
 | Diagnose counterexamples & synthesize cancellation-free branches | [Diagnosis & synthesis](https://github.com/xywei/lanky/blob/main/docs/diagnose.md) |
 | Rewrite expressions with proof-carrying E-graphs | [Proof-carrying E-graph](https://github.com/xywei/lanky/blob/main/docs/egraph.md) |

@@ -60,6 +60,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "replay_cancellation_rewrite_in_lean",
     ),
     "replay_certificate_in_lean": ("lanky.backends.lean.replay", "replay_certificate_in_lean"),
+    "replay_certificates_in_lean": ("lanky.backends.lean.replay", "replay_certificates_in_lean"),
     "replay_cond_bound_in_lean": (
         "lanky.backends.lean._replay_num_certs",
         "replay_cond_bound_in_lean",

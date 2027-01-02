@@ -165,25 +165,39 @@ def _lean_interact_installed() -> bool:
     return spec is not None and spec.origin is not None
 
 
+_LEAN_VERSION_CACHE: dict[str, str | None] = {}
+_ELAN_VERSIONS_CACHE: dict[tuple[str, str], tuple[str, ...]] = {}
+
+
 def _lean_on_path_version() -> str | None:
-    if shutil.which("lean") is None:
+    lean_bin = shutil.which("lean")
+    if lean_bin is None:
         return None
+    if lean_bin in _LEAN_VERSION_CACHE:
+        return _LEAN_VERSION_CACHE[lean_bin]
     try:
         output = subprocess.run(
-            ["lean", "--version"], capture_output=True, text=True, timeout=30, check=False
+            [lean_bin, "--version"], capture_output=True, text=True, timeout=30, check=False
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     found = re.search(r"(\d+\.\d+\.\d+(?:-\w+)?)", output)
-    return f"v{found.group(1)}" if found else None
+    version = f"v{found.group(1)}" if found else None
+    _LEAN_VERSION_CACHE[lean_bin] = version
+    return version
 
 
 def _elan_versions() -> list[str]:
-    if shutil.which("elan") is None:
+    elan_bin = shutil.which("elan")
+    if elan_bin is None:
         return []
+    cache_key = (elan_bin, os.environ.get("ELAN_HOME", ""))
+    cached = _ELAN_VERSIONS_CACHE.get(cache_key)
+    if cached is not None:
+        return list(cached)
     try:
         output = subprocess.run(
-            ["elan", "toolchain", "list"], capture_output=True, text=True, timeout=30, check=False
+            [elan_bin, "toolchain", "list"], capture_output=True, text=True, timeout=30, check=False
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return []
@@ -192,7 +206,9 @@ def _elan_versions() -> list[str]:
         found = re.search(r"lean4:v?(\d+\.\d+\.\d+(?:-\w+)?)", line)
         if found:
             versions.append(f"v{found.group(1)}")
-    return sorted(set(versions), key=_version_key, reverse=True)
+    ordered = sorted(set(versions), key=_version_key, reverse=True)
+    _ELAN_VERSIONS_CACHE[cache_key] = tuple(ordered)
+    return ordered
 
 
 def _version_key(version: str) -> tuple:
@@ -630,9 +646,14 @@ class LeanSession:
             problems.append("the proof was accepted with a sorry in it")
         if problems:
             lines = problems[0].strip().splitlines()
+            first = lines[0] if lines else "Lean reported an error with no message"
+            if first.strip() == "unsolved goals" and len(lines) > 1:
+                goal_line = next((ln.strip() for ln in lines[1:] if "⊢" in ln), None)
+                if goal_line:
+                    first = f"{first} ({goal_line})"
             return (
                 False,
-                lines[0] if lines else "Lean reported an error with no message",
+                first,
                 True,
                 (),
             )

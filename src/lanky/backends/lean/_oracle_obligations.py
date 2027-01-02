@@ -6,8 +6,12 @@ import os
 import re
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from lanky.proof_ir.types import Certificate, Obligation
 
 from lanky import mathlib as mathlib_mode
 from lanky.audit import audited, declares
@@ -808,6 +812,146 @@ class _LeanObligationMixin:
             if key is not None:
                 self.proofs.stop(key, questions, budget, session.timeout, {"fields": outcome})
         return fact.with_status(fact.status, **outcome)
+
+    def prove_obligation(self, obligation: Obligation, /) -> Certificate:
+        """Prove or refute an :class:`~lanky.proof_ir.Obligation` into a :class:`Certificate`."""
+        from lanky.deadline import TIMED_OUT
+        from lanky.ir.pretty import render
+        from lanky.proof_ir.lower import obligation_to_term
+        from lanky.proof_ir.types import (
+            Certificate,
+            Discharge,
+            EvidenceTier,
+            ExternalOracle,
+        )
+
+        term = obligation_to_term(obligation)
+        owner = obligation.id
+        if obligation.origin is not None:
+            owner = str(
+                obligation.origin.detail.get("owner")
+                or obligation.origin.detail.get("name")
+                or obligation.id
+            )
+        fact = Fact(
+            id=obligation.id,
+            kind="claim",
+            statement=render(term),
+            term=term,
+            owner=owner,
+        )
+        result = self.establish(fact)
+        if result is None:
+            return Certificate(
+                obligation_id=obligation.id,
+                status="declined",
+                evidence_tier=None,
+                proof=None,
+                backend=self.name,
+                metadata={
+                    "obligation_digest": obligation.digest(),
+                    "reason": "Lean oracle returned no result",
+                },
+            )
+        if result.status in (Status.PROVED, Status.CERTIFIED):
+            from lanky.backends.lean.witness import mint_witness_from_verified_oracle
+            from lanky.proof_ir.lattice import upgrade_to_lean_proved
+
+            tactic = str(result.provenance.get("tactic") or "")
+            source = result.provenance.get("lean_source")
+            lean_ver = result.provenance.get("lean_version")
+            witness = mint_witness_from_verified_oracle(
+                str(source or f"-- proved by {self.name} ({tactic})"),
+                lean_version=str(lean_ver or getattr(self.session, "version", None) or "lean4"),
+                axioms=tuple(result.provenance.get("axioms") or ()),
+                obligation_digest=obligation.digest(),
+                theorem_name=obligation.id,
+            )
+            just = ExternalOracle(
+                backend=self.name,
+                witness=source,
+                tactic=tactic,
+                detail=str(lean_ver or ""),
+            )
+            base_cert = Certificate(
+                obligation_id=obligation.id,
+                status="unproved",
+                evidence_tier=None,
+                proof=None,
+                backend=self.name,
+                metadata={"obligation_digest": obligation.digest()},
+            )
+            return upgrade_to_lean_proved(
+                base_cert,
+                witness,
+                proof=Discharge(justification=just, goal=obligation.goal, origin=obligation.origin),
+                backend=self.name,
+                extra_metadata={
+                    "obligation_digest": obligation.digest(),
+                    "tactic": tactic,
+                    "lean_version": lean_ver,
+                },
+            )
+        if result.status is Status.REFUTED:
+            cex = result.provenance.get("counterexample")
+            reason = (
+                result.provenance.get("reason")
+                or result.provenance.get("lean_reason")
+            )
+            return Certificate(
+                obligation_id=obligation.id,
+                status="refuted",
+                evidence_tier=EvidenceTier.REFUTED,
+                proof=None,
+                counterexample=cex if isinstance(cex, dict) else None,
+                backend=self.name,
+                metadata={
+                    "obligation_digest": obligation.digest(),
+                    "reason": reason,
+                },
+            )
+        declined = result.provenance.get("lean_declined") or result.provenance.get("declined")
+        reason = declined or result.provenance.get("lean_reason") or "Lean did not prove it"
+        late = result.provenance.get("timed_out")
+        if late:
+            reason = f"{TIMED_OUT}: {reason}"
+        return Certificate(
+            obligation_id=obligation.id,
+            status="declined" if declined else "unproved",
+            evidence_tier=None,
+            proof=None,
+            backend=self.name,
+            metadata={
+                "obligation_digest": obligation.digest(),
+                "reason": str(reason),
+                **({"timed_out": True} if late else {}),
+            },
+        )
+
+    def prove_obligations(self, obligations: Sequence[Obligation], /) -> tuple[Certificate, ...]:
+        """Batch-prove ``obligations`` sharing availability, proof cache, and REPL session."""
+        if not obligations:
+            return ()
+        available, reason = self.availability()
+        if not available:
+            from lanky.proof_ir.types import Certificate
+
+            return tuple(
+                Certificate(
+                    obligation_id=ob.id,
+                    status="declined",
+                    evidence_tier=None,
+                    proof=None,
+                    backend=self.name,
+                    metadata={
+                        "obligation_digest": ob.digest(),
+                        "reason": reason,
+                    },
+                )
+                for ob in obligations
+            )
+        self._ensure_cache()
+        return tuple(self.prove_obligation(ob) for ob in obligations)
 
     # }}}
 

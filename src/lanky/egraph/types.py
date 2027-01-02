@@ -500,23 +500,34 @@ class OpCostModel:
     var_cost: float = 0.5
     default_cost: float = 2.0
     depth_weight: float = 0.0
+    _op_table: dict[str, float] = field(init=False, repr=False, compare=False, hash=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "_op_table",
+            {
+                "mul": self.mul_cost,
+                "add": self.add_cost,
+                "sub": self.sub_cost,
+                "div": self.div_cost,
+                "floordiv": self.floordiv_cost,
+                "mod": self.mod_cost,
+                "pow": self.pow_cost,
+                "neg": self.neg_cost,
+                "fma": self.fma_cost,
+                "const": self.const_cost,
+                "bool": self.const_cost,
+                "var": self.var_cost,
+            },
+        )
 
     def op_cost(self, op: str) -> float:
-        table = {
-            "mul": self.mul_cost,
-            "add": self.add_cost,
-            "sub": self.sub_cost,
-            "div": self.div_cost,
-            "floordiv": self.floordiv_cost,
-            "mod": self.mod_cost,
-            "pow": self.pow_cost,
-            "neg": self.neg_cost,
-            "fma": self.fma_cost,
-            "const": self.const_cost,
-            "bool": self.const_cost,
-            "var": self.var_cost,
-        }
-        return table.get(op, self.default_cost)
+        return self._op_table.get(op, self.default_cost)
+
+    def local_cost(self, node: ENode) -> float:
+        """Cost of ``node`` itself, excluding its children."""
+        return self._op_table.get(node.op, self.default_cost)
 
     def node_cost(
         self,
@@ -524,11 +535,22 @@ class OpCostModel:
         child_costs: tuple[float, ...],
         child_depths: tuple[int, ...] = (),
     ) -> float:
-        base = self.op_cost(node.op) + sum(child_costs)
+        base = self.local_cost(node) + sum(child_costs)
         if self.depth_weight:
             depth = 0 if not child_depths else 1 + max(child_depths)
             base += self.depth_weight * depth
         return base
+
+
+@dataclass(frozen=True)
+class CseCostModel(OpCostModel):
+    """DAG/CSE-aware operation cost model that prices shared subexpressions once.
+
+    Ideal for polynomial/Horner/Estrin extraction where repeated powers or
+    subexpressions (such as ``x * x`` or ``(a + b)``) are hoisted by CSE.
+    """
+
+    cse_aware: bool = True
 
 
 # }}}
@@ -649,14 +671,19 @@ def replay_proof(
             if step.rule_name == "const_fold":
                 sub_before = _subterm_at(step.before, step.path)
                 sub_after = _subterm_at(step.after, step.path)
-                if sub_after.op != "const":
+                expr_side, const_side = (
+                    (sub_before, sub_after)
+                    if step.direction == "forward"
+                    else (sub_after, sub_before)
+                )
+                if const_side.op != "const":
                     return False
-                if not all(c.op == "const" for c in sub_before.children):
+                if not all(c.op == "const" for c in expr_side.children):
                     return False
                 expected_val = _eval_exact_const(
-                    sub_before.op, [c.value for c in sub_before.children]
+                    expr_side.op, [c.value for c in expr_side.children]
                 )
-                if expected_val is None or sub_after != const(expected_val):
+                if expected_val is None or const_side != const(expected_val):
                     return False
                 if _replace_at(step.before, step.path, sub_after) != step.after:
                     return False
