@@ -6,6 +6,29 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A step left open says what it needs.** `by(...)` in a written proof makes
+  `lanky check` print the goal at that line, the facts known there by name and a line
+  to paste, with or without Lean (#344).
+- **`lanky check --only PREFIX`** checks the claims whose name starts with `PREFIX` and
+  the claims they use, and names what it left out (#344).
+- **`lanky check --report json`** prints the seconds and the budget each checker used on
+  each claim (#344).
+- **`LANKY_LEAN_HEARTBEATS`** sets how much work Lean may do on one attempt (#344).
+
+### Changed
+
+- **The same verdict on a slow and on a fast machine.** Lean's attempts at a claim end
+  after sixteen that used up their heartbeats. The limits in seconds are a last resort and
+  five times as long as before: `LANKY_LEAN_TIMEOUT` is 300, `LANKY_LEAN_BUDGET` 600 and
+  `LANKY_LEAN_VACUITY_BUDGET` 150. What one of them stopped, or a limit of seconds of
+  SymPy, Maxima or the check of a claim's reading, is labelled
+  `timed out (machine-dependent)` (#344).
+- **A file with an open step fails its check**: `lanky check` exits with status 1 where
+  a proof has a `by(...)`, also when Lanky proved the claim without that proof, and
+  `--strict` names the claim (#344).
+
 ### Fixed
 
 - **A kept answer stands only for what it was given to** (#342):

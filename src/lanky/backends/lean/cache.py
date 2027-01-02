@@ -10,7 +10,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from lanky import audit
+from lanky import audit, costs
 from lanky import mathlib as mathlib_mode
 from lanky.audit import audited, declares
 from lanky.backends.lean.printer import default_proof_cache_dir
@@ -92,7 +92,12 @@ class ProofCache:
     def _path(self, version: str | None, source: str) -> str | None:
         if not self.directory:
             return None
-        key = hashlib.sha256(f"{_JUDGE}\n{version}\n{source}".encode()).hexdigest()
+        from lanky.backends.lean.session import DEFAULT_HEARTBEATS, heartbeats
+
+        # Lean's answer depends on the heartbeats it was given, so another count is another key
+        given = heartbeats()
+        counted = "" if given == DEFAULT_HEARTBEATS else f"heartbeats {given}\n"
+        key = hashlib.sha256(f"{_JUDGE}\n{counted}{version}\n{source}".encode()).hexdigest()
         return os.path.join(self.directory, key[:2], f"{key}.json")
 
     def _read_json(self, version: str | None, text: str) -> dict | None:
@@ -160,6 +165,7 @@ class ProofCache:
         record = self._read_json(version, hashed)
         if record is None or record.get("source") != text:
             return None
+        costs.count("lean", from_cache=1)
         detail = str(record.get("detail", ""))
         if name is not None:
             detail = detail.replace(_DECLARED, audited(source)[0])
@@ -184,7 +190,10 @@ class ProofCache:
         record = self._read_json(version, f"said\n{source}")
         if record is None or record.get("source") != source:
             return None
-        return record if isinstance(record.get("messages"), list) else None
+        if not isinstance(record.get("messages"), list):
+            return None
+        costs.count("lean", from_cache=1)
+        return record
 
     def keep_said(self, version: str | None, source: str, record: dict) -> None:
         """Store written-proof diagnostics for ``source`` under ``version``."""

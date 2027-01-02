@@ -529,7 +529,10 @@ def check_identity_maxima(
         rc, stdout, stderr = _run_maxima_batch(batch_expr, timeout=timeout)
     except subprocess.TimeoutExpired:
         return _declined_cert(
-            ob_id, f"maxima timed out after {timeout:g} s", timed_out=True, **meta_base
+            ob_id,
+            f"maxima timed out (machine-dependent) after {timeout:g} s",
+            timed_out=True,
+            **meta_base,
         )
     simplified = _extract_maxima_result(stdout, echoed_expr=batch_expr)
     if rc == 0 and simplified == "0":

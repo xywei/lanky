@@ -34,6 +34,7 @@ from lanky.audit import (
     audited,
     axioms_of,
 )
+from lanky.deadline import TIMED_OUT
 from lanky.proof_ir.lattice import SoundnessError, _register_lean_witness, is_valid_lean_witness
 
 if TYPE_CHECKING:
@@ -193,13 +194,16 @@ def _verify_via_cli(
     with tempfile.TemporaryDirectory(prefix="lanky_tcb_") as tmpdir:
         lean_file = Path(tmpdir) / "cert.lean"
         lean_file.write_text(lean_source, encoding="utf-8")
-        proc = subprocess.run(
-            [lean_bin, str(lean_file)],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [lean_bin, str(lean_file)],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return None, f"{TIMED_OUT}: Lean had no answer in {timeout:g} s", False
 
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip().splitlines()
@@ -259,7 +263,7 @@ def verify_lean_source_and_mint_witness(
             timeout=timeout,
         )
 
-    from lanky.backends.lean.session import _shared_session
+    from lanky.backends.lean.session import _out_of_time, _shared_session
 
     active = session if session is not None else _shared_session(None)
     if session is None:
@@ -275,6 +279,8 @@ def verify_lean_source_and_mint_witness(
         found_axioms = ()
 
     if not closed:
+        if not answered and _out_of_time(detail):
+            detail = f"{TIMED_OUT}: {detail}"
         return None, detail or "Lean kernel rejected certificate", answered
 
     names = audited(lean_source)

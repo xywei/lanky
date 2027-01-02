@@ -9,7 +9,7 @@ from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 
 from lanky.cas import Untranslatable, check_shape, equations, simplify_difference, sympy_module
-from lanky.deadline import Expired, deadline
+from lanky.deadline import Expired, deadline, ran_late
 from lanky.ledger import Fact, Status
 from lanky.opaque_parameters import symbols_of
 from lanky.terms import Term, render
@@ -79,6 +79,10 @@ class CasOracle:
             return False
         return True
 
+    def limits(self) -> dict[str, float]:
+        """What sympy may use on one fact, for ``--report json``. It counts no steps."""
+        return {"seconds_per_fact": self._seconds()}
+
     def _seconds(self) -> float:
         if self.timeout is not None:
             return self.timeout
@@ -129,10 +133,10 @@ class CasOracle:
             if exc.owner is not owner:
                 raise
             if translating:
-                return self._declined(
+                return self._late(
                     fact, f"sympy did not finish translating the statement within {seconds:g} s"
                 )
-            return self._declined(fact, f"sympy did not finish within {seconds:g} s")
+            return self._late(fact, f"sympy did not finish within {seconds:g} s")
         except Untranslatable as exc:
             return self._declined(fact, str(exc))
         except Exception as exc:  # noqa: BLE001 - a simplifier that fails declines
@@ -143,6 +147,13 @@ class CasOracle:
             cas_equations=len(found),
             cas_seconds=round(time.monotonic() - started, 3),
             cas_version=f"sympy {sympy.__version__}",
+        )
+
+    def _late(self, fact: Fact, reason: str) -> Fact:
+        """The fact declined by the clock. sympy counts no steps, so it has no other limit."""
+        declined = self._declined(fact, reason)
+        return declined.with_status(
+            declined.status, **ran_late(fact.provenance, self.name, reason)
         )
 
     def _declined(self, fact: Fact, reason: str) -> Fact:
