@@ -6,6 +6,20 @@ All notable changes to lanky are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A kept answer stands only for what it was given to** (#342):
+  - `lanky check` compiles your files from their text. Python could take its old compiled
+    copy after a quick edit that kept the length, and the check was then of the old text.
+  - A file that is edited while it is checked gets no answer, and neither does one that
+    imports a module this process knows in an older form. `lanky.check.unchanged` does this
+    for other tools.
+  - In Mathlib mode an answer is kept under the Mathlib that the running Lean imported, the
+    trace of its build (`lanky.mathlib.build_key`) and the origin of the toolchain.
+  - A change to the code that audits Lean's answers leaves the kept ones behind. So every
+    answer kept before this version is asked again, once.
+  - `docs/trust-boundary.md` says what this covers and what it does not.
+
 ## [0.19.0] - 2026-12-30
 
 ### Added

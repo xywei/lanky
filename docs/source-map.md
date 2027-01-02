@@ -33,6 +33,7 @@ A map of the repository for someone about to change it. See
 | the proof lanky found, said back in Python: `--proofs` and `--steps` | `src/lanky/outline.py` |
 | the oracles | `src/lanky/oracles/` |
 | `lanky.check`, `check_path`, the CLI, and child-process streaming | `src/lanky/check.py`, `src/lanky/cli.py`, `src/lanky/_subproc.py` |
+| the files a check reads, compiled from their text and refused if they change | `src/lanky/sources.py` |
 | reverse-mapped proof-failure diagnostics, missing-hypothesis suggestions, and `lanky explain` | `src/lanky/diagnostics.py`, `src/lanky/explain.py` |
 | boundary fuzzing, delta shrinking, arithmetic-safety synthesis, `CancellationAudit` (`CondBoundCert`), and certified piecewise synthesis (`synthesize_safe_piecewise`, `GuardedIf`/`GuardedBranch`) | `src/lanky/diagnose/` |
 | written proofs: the trace, the native run, the Lean they compile to, and the report at the Python line | `src/lanky/proofs/` |
