@@ -35,7 +35,7 @@ from lanky.backends.lean._oracle_obligations import (  # noqa: F401
     _side_tactics,
     _Unkept,
 )
-from lanky.backends.lean.cache import ProofCache, _mathlib_key
+from lanky.backends.lean.cache import ProofCache
 from lanky.backends.lean.printer import (
     _EXPONENTIAL_LEMMAS,
     COMBINATION_NORM,
@@ -203,7 +203,7 @@ class LeanOracle(_LeanObligationMixin):
 
     def _cache_key(self, session: LeanSession) -> str | None:
         if session.mathlib is not None:
-            return _mathlib_key(session.mathlib)
+            return self._answer_key(session)
         return session.version if self._pinned is not None else self._cache_version()
 
     @property
