@@ -55,6 +55,8 @@ The line has `by(...)` with the three dots. Below this the check prints what the
 
 These four exit 0. Do not read them as a pass.
 
+With Lean, the third may become `says nothing: no input meets its conditions.`, and the check exits 1: Lean showed that the conditions contradict each other. Fix the conditions.
+
 ## The file does not load
 
 | The message says | What to do |

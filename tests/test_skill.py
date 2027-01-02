@@ -177,6 +177,32 @@ def test_lean_proves_the_offsets_and_sees_a_missing_fact(tmp_path, capsys) -> No
         assert _check(directory, source, shown, capsys) == code, name
 
 
+def test_strict_passes_a_file_without_claims(tmp_path, capsys, no_lean) -> None:
+    """Rule 3: exit 0 says nothing when ``@claim`` was forgotten."""
+    path = tmp_path / "heat.py"
+    path.write_text(_edit(TOO_WIDE, "@claim\n", ""), encoding="utf-8")
+    assert cli.main(["check", "--strict", str(path)]) == 0
+    assert "nothing to check" in capsys.readouterr().out
+    assert "`nothing to check`" in PAGE
+
+
+@pytest.mark.usefixtures("lean_session")
+def test_lean_sees_conditions_that_contradict_each_other(tmp_path, capsys) -> None:
+    path = tmp_path / "small.py"
+    path.write_text(
+        "from __future__ import annotations\n\nfrom lanky import Nat, claim\n\n\n"
+        "@claim\ndef small(n: Nat, low: n > 5, high: n < 3) -> n == 7:\n"
+        '    """A claim about nothing."""\n',
+        encoding="utf-8",
+    )
+    assert cli.main(["check", "--table", str(path)]) == 1
+    assert "proved (vacuous)" in capsys.readouterr().out
+    assert cli.main(["check", str(path)]) == 1
+    said = capsys.readouterr().out.splitlines()[0].removeprefix("small ")
+    assert f"`{said}`" in PAGE
+    assert f"`{said}`" in FAILURES
+
+
 @pytest.mark.parametrize(
     ("signature", "said", "code"),
     [

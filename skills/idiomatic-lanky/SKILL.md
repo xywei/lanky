@@ -73,7 +73,7 @@ It does, so the condition is needed and the check can see when it is missing. Pu
 
 1. **State the claim first.** Write it as the problem says it, before you look for a proof. Read it aloud. If an engineer could not tell what it says, rewrite it.
 2. **Check after every edit.** Change one thing, then run `lanky check FILE`. Add `--no-lean` for a quick answer, and `--only NAME` for one claim of a long file, with the claims it uses.
-3. **Say which answer you need, and check for that one.** `lanky check` exits 1 when a claim is false, when a written proof fails, or when a `by(...)` in it is left open. It exits 0 when a claim is only tested, or when nothing could settle it. So read the line of each claim. If the claim must be proved, done means `lanky check --strict FILE` exits 0.
+3. **Say which answer you need, and check for that one.** `lanky check` exits 1 when a claim is false, when a written proof fails, when a `by(...)` in it is left open, or when Lean shows that no input can meet the conditions. It exits 0 when a claim is only tested, or when nothing could settle it. So read the line of each claim. If the claim must be proved, done means `lanky check --strict FILE` exits 0 and names your claim. It also exits 0 on `nothing to check`, which is what a file says when the `@claim` line is missing. With `--only`, the other claims were not checked.
 4. **Never buy a pass.** Do not weaken a claim, add a condition, write `cite=`, or leave `by(...)` in a proof to make the check quiet. A condition belongs in the claim only if the problem has it. If a claim stays open, leave it as it is, and report which goal is open, what the check said and what you tried.
 5. **Show that the claim has teeth.** Break the formula, a coefficient or a condition on purpose. The check has to fail. If it still passes, the claim says too little: with `+ 1000` on the right side, `no_new_maximum` holds for every wrong scheme you will ever write.
 
@@ -89,6 +89,7 @@ It does, so the condition is needed and the check can see when it is missing. Pu
 | `is not proved: true at all 400 points tried here.` | `tested` | Evidence. Nothing broke it yet. | fails |
 | `is taken from its source, not proved.` | `assumed (cited)` | The word of the source you named in `cite=`. | fails |
 | `is not proved: no input tried here meets its conditions.` | `assumed` | Nothing. The conditions may contradict each other. | fails |
+| `says nothing: no input meets its conditions.` | `proved (vacuous)` | Nothing. Lean showed that the conditions contradict each other. The check exits 1 even without `--strict`. | fails |
 | `is not settled: ...` | `assumed`, or `tested` on top of a weaker claim | Nothing yet, or no more than the claim it rests on. | fails |
 | `is false: it breaks at ...` | `refuted` | A counterexample. | fails |
 
